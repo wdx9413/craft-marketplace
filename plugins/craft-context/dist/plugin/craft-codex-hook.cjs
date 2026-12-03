@@ -1389,6 +1389,9 @@ function open2(root, scope7, create, busyMs = 50) {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='closed_turn'").get()) {
       db.exec("CREATE TABLE IF NOT EXISTS closed_turn(session_id TEXT NOT NULL, turn_id TEXT NOT NULL, closed_at INTEGER NOT NULL, PRIMARY KEY(session_id,turn_id))");
     }
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retry_batch_lock'").get()) {
+      db.exec("CREATE TABLE IF NOT EXISTS retry_batch_lock(id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL, host_pid INTEGER NOT NULL, expires_at INTEGER NOT NULL)");
+    }
     return db;
   } catch (error2) {
     db.close();
@@ -1483,6 +1486,60 @@ function isProcessAlive(pid) {
     return true;
   } catch (error2) {
     return error2.code !== "ESRCH";
+  }
+}
+function isStorageBusy(error2) {
+  if (operationErrorCode(error2) === "STORAGE_BUSY") return true;
+  let current2 = error2;
+  for (let depth = 0; depth < 4 && current2 && typeof current2 === "object"; depth++) {
+    const candidate2 = current2;
+    if (candidate2.errcode === 5 || candidate2.errcode === 6 || candidate2.code === "SQLITE_BUSY" || candidate2.code === "SQLITE_LOCKED") return true;
+    current2 = candidate2.cause;
+  }
+  return false;
+}
+function retireInactiveToolRetries(root, scope7, now4 = Date.now()) {
+  const db = open2(root, scope7, false);
+  if (!db) return { status: "idle" };
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    const rows4 = db.prepare(`SELECT r.id,r.host_pid FROM retry r WHERE r.created_at <= ? AND NOT EXISTS
+      (SELECT 1 FROM stop_intent s WHERE json_extract(s.event,'$.session_id')=json_extract(r.event,'$.session_id')
+       AND json_extract(s.event,'$.turn_id')=json_extract(r.event,'$.turn_id')) ORDER BY r.created_at,r.id LIMIT 1024`).all(now4 - 864e5);
+    const safe4 = rows4.filter((row) => !isProcessAlive(row.host_pid)).slice(0, 16);
+    for (const row of safe4) db.prepare("DELETE FROM retry WHERE id=?").run(row.id);
+    if (safe4.length) db.prepare("INSERT INTO retirement(reason,count,last_at) VALUES('project_inactive_expired',?,?) ON CONFLICT(reason) DO UPDATE SET count=count+excluded.count,last_at=excluded.last_at").run(safe4.length, now4);
+    db.exec("COMMIT");
+    const cleanupPending = safe4.length > 0 && !checkpoint(db);
+    return { status: safe4.length ? "retired_inactive" : "idle", retired: safe4.length, ...cleanupPending ? { cleanup_status: "checkpoint_pending" } : {} };
+  } catch (error2) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+    }
+    throw error2;
+  } finally {
+    db.close();
+  }
+}
+function toolTraceRetryQueueStats(root, scope7, now4 = Date.now()) {
+  const db = open2(root, scope7, false);
+  if (!db) return { status: "available", pending: 0, due: 0, oldest_age_ms: 0, max_attempts: 0, next_due_at: null };
+  try {
+    const row = db.prepare(`SELECT count(*) AS pending, sum(CASE WHEN next_attempt_at<=? AND host_lease_until<=? THEN 1 ELSE 0 END) AS due,
+      min(created_at) AS oldest_created_at, max(attempts) AS max_attempts, min(next_attempt_at) AS next_due_at FROM retry`).get(now4, now4);
+    return {
+      status: "available",
+      pending: Number(row.pending ?? 0),
+      due: Number(row.due ?? 0),
+      oldest_age_ms: row.oldest_created_at === null ? 0 : Math.max(0, now4 - Number(row.oldest_created_at)),
+      max_attempts: Number(row.max_attempts ?? 0),
+      next_due_at: row.next_due_at === null ? null : Number(row.next_due_at)
+    };
+  } catch {
+    return { status: "unavailable" };
+  } finally {
+    db.close();
   }
 }
 function enqueueToolTraceRetry(root, scope7, input2, capacity = CAPACITY, hostLeaseMs = 5e3) {
@@ -1583,7 +1640,7 @@ function processRetry(root, scope7, capture, exactId) {
     try {
       result2 = capture(safeEvent);
     } catch (error2) {
-      if (exactId && operationErrorCode(error2) !== "STORAGE_BUSY") {
+      if (exactId && !isStorageBusy(error2)) {
         unexpectedError = error2;
         hasUnexpectedError = true;
       }
@@ -1629,6 +1686,74 @@ function processRetry(root, scope7, capture, exactId) {
     db.close();
   }
 }
+function processToolTraceRetryBatch(root, scope7, capture, limit3 = 4) {
+  const boundedLimit4 = Number.isSafeInteger(limit3) ? Math.max(0, Math.min(16, limit3)) : 4;
+  if (!boundedLimit4) return { status: "idle", processed: 0 };
+  const token = (0, import_node_crypto8.randomUUID)();
+  const lock = open2(root, scope7, true);
+  if (!lock) return { status: "idle", processed: 0 };
+  try {
+    lock.exec("BEGIN IMMEDIATE");
+    const prior = lock.prepare("SELECT token,host_pid,expires_at FROM retry_batch_lock WHERE id=1").get();
+    if (prior && prior.expires_at > Date.now() && isProcessAlive(prior.host_pid)) {
+      lock.exec("COMMIT");
+      return { status: "busy", processed: 0 };
+    }
+    lock.prepare("INSERT INTO retry_batch_lock(id,token,host_pid,expires_at) VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET token=excluded.token,host_pid=excluded.host_pid,expires_at=excluded.expires_at").run(token, process.pid, Date.now() + BATCH_LEASE_MS);
+    lock.exec("COMMIT");
+  } catch (error2) {
+    try {
+      lock.exec("ROLLBACK");
+    } catch {
+    }
+    throw error2;
+  } finally {
+    lock.close();
+  }
+  let processed = 0;
+  try {
+    for (let i = 0; i < boundedLimit4; i++) {
+      const lease = open2(root, scope7, false);
+      if (!lease) break;
+      let owned = false;
+      try {
+        lease.exec("BEGIN IMMEDIATE");
+        const changed = lease.prepare("UPDATE retry_batch_lock SET expires_at=? WHERE id=1 AND token=? AND host_pid=?").run(Date.now() + BATCH_LEASE_MS, token, process.pid).changes;
+        owned = Number(changed) === 1;
+        lease.exec("COMMIT");
+      } catch (error2) {
+        try {
+          lease.exec("ROLLBACK");
+        } catch {
+        }
+        throw error2;
+      } finally {
+        lease.close();
+      }
+      if (!owned) break;
+      const result2 = processRetry(root, scope7, capture);
+      if (result2.status === "idle") break;
+      processed++;
+    }
+  } finally {
+    const release = open2(root, scope7, false);
+    if (release) {
+      try {
+        release.exec("BEGIN IMMEDIATE");
+        release.prepare("DELETE FROM retry_batch_lock WHERE id=1 AND token=? AND host_pid=?").run(token, process.pid);
+        release.exec("COMMIT");
+      } catch {
+        try {
+          release.exec("ROLLBACK");
+        } catch {
+        }
+      } finally {
+        release.close();
+      }
+    }
+  }
+  return { status: processed ? "processed" : "idle", processed };
+}
 function processExactToolTraceRetry(root, scope7, input2, capture) {
   if (![input2.session_id, input2.turn_id, input2.tool_use_id].every((value) => typeof value === "string" && SAFE.test(value))) return { status: "rejected" };
   const id25 = (0, import_node_crypto8.createHash)("sha256").update(JSON.stringify([scope7, input2.session_id, input2.turn_id, input2.tool_use_id])).digest("hex");
@@ -1667,7 +1792,7 @@ function withToolTraceBarrier(root, scope7, sessionId, turnId, operation2) {
     db.close();
   }
 }
-var import_node_crypto8, import_node_fs5, import_node_path6, import_node_sqlite, SAFE, PROJECT, CAPACITY, ENQUEUE_BUSY_TIMEOUT_MS;
+var import_node_crypto8, import_node_fs5, import_node_path6, import_node_sqlite, SAFE, PROJECT, CAPACITY, ENQUEUE_BUSY_TIMEOUT_MS, BATCH_LEASE_MS;
 var init_codex_tool_trace_retry = __esm({
   "core/interfaces/codex-tool-trace-retry.ts"() {
     "use strict";
@@ -1680,6 +1805,7 @@ var init_codex_tool_trace_retry = __esm({
     PROJECT = /^project:[a-f0-9]{64}$/u;
     CAPACITY = 1024;
     ENQUEUE_BUSY_TIMEOUT_MS = 50;
+    BATCH_LEASE_MS = 5e3;
   }
 });
 
@@ -1993,7 +2119,7 @@ var init_codex_host_trace_capture = __esm({
         const trace2 = started.trace;
         const inputRefs = [eventRef];
         const traceStore = this.traceStore();
-        const existingEvent = traceStore.find("trace_event", eventRef);
+        const existingEvent = traceStore.findTraceChild("trace_event", eventRef, identity2.traceId);
         if (existingEvent) {
           const expected = {
             traceId: identity2.traceId,
@@ -2216,7 +2342,7 @@ var init_codex_host_trace_capture = __esm({
           observation_id: accepted ? observation.id : null
         })}`;
         const status2 = accepted ? outcome2 : "unknown";
-        const existing = traceStore.find("trace_event", eventRef);
+        const existing = traceStore.findTraceChild("trace_event", eventRef, identity2.traceId);
         if (existing) {
           const expected = {
             traceId: identity2.traceId,
@@ -22519,6 +22645,13 @@ var init_trace_archive_store = __esm({
 });
 
 // core/trace-kernel.ts
+function findTraceById(store, traceId) {
+  const find = store.findTraceChild;
+  return find.call(store, "trace", traceId, traceId);
+}
+function findTraceChildById(store, kind5, id25, traceId) {
+  return store.findTraceChild(kind5, id25, traceId);
+}
 function withFeedbackIdLock(runtimeDir, feedbackId, operation2) {
   const directory4 = (0, import_node_path36.join)(runtimeDir, "trace-feedback-locks");
   (0, import_node_fs30.mkdirSync)(directory4, { recursive: true, mode: 448 });
@@ -22620,13 +22753,13 @@ var init_trace_kernel = __esm({
         if (args.session_id !== void 0) identity2.session_id = text5(args.session_id, "session_id");
         if (args.turn_id !== void 0) identity2.turn_id = text5(args.turn_id, "turn_id");
         const identityDigest = stableDigest(identity2), metadataDigest = stableDigest(safeData(args.metadata, "metadata"));
-        const prior = this.store.find("trace", traceId);
+        const prior = findTraceById(this.store, traceId);
         if (prior && prior.identity_digest !== identityDigest) throw new Error("Trace idempotency conflict");
         if (args.project_scope_id !== void 0 || args.project_root !== void 0) {
           this.store.bindProjectTrace(traceId, text5(args.project_scope_id, "project_scope_id"), args.project_root === void 0 ? void 0 : text5(args.project_root, "project_root"));
         }
         return this.store.traceTransaction(traceId, () => {
-          const existing = this.store.find("trace", traceId);
+          const existing = findTraceById(this.store, traceId);
           if (existing) {
             if (existing.identity_digest !== identityDigest) throw new Error("Trace idempotency conflict");
             return { trace: existing, idempotent: true };
@@ -22641,7 +22774,7 @@ var init_trace_kernel = __esm({
           if (TERMINAL.has(String(trace2.status))) throw new Error("Cannot append to a terminal Trace");
           const eventKind = text5(args.event_kind ?? args.event_type, "event_kind");
           const requestedEventId = args.event_id === void 0 ? null : String(args.event_id);
-          const existingRequested = requestedEventId === null ? null : this.store.find("trace_event", requestedEventId);
+          const existingRequested = requestedEventId === null ? null : findTraceChildById(this.store, "trace_event", requestedEventId, traceId);
           const sequence = existingRequested ? Number(existingRequested.sequence) : args.sequence === void 0 ? Number(trace2.next_sequence) + 1 : Number(args.sequence);
           if (!Number.isInteger(sequence) || !existingRequested && sequence !== Number(trace2.next_sequence) + 1) throw new Error("Trace event sequence must be the next contiguous integer");
           const trust = String(args.trust ?? (args.source === "human" ? "human" : "untrusted"));
@@ -22650,7 +22783,7 @@ var init_trace_kernel = __esm({
           const data = safeData(args.data, "data");
           const identity2 = { trace_id: traceId, sequence, event_kind: eventKind, actor: String(args.actor ?? "system"), source: String(args.source ?? "craft"), trust, span_id: optional(args.span_id) ?? `${traceId}:span:${sequence}`, parent_span_id: optional(args.parent_span_id), operation_id: optional(args.operation_id), action_contract: args.action_contract === void 0 ? null : safeData(args.action_contract, "action_contract"), state_before: args.state_before === void 0 ? null : safeData(args.state_before, "state_before"), state_after: args.state_after === void 0 ? null : safeData(args.state_after, "state_after"), input_refs: strings4(args.input_refs, "input_refs"), output_refs: strings4(args.output_refs, "output_refs"), capability_revision: optional(args.capability_revision), policy_revision: optional(args.policy_revision), model_fingerprint: optional(args.model_fingerprint), environment_fingerprint: optional(args.environment_fingerprint), workspace_before: optional(args.workspace_before), workspace_after: optional(args.workspace_after), usage: args.usage === void 0 ? null : safeData(args.usage, "usage"), cost_usd: number(args.cost_usd, "cost_usd"), duration_ms: number(args.duration_ms, "duration_ms"), error_class: optional(args.error_class), status: optional(args.status), summary: optional(args.summary), data_digest: stableDigest(data), content_stored: false };
           const eventDigest = stableDigest(identity2);
-          const existing = existingRequested ?? this.store.find("trace_event", eventId);
+          const existing = existingRequested ?? findTraceChildById(this.store, "trace_event", eventId, traceId);
           if (existing) {
             if (existing.event_digest !== eventDigest) throw new Error("Trace event idempotency conflict");
             return { event: existing, trace: trace2, idempotent: true };
@@ -22672,7 +22805,7 @@ var init_trace_kernel = __esm({
         const feedbackId = String(args.feedback_id ?? `feedback_${traceId}_${stableDigest({ signal, summary: summary2 }).slice(-16)}`);
         return withFeedbackIdLock(this.store.paths.runtimeDir, feedbackId, () => this.store.traceTransaction(traceId, () => {
           this.store.get("trace", traceId);
-          const existing = this.store.find("trace_feedback", feedbackId);
+          const existing = findTraceChildById(this.store, "trace_feedback", feedbackId, traceId);
           if (existing) {
             if (existing.trace_id !== traceId || existing.signal !== signal || existing.summary !== summary2 || args.value !== void 0 && stableDigest(safeData(args.value, "value")) !== stableDigest(existing.value) || args.actor !== void 0 && String(args.actor) !== existing.actor || args.outcome !== void 0 && optional(args.outcome) !== existing.outcome || args.evidence_ids !== void 0 && stableDigest(strings4(args.evidence_ids, "evidence_ids")) !== stableDigest(existing.evidence_ids)) {
               throw new Error("Trace feedback idempotency conflict");
@@ -148910,6 +149043,19 @@ var init_codex_hook_bridge = __esm({
         const traceObserved = isCodexHostTraceToolEvent(input2) && Boolean(toolUseId && /^[A-Za-z0-9._:-]{1,128}$/u.test(toolUseId));
         let queued = null;
         if (traceObserved && projectScope5 && typeof input2.session_id === "string" && /^[A-Za-z0-9._:-]{1,128}$/u.test(input2.session_id) && typeof input2.turn_id === "string" && /^[A-Za-z0-9._:-]{1,128}$/u.test(input2.turn_id)) {
+          try {
+            const queue = toolTraceRetryQueueStats(this.service.store.paths.root, projectScope5.id);
+            if (Number(queue.due) > 0) {
+              retireInactiveToolRetries(this.service.store.paths.root, projectScope5.id);
+              processToolTraceRetryBatch(
+                this.service.store.paths.root,
+                projectScope5.id,
+                (event) => this.traceCapture.captureTool(event, projectScope5, true),
+                16
+              );
+            }
+          } catch {
+          }
           try {
             queued = enqueueToolTraceRetry(this.service.store.paths.root, projectScope5.id, input2);
           } catch {

@@ -2,9 +2,9 @@
   "marketplace": "craft-marketplace",
   "version": "0.22.8",
   "source_repository": "https://github.com/wdx9413/craft.git",
-  "source_commit": "2233db8fc92cf103e42408614ec8018a0a57934b",
+  "source_commit": "ec64293f468abc37cf8ebafeb1195a458a88fccb",
   "source_state": "committed",
-  "source_note": "v0.21.13 payloads were synchronized from a clean checkout of 2233db8fc92cf103e42408614ec8018a0a57934b; Git-visible source snapshot sha256:c47568f6b7145f0e1af4b0467a07f99e5718c8e0b9a719dd8f62a0ec57ea349e. source_commit identifies HEAD, not dirty source contents; this snapshot does not attest the build process.",
+  "source_note": "v0.21.13 payloads were synchronized from a clean checkout of ec64293f468abc37cf8ebafeb1195a458a88fccb; Git-visible source snapshot sha256:2dedf34b770456e5afbd6809be456807d75af6aecaa6e900fb6754ba723a3279. source_commit identifies HEAD, not dirty source contents; this snapshot does not attest the build process.",
   "components": [
     "craft-context",
     "craft-datasec"
@@ -14,9 +14,9 @@
     "craft-datasec"
   ],
   "claude_marketplace": ".claude-plugin/marketplace.json",
-  "source_tree_digest": "sha256:c47568f6b7145f0e1af4b0467a07f99e5718c8e0b9a719dd8f62a0ec57ea349e",
+  "source_tree_digest": "sha256:2dedf34b770456e5afbd6809be456807d75af6aecaa6e900fb6754ba723a3279",
   "component_source_commits": {
-    "craft-context": "1e579acaebb62e3bad6f43f5c85a30184318ddfa",
+    "craft-context": "ec64293f468abc37cf8ebafeb1195a458a88fccb",
     "craft-datasec": "cb9ba202d50ee9ed3c0429123f49ce227e9b1595"
   },
   "build_inputs": [
@@ -34,23 +34,23 @@
   "registry_lock_sha256": "8548f41eb110b73d83286fe08c50a37d1bcf9f93caf56530d2152f8a53c7390d",
   "component_releases": {
     "craft-context": {
-      "version": "0.22.8",
-      "payload_digest": "sha256:4b7aba43c028ab059539cda676b33b24a4893c6b339d9f484b340e30f2603d4b",
-      "source_commit": "2233db8fc92cf103e42408614ec8018a0a57934b",
+      "version": "0.22.10",
+      "payload_digest": "sha256:4c70a3e7d3cc67ebd4fc6da260c2c3fe4c6aa1140a931fc0e776110a423d2139",
+      "source_commit": "ec64293f468abc37cf8ebafeb1195a458a88fccb",
       "source_state": "committed",
-      "source_tree_digest": "sha256:c47568f6b7145f0e1af4b0467a07f99e5718c8e0b9a719dd8f62a0ec57ea349e",
-      "source_note": "v0.22.8 payloads were synchronized from a clean checkout of 2233db8fc92cf103e42408614ec8018a0a57934b; Git-visible source snapshot sha256:c47568f6b7145f0e1af4b0467a07f99e5718c8e0b9a719dd8f62a0ec57ea349e. source_commit identifies HEAD, not dirty source contents; this snapshot does not attest the build process.",
+      "source_tree_digest": "sha256:2dedf34b770456e5afbd6809be456807d75af6aecaa6e900fb6754ba723a3279",
+      "source_note": "v0.22.10 payloads were synchronized from a clean checkout of ec64293f468abc37cf8ebafeb1195a458a88fccb; Git-visible source snapshot sha256:2dedf34b770456e5afbd6809be456807d75af6aecaa6e900fb6754ba723a3279. source_commit identifies HEAD, not dirty source contents; this snapshot does not attest the build process.",
       "build_inputs": {
         "schema": "craft.component-build-inputs.v1",
         "component": "craft-context",
-        "version": "0.22.8",
+        "version": "0.22.10",
         "runtime_version": "0.21.13",
         "compiler": "0.28.2",
         "lock_digest": "sha256:8548f41eb110b73d83286fe08c50a37d1bcf9f93caf56530d2152f8a53c7390d",
         "artifacts": [
           {
             "file": "craft-codex-hook.cjs",
-            "digest": "sha256:b05f3aa7eabc4ec4189b4c707b1fb4bab93e4ac3c8b3106c222cb99e5ac3ee88",
+            "digest": "sha256:0edd52f730f62c21402198ca01879dbd93680236c15ce8333bbf23e6384db255",
             "inputs": [
               {
                 "package": "craft",
@@ -1334,7 +1334,7 @@
                 "package": "craft",
                 "version": "0.21.13",
                 "file": "core/interfaces/codex-hook-bridge.ts",
-                "digest": "sha256:5fb8f8083ed364c0cfc4ed284def27023d76e25151f7c9a19bc497fa7a2c2550"
+                "digest": "sha256:2d2205eae0bad7a856e48e73501ca5b789a3cf23ea8597860965585fcc452cc4"
               },
               {
                 "package": "craft",
@@ -1370,13 +1370,13 @@
                 "package": "craft",
                 "version": "0.21.13",
                 "file": "core/interfaces/codex-host-trace-capture.ts",
-                "digest": "sha256:3953f88c7ff9c342a0fedf3a79581b49459d9f6f9169c9218b79b18d8607ef7e"
+                "digest": "sha256:1aa65fdb2160b62e5a1c1b9219d21a0c557d089c3a9288fa21df40034cb1c76f"
               },
               {
                 "package": "craft",
                 "version": "0.21.13",
                 "file": "core/interfaces/codex-tool-trace-retry.ts",
-                "digest": "sha256:1f08fd8c882e8ac173d21c9dd0d53d73021365002b9900222a918f799006bb99"
+                "digest": "sha256:8d6f698df8446ccad45fedfdda9deb66d4940677da1cb51fcf508b729b5cb486"
               },
               {
                 "package": "craft",
@@ -2294,7 +2294,7 @@
                 "package": "craft",
                 "version": "0.21.13",
                 "file": "core/trace-kernel.ts",
-                "digest": "sha256:82907b8ed285ba43721c365bf857b2a340df3bc8b8d716ad0a178afc6b87f6bb"
+                "digest": "sha256:5b3b503c418ae5aec3783f947c696755cc65619b85bfe24d1a2062b739b57bd4"
               },
               {
                 "package": "craft",
@@ -5412,7 +5412,7 @@
           },
           {
             "file": "craft-experience-learning-worker.js",
-            "digest": "sha256:6ea82246a4a805881baec39e524c78e2d1dce15245aa845917fc4221a7159ef0",
+            "digest": "sha256:54e47e58ddeda98bb62dcae0dbc3192a2de4e63d52456968aa90d44ecbe6e931",
             "inputs": [
               {
                 "package": "craft",
@@ -6684,13 +6684,13 @@
                 "package": "craft",
                 "version": "0.21.13",
                 "file": "core/interfaces/codex-host-trace-capture.ts",
-                "digest": "sha256:3953f88c7ff9c342a0fedf3a79581b49459d9f6f9169c9218b79b18d8607ef7e"
+                "digest": "sha256:1aa65fdb2160b62e5a1c1b9219d21a0c557d089c3a9288fa21df40034cb1c76f"
               },
               {
                 "package": "craft",
                 "version": "0.21.13",
                 "file": "core/interfaces/codex-tool-trace-retry.ts",
-                "digest": "sha256:1f08fd8c882e8ac173d21c9dd0d53d73021365002b9900222a918f799006bb99"
+                "digest": "sha256:8d6f698df8446ccad45fedfdda9deb66d4940677da1cb51fcf508b729b5cb486"
               },
               {
                 "package": "craft",
@@ -7584,7 +7584,7 @@
                 "package": "craft",
                 "version": "0.21.13",
                 "file": "core/trace-kernel.ts",
-                "digest": "sha256:82907b8ed285ba43721c365bf857b2a340df3bc8b8d716ad0a178afc6b87f6bb"
+                "digest": "sha256:5b3b503c418ae5aec3783f947c696755cc65619b85bfe24d1a2062b739b57bd4"
               },
               {
                 "package": "craft",
@@ -10840,7 +10840,7 @@
           },
           {
             "file": "craft-mcp.cjs",
-            "digest": "sha256:b57faebbae5604c948fda627c96403cd0a49a28e9cbd678b8c396fb5db7a77cf",
+            "digest": "sha256:808f1a7ed25f9a329a74f3e74c69093bf3404b6b9975baf3215ceb030094527d",
             "inputs": [
               {
                 "package": "craft",
@@ -13042,7 +13042,7 @@
                 "package": "craft",
                 "version": "0.21.13",
                 "file": "core/trace-kernel.ts",
-                "digest": "sha256:82907b8ed285ba43721c365bf857b2a340df3bc8b8d716ad0a178afc6b87f6bb"
+                "digest": "sha256:5b3b503c418ae5aec3783f947c696755cc65619b85bfe24d1a2062b739b57bd4"
               },
               {
                 "package": "craft",
