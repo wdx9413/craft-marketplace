@@ -21421,6 +21421,13 @@ var init_trace_child_selection = __esm({
 });
 
 // core/trace-kernel.ts
+function findTraceById(store, traceId) {
+  const find = store.findTraceChild;
+  return find.call(store, "trace", traceId, traceId);
+}
+function findTraceChildById(store, kind5, id25, traceId) {
+  return store.findTraceChild(kind5, id25, traceId);
+}
 function withFeedbackIdLock(runtimeDir, feedbackId, operation2) {
   const directory4 = (0, import_node_path31.join)(runtimeDir, "trace-feedback-locks");
   (0, import_node_fs28.mkdirSync)(directory4, { recursive: true, mode: 448 });
@@ -21522,13 +21529,13 @@ var init_trace_kernel = __esm({
         if (args.session_id !== void 0) identity2.session_id = text(args.session_id, "session_id");
         if (args.turn_id !== void 0) identity2.turn_id = text(args.turn_id, "turn_id");
         const identityDigest = stableDigest(identity2), metadataDigest = stableDigest(safeData(args.metadata, "metadata"));
-        const prior = this.store.find("trace", traceId);
+        const prior = findTraceById(this.store, traceId);
         if (prior && prior.identity_digest !== identityDigest) throw new Error("Trace idempotency conflict");
         if (args.project_scope_id !== void 0 || args.project_root !== void 0) {
           this.store.bindProjectTrace(traceId, text(args.project_scope_id, "project_scope_id"), args.project_root === void 0 ? void 0 : text(args.project_root, "project_root"));
         }
         return this.store.traceTransaction(traceId, () => {
-          const existing = this.store.find("trace", traceId);
+          const existing = findTraceById(this.store, traceId);
           if (existing) {
             if (existing.identity_digest !== identityDigest) throw new Error("Trace idempotency conflict");
             return { trace: existing, idempotent: true };
@@ -21543,7 +21550,7 @@ var init_trace_kernel = __esm({
           if (TERMINAL.has(String(trace2.status))) throw new Error("Cannot append to a terminal Trace");
           const eventKind = text(args.event_kind ?? args.event_type, "event_kind");
           const requestedEventId = args.event_id === void 0 ? null : String(args.event_id);
-          const existingRequested = requestedEventId === null ? null : this.store.find("trace_event", requestedEventId);
+          const existingRequested = requestedEventId === null ? null : findTraceChildById(this.store, "trace_event", requestedEventId, traceId);
           const sequence = existingRequested ? Number(existingRequested.sequence) : args.sequence === void 0 ? Number(trace2.next_sequence) + 1 : Number(args.sequence);
           if (!Number.isInteger(sequence) || !existingRequested && sequence !== Number(trace2.next_sequence) + 1) throw new Error("Trace event sequence must be the next contiguous integer");
           const trust = String(args.trust ?? (args.source === "human" ? "human" : "untrusted"));
@@ -21552,7 +21559,7 @@ var init_trace_kernel = __esm({
           const data = safeData(args.data, "data");
           const identity2 = { trace_id: traceId, sequence, event_kind: eventKind, actor: String(args.actor ?? "system"), source: String(args.source ?? "craft"), trust, span_id: optional(args.span_id) ?? `${traceId}:span:${sequence}`, parent_span_id: optional(args.parent_span_id), operation_id: optional(args.operation_id), action_contract: args.action_contract === void 0 ? null : safeData(args.action_contract, "action_contract"), state_before: args.state_before === void 0 ? null : safeData(args.state_before, "state_before"), state_after: args.state_after === void 0 ? null : safeData(args.state_after, "state_after"), input_refs: strings4(args.input_refs, "input_refs"), output_refs: strings4(args.output_refs, "output_refs"), capability_revision: optional(args.capability_revision), policy_revision: optional(args.policy_revision), model_fingerprint: optional(args.model_fingerprint), environment_fingerprint: optional(args.environment_fingerprint), workspace_before: optional(args.workspace_before), workspace_after: optional(args.workspace_after), usage: args.usage === void 0 ? null : safeData(args.usage, "usage"), cost_usd: number(args.cost_usd, "cost_usd"), duration_ms: number(args.duration_ms, "duration_ms"), error_class: optional(args.error_class), status: optional(args.status), summary: optional(args.summary), data_digest: stableDigest(data), content_stored: false };
           const eventDigest = stableDigest(identity2);
-          const existing = existingRequested ?? this.store.find("trace_event", eventId);
+          const existing = existingRequested ?? findTraceChildById(this.store, "trace_event", eventId, traceId);
           if (existing) {
             if (existing.event_digest !== eventDigest) throw new Error("Trace event idempotency conflict");
             return { event: existing, trace: trace2, idempotent: true };
@@ -21574,7 +21581,7 @@ var init_trace_kernel = __esm({
         const feedbackId = String(args.feedback_id ?? `feedback_${traceId}_${stableDigest({ signal, summary: summary2 }).slice(-16)}`);
         return withFeedbackIdLock(this.store.paths.runtimeDir, feedbackId, () => this.store.traceTransaction(traceId, () => {
           this.store.get("trace", traceId);
-          const existing = this.store.find("trace_feedback", feedbackId);
+          const existing = findTraceChildById(this.store, "trace_feedback", feedbackId, traceId);
           if (existing) {
             if (existing.trace_id !== traceId || existing.signal !== signal || existing.summary !== summary2 || args.value !== void 0 && stableDigest(safeData(args.value, "value")) !== stableDigest(existing.value) || args.actor !== void 0 && String(args.actor) !== existing.actor || args.outcome !== void 0 && optional(args.outcome) !== existing.outcome || args.evidence_ids !== void 0 && stableDigest(strings4(args.evidence_ids, "evidence_ids")) !== stableDigest(existing.evidence_ids)) {
               throw new Error("Trace feedback idempotency conflict");
