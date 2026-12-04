@@ -1,6 +1,6 @@
 {
   "marketplace": "craft-marketplace",
-  "version": "0.22.9",
+  "version": "0.22.11",
   "source_repository": "https://github.com/wdx9413/craft.git",
   "source_commit": "a4eab1f91e96d0d63cecaf61aa2cf9bbef23fd5e",
   "source_state": "committed",
