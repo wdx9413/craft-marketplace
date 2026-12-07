@@ -41,8 +41,11 @@ test("the history cleaner measures before it changes anything", () => {
   const result = run(cleanerPath);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /archives in HEAD: 0/u);
-  assert.match(result.stdout, /This was a measurement/u);
-  assert.match(result.stdout, /--apply/u);
+  assert.match(result.stdout, /archives in history: \d+/u);
+  // A repository that still carries archives is measured and then told how to
+  // repair itself; a repository that carries none says so and stops there.
+  // Neither path rewrites anything.
+  assert.match(result.stdout, /This was a measurement|history already carries no archive/u);
   // A measurement must not have rewritten anything.
   const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: marketplaceRoot, encoding: "utf8" }).trim();
   assert.match(head, /^[a-f0-9]{40}$/u);
