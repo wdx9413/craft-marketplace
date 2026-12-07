@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { sourceProvenance } from "./source-provenance.mjs";
-import { COMPONENT_OWNED_PATHS, isGeneratedCacheEntry, MARKETPLACE_OWNED_PATHS } from "./component-contract.mjs";
+import { isGeneratedCacheEntry, MARKETPLACE_OWNED_PATHS, ownedPathsFor } from "./component-contract.mjs";
 
 /**
  * Syncs this marketplace's plugin payloads from the craft source repository.
@@ -99,16 +99,15 @@ function claudeEntries() {
  * never refreshed, so no amount of syncing would have corrected it. Only the full `craft` component
  * has one, and the loop skips what is absent.
  */
-// Skill files are maintained in the Marketplace: Craft source excludes them from Git.
-const OWNED = COMPONENT_OWNED_PATHS;
+// Skill files are marketplace-owned for bundle products; source-owned packs
+// declare their own payload paths in component-contract.mjs.
 const generatedCache = isGeneratedCacheEntry;
 /**
  * Payload files this marketplace ships that the Craft source does not generate.
  *
- * `craft-datasec` publishes an OpenCode adapter (`dist/opencode.mjs`) built by
- * the Datasec build, not copied from `plugins/`. Replacing the whole `dist`
- * directory would silently drop it, so it is preserved across a sync and
- * accepted by verification in addition to the source tree.
+ * Currently empty: the Datasec OpenCode adapter that used to live here was built from a
+ * source that no longer exists and is no longer shipped, so a sync can replace `dist`
+ * wholesale.
  */
 const marketplaceOwned = (component) => MARKETPLACE_OWNED_PATHS[component] ?? [];
 const extraOwnedNames = (owned) => marketplaceOwned(owned.component)
@@ -213,7 +212,7 @@ const verifyMarketplace = () => {
     const manifest = JSON.parse(readFileSync(claude, "utf8"));
     const productVersion = contract.products.find(product => product.name === component).version ?? contract.version;
     if (manifest.name !== component || manifest.version !== productVersion) manifestDrift.push(`Claude manifest drift for ${component}`);
-    for (const owned of OWNED) {
+    for (const owned of ownedPathsFor(component)) {
       const source = join(from, owned);
       const target = join(to, owned);
       if (!sameOwnedTree(source, target, extraOwnedNames({ component, path: owned }), owned)) drift.push(`marketplace payload drift: plugins/${component}/${owned}`);
@@ -273,7 +272,7 @@ for (const [oldName, newName] of Object.entries(RENAMED)) {
 const sync = (component) => {
   const from = join(sourceRoot, component);
   const to = join(marketplaceRoot, "plugins", component);
-  for (const owned of OWNED) {
+  for (const owned of ownedPathsFor(component)) {
     const source = join(from, owned);
     const target = join(to, owned);
     if (!existsSync(source)) {

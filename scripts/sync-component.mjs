@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { sourceProvenance } from "./source-provenance.mjs";
-import { COMPONENT_OWNED_PATHS, isGeneratedCacheEntry, MARKETPLACE_OWNED_PATHS } from "./component-contract.mjs";
+import { isGeneratedCacheEntry, MARKETPLACE_OWNED_PATHS, ownedPathsFor } from "./component-contract.mjs";
 
 function fileDigest(path) { return createHash("sha256").update(readFileSync(path)).digest("hex"); }
 
@@ -68,17 +68,26 @@ export function syncComponent(sourceRepo, marketplaceRoot, component, apply = fa
   if (codex.name !== component || claude.name !== component || codex.version !== claude.version
     || codex.version !== (product.version ?? contract.version)) throw new Error("Component Host manifests or version contract disagree");
   parts(codex.version);
-  const payloadDigest = treeDigest(source, COMPONENT_OWNED_PATHS);
-  const buildFile = existsSync(join(source, "dist", "plugin", "build-inputs.json"))
-    ? join(source, "dist", "plugin", "build-inputs.json") : join(source, "dist", "build-inputs.json");
-  if (!existsSync(buildFile)) throw new Error("Component build input metadata is required");
-  const buildInputs = JSON.parse(readFileSync(buildFile, "utf8"));
-  if (buildInputs.schema !== "craft.component-build-inputs.v1" || buildInputs.component !== component || buildInputs.version !== codex.version
-    || !Array.isArray(buildInputs.artifacts) || buildInputs.artifacts.length === 0) throw new Error("Component build input metadata disagrees with release");
-  for (const artifact of buildInputs.artifacts) {
-    if (typeof artifact.file !== "string" || artifact.file === "." || artifact.file === ".." || !/^[A-Za-z0-9._-]+$/u.test(artifact.file)) throw new Error("Component executable path is invalid");
-    const artifactPath = join(dirname(buildFile), artifact.file), stat = lstatSync(artifactPath, { throwIfNoEntry: false });
-    if (!stat?.isFile() || stat.isSymbolicLink() || artifact.digest !== `sha256:${fileDigest(artifactPath)}`) throw new Error("Component executable digest mismatch");
+  const ownedPaths = ownedPathsFor(component);
+  const payloadDigest = treeDigest(source, ownedPaths);
+  const sourceOnly = product.source_only === true;
+  let buildInputs;
+  if (sourceOnly) {
+    // A skill pack has no compiled artifact to attest. Its provenance is the
+    // source commit and the payload digest over the source-owned paths.
+    buildInputs = { schema: "craft.source-only-component.v1", component, version: codex.version };
+  } else {
+    const buildFile = existsSync(join(source, "dist", "plugin", "build-inputs.json"))
+      ? join(source, "dist", "plugin", "build-inputs.json") : join(source, "dist", "build-inputs.json");
+    if (!existsSync(buildFile)) throw new Error("Component build input metadata is required");
+    buildInputs = JSON.parse(readFileSync(buildFile, "utf8"));
+    if (buildInputs.schema !== "craft.component-build-inputs.v1" || buildInputs.component !== component || buildInputs.version !== codex.version
+      || !Array.isArray(buildInputs.artifacts) || buildInputs.artifacts.length === 0) throw new Error("Component build input metadata disagrees with release");
+    for (const artifact of buildInputs.artifacts) {
+      if (typeof artifact.file !== "string" || artifact.file === "." || artifact.file === ".." || !/^[A-Za-z0-9._-]+$/u.test(artifact.file)) throw new Error("Component executable path is invalid");
+      const artifactPath = join(dirname(buildFile), artifact.file), stat = lstatSync(artifactPath, { throwIfNoEntry: false });
+      if (!stat?.isFile() || stat.isSymbolicLink() || artifact.digest !== `sha256:${fileDigest(artifactPath)}`) throw new Error("Component executable digest mismatch");
+    }
   }
 
   const marketplaceOwned = MARKETPLACE_OWNED_PATHS[component] ?? [];
@@ -99,7 +108,7 @@ export function syncComponent(sourceRepo, marketplaceRoot, component, apply = fa
     const preserved = new Map(marketplaceOwned.filter(path => !existsSync(join(source, path)) && existsSync(join(target, path))).map(path => [path, readFileSync(join(target, path))]));
     if (existsSync(target)) cpSync(target, staged, { recursive: true });
     else mkdirSync(staged);
-    for (const owned of COMPONENT_OWNED_PATHS) {
+    for (const owned of ownedPaths) {
       const from = join(source, owned), to = join(staged, owned);
       rmSync(to, { recursive: true, force: true });
       if (existsSync(from)) cpSync(from, to, { recursive: true, filter: path => !path.split(sep).some(isGeneratedCacheEntry) });

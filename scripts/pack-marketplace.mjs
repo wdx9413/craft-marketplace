@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { join, relative, resolve, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
+import { deflateRawSync } from "node:zlib";
 
 /**
  * Produce a versioned, reviewable marketplace archive.
@@ -20,7 +21,10 @@ const archive = join(packages, `craft-marketplace-${version}.zip`);
 rmSync(archive, { force: true });
 
 const included = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" })
-  .split("\0").filter(Boolean).filter((path) => !path.startsWith("dist/packages/"));
+  .split("\0").filter(Boolean).filter((path) => !path.startsWith("dist/packages/"))
+  // A sync can remove a tracked payload; do not fail the release zip because
+  // the index still names a file that is no longer on disk.
+  .filter((path) => existsSync(join(root, path)));
 const extra = ["catalog/host-priority.json", "catalog/recommended-plugins.json",
   "scripts/resolve-plugin-host.mjs", "tests/resolve-plugin-host.test.mjs", "scripts/pack-marketplace.mjs"];
 for (const path of extra) if (existsSync(join(root, path))) included.push(path);
@@ -37,13 +41,93 @@ const manifest = {
 const manifestPath = join(root, "dist", `craft-marketplace-${version}.manifest.json`);
 writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
 
-if (process.platform === "win32") {
-  const listPath = join(root, "dist", `craft-marketplace-${version}.files.txt`);
-  writeFileSync(listPath, `${manifest.files.join("\r\n")}\r\n`, "utf8");
-  execFileSync("tar", ["-a", "-c", "-f", archive, "-T", listPath], { cwd: root, stdio: "pipe" });
-  rmSync(listPath, { force: true });
-} else {
-  execFileSync("zip", ["-q", "-9", archive, ...manifest.files], { cwd: root, stdio: "pipe" });
+/**
+ * Write a ZIP archive without depending on a platform `tar` or `zip` binary.
+ * Git for Windows ships GNU tar (which reads `C:` as a remote host and does
+ * not create ZIPs), while cmd.exe ships bsdtar (which does); relying on PATH
+ * made the same packer succeed or fail depending on the shell that launched
+ * it. A stored/deflated ZIP is small enough for this release artifact and is
+ * byte-identical in structure across platforms.
+ */
+function writeZip(target, base, files) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  for (const relativePath of files) {
+    const source = readFileSync(join(base, relativePath));
+    const name = Buffer.from(relativePath.split(sep).join("/"), "utf8");
+    const deflated = deflateRawSync(source);
+    const method = deflated.length < source.length ? 8 : 0;
+    const payload = method === 8 ? deflated : source;
+    const checksum = crc32(source);
+    const { time, date } = dosDateTime();
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt16LE(time, 10);
+    local.writeUInt16LE(date, 12);
+    local.writeUInt32LE(checksum, 14);
+    local.writeUInt32LE(payload.length, 18);
+    local.writeUInt32LE(source.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    local.writeUInt16LE(0, 28);
+    localParts.push(local, name, payload);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0, 8);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt16LE(time, 12);
+    central.writeUInt16LE(date, 14);
+    central.writeUInt32LE(checksum, 16);
+    central.writeUInt32LE(payload.length, 20);
+    central.writeUInt32LE(source.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    centralParts.push(central, name);
+    offset += local.length + name.length + payload.length;
+  }
+  const directorySize = centralParts.reduce((sum, entry) => sum + entry.length, 0);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(0, 4);
+  end.writeUInt16LE(0, 6);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(directorySize, 12);
+  end.writeUInt32LE(offset, 16);
+  end.writeUInt16LE(0, 20);
+  writeFileSync(target, Buffer.concat([...localParts, ...centralParts, end]));
 }
+
+function crc32(buffer) {
+  let value = 0xffffffff;
+  for (const byte of buffer) value = CRC_TABLE[(value ^ byte) & 0xff] ^ (value >>> 8);
+  return (value ^ 0xffffffff) >>> 0;
+}
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, index) => {
+  let value = index;
+  for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+  return value >>> 0;
+});
+
+function dosDateTime(value = new Date()) {
+  return {
+    time: (value.getHours() << 11) | (value.getMinutes() << 5) | Math.floor(value.getSeconds() / 2),
+    date: ((value.getFullYear() - 1980) << 9) | ((value.getMonth() + 1) << 5) | value.getDate(),
+  };
+}
+
+writeZip(archive, root, manifest.files);
 writeFileSync(join(root, "dist", "latest.txt"), `${version}\n`, "utf8");
 process.stdout.write(`Packed craft-marketplace ${version}: ${manifest.files.length} file(s) -> ${archive}\n`);

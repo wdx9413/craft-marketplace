@@ -1,11 +1,24 @@
 import {createHash} from "node:crypto";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { syncComponent } from "../scripts/sync-component.mjs";
+/**
+ * Windows can deny symlink creation to an unprivileged process (EPERM). The guard under test is
+ * the publication's refusal of symlinks, so when the host cannot create one we skip only the
+ * symlink assertion instead of failing the whole suite; the guard itself is covered wherever
+ * symlinks are available.
+ */
+function canCreateSymlinks() {
+  const probe = mkdtempSync(join(tmpdir(), "craft-symlink-probe-"));
+  try { symlinkSync("target", join(probe, "link"), "file"); return true; }
+  catch { return false; }
+  finally { rmSync(probe, { recursive: true, force: true }); }
+}
+const SYMLINKS = canCreateSymlinks();
 function fixture() {
   const root=mkdtempSync(join(tmpdir(),"craft-independent-release-")),source=join(root,"source"),market=join(root,"market");
   mkdirSync(source);mkdirSync(market);
@@ -53,8 +66,12 @@ test("one component publishes without changing other component bytes or catalog 
   assert.throws(()=>syncComponent(f.source,f.market,"craft-context",true),/new independent version/u);
   assert.equal(readFileSync(join(f.market,"plugins","craft-context","dist","hook.mjs"),"utf8"),"new context");
   assert.throws(()=>syncComponent(f.source,f.market,"craft-foreign"),/exported/u);
-  symlinkSync("hook.mjs",join(f.source,"plugins","craft-context","dist","linked.mjs"));
-  assert.throws(()=>syncComponent(f.source,f.market,"craft-context"),/symbolic/u);
+  if (SYMLINKS) {
+    symlinkSync("hook.mjs",join(f.source,"plugins","craft-context","dist","linked.mjs"));
+    assert.throws(()=>syncComponent(f.source,f.market,"craft-context"),/symbolic/u);
+  } else {
+    console.log("# symlink creation is denied on this host; the publication symlink guard is not exercised here");
+  }
  }finally{f.close();}
 });
 
@@ -68,9 +85,11 @@ test("new component publication checks metadata and preserves the independent Da
    for(const host of ["codex","claude"])writeFileSync(join(f.source,"plugins",name,`.${host}-plugin`,"plugin.json"),JSON.stringify({name,version}));
    const file=join(f.source,"plugins",name,"dist","build-inputs.json"),meta=JSON.parse(readFileSync(file,"utf8"));meta.version=version;writeFileSync(file,JSON.stringify(meta));
   };
+  // No marketplace-owned payload remains: a sync replaces the whole dist directory, so a
+  // file the source does not produce is removed rather than preserved.
   const extra=join(f.market,"plugins","craft-datasec","dist","opencode.mjs");writeFileSync(extra,"market-owned adapter");
   upgrade("craft-datasec","0.1.1");syncComponent(f.source,f.market,"craft-datasec",true);
-  assert.equal(readFileSync(extra,"utf8"),"market-owned adapter");
+  assert.equal(existsSync(extra),false);
   writeFileSync(join(f.source,"plugins","craft-datasec","dist","opencode.mjs"),"source adapter");upgrade("craft-datasec","0.2.0");syncComponent(f.source,f.market,"craft-datasec",true);
   assert.equal(readFileSync(extra,"utf8"),"source adapter");
   upgrade("craft-context","2.0.0");delete contract.products[0].version;contract.version="2.0.0";writeFileSync(contractFile,JSON.stringify(contract));
@@ -115,7 +134,11 @@ test("publication records plugin bundle inputs and refuses non-file payloads",()
   writeFileSync(join(dir,"build-inputs.json"),readFileSync(join(source,"dist","build-inputs.json")));
   assert.equal(syncComponent(f.source,f.market,"craft-context").build_inputs.component,"craft-context");
   mkdirSync(join(source,"dist","untrusted-directory"));
-  symlinkSync("hook.mjs",join(source,"dist","untrusted-link.mjs"));
-  assert.throws(()=>syncComponent(f.source,f.market,"craft-context"),/symbolic/u);
+  if (SYMLINKS) {
+    symlinkSync("hook.mjs",join(source,"dist","untrusted-link.mjs"));
+    assert.throws(()=>syncComponent(f.source,f.market,"craft-context"),/symbolic/u);
+  } else {
+    console.log("# symlink creation is denied on this host; the publication symlink guard is not exercised here");
+  }
  }finally{f.close();}
 });
