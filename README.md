@@ -26,6 +26,23 @@ Craft 可以作为 Codex、Claude 或 IDE 的外挂控制台使用；它不替�
 
 这是 Craft 的轻量发布仓库，供 Codex、Claude 和兼容 MCP Host 安装插件。它只保存可运行发布物：市场清单、插件 manifest、Skill、图标和已打包的 MCP bundle；不包含 Craft 源码、测试、依赖目录或主仓库 Git 历史。
 
+## 推送前的检查
+
+每个 checkout 装一次 pre-push 门禁：
+
+```text
+git config core.hooksPath .githooks
+```
+
+它拒绝把归档或超过 4 MB 的构建产物推进仓库，并报告 Git 历史的体积。**它不改写历史，也不替你 force push**——那始终是人的决定。
+
+历史里若已积累了归档，先测量再决定：
+
+```text
+node scripts/clean-history.mjs            # 只测量
+node scripts/clean-history.mjs --apply    # 重写历史（随后仍需你决定推送）
+```
+
 仓库里**不含任何 `.zip`**。打包归档由 `scripts/pack-marketplace.mjs` 在发布时生成到 `dist/packages/`，属于构建输出而非发布物：宿主安装的是 `plugins/` 下的载荷本身，不需要一份仓库的压缩副本。归档若被提交，只会成为同一份载荷的陈旧副本——`pack-marketplace.mjs` 本身也已把 `dist/packages/` 排除在它记录的文件清单之外。
 
 ## 安装
