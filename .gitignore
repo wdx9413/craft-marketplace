@@ -11,3 +11,9 @@ plugins/*/.scratch-*
 
 # Versioned package archives are build outputs; the packaging script is tracked.
 dist/
+
+# This repository is a plugin marketplace: it carries the plugin payloads a
+# Host installs, not archives of itself. `pack-marketplace.mjs` rebuilds the
+# archive on demand and already excludes `dist/packages/` from its own file
+# list, so a tracked copy would be a second, stale copy of the same payload.
+*.zip

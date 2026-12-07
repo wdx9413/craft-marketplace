@@ -26,6 +26,8 @@ Craft 可以作为 Codex、Claude 或 IDE 的外挂控制台使用；它不替�
 
 这是 Craft 的轻量发布仓库，供 Codex、Claude 和兼容 MCP Host 安装插件。它只保存可运行发布物：市场清单、插件 manifest、Skill、图标和已打包的 MCP bundle；不包含 Craft 源码、测试、依赖目录或主仓库 Git 历史。
 
+仓库里**不含任何 `.zip`**。打包归档由 `scripts/pack-marketplace.mjs` 在发布时生成到 `dist/packages/`，属于构建输出而非发布物：宿主安装的是 `plugins/` 下的载荷本身，不需要一份仓库的压缩副本。归档若被提交，只会成为同一份载荷的陈旧副本——`pack-marketplace.mjs` 本身也已把 `dist/packages/` 排除在它记录的文件清单之外。
+
 ## 安装
 
 将本仓库作为 Git Marketplace 添加到 Host。Codex 和 Claude Code 提供 `craft-context`，以及独立的本地文本脱敏插件 `craft-datasec`。
@@ -55,7 +57,7 @@ Craft 可以作为 Codex、Claude 或 IDE 的外挂控制台使用；它不替�
 - Craft 源码仓库：[wdx9413/craft](https://github.com/wdx9413/craft)
 - Source revision/state and working-tree digest：见 `release.json`
 - Capability 源码参照见 `release.json` 的 `build_inputs`。Context bundle 的实际依赖包版本和文件摘要见 `component_releases.craft-context.build_inputs`。
-- Craft version：`0.21.14`
+- Craft version：`0.24.0`
 
 发布前应从源码仓库运行打包与 MCP smoke 检查；不要在本仓库手工修改 bundle。 修改打包配置、插件入口或随包资源时，用受影响的宿主加载本次生成的发布包，调用一次改动涉及的功能，记录宿主、包版本和实际结果。
 
