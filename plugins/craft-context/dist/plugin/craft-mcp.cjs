@@ -28556,7 +28556,7 @@ var CRAFT_RELEASE_VERSION;
 var init_version = __esm({
   "core/version.ts"() {
     "use strict";
-    CRAFT_RELEASE_VERSION = "0.21.14";
+    CRAFT_RELEASE_VERSION = "0.25.0";
   }
 });
 
@@ -51990,579 +51990,9 @@ var init_verified_work_loop = __esm({
   }
 });
 
-// node_modules/.pnpm/@craft+capability-knowledge@0.20.11/node_modules/@craft/capability-knowledge/dist/knowledge-auto-review.js
+// core/decision-context-gate.ts
 function digest17(value) {
   return `sha256:${(0, import_node_crypto100.createHash)("sha256").update(JSON.stringify(value)).digest("hex")}`;
-}
-function claimContentIsIntact(store, claim2) {
-  if (typeof claim2.content === "string")
-    return true;
-  if (!contentReference(claim2.content_ref))
-    return false;
-  try {
-    store.contentStore.readCompatSync(claim2.content_ref, String(claim2.scope));
-    return true;
-  } catch {
-    return false;
-  }
-}
-var import_node_crypto100, DEFAULT_POLICY_ID, CONFIDENCE_ORDER, KnowledgeAutoReviewKernel;
-var init_knowledge_auto_review = __esm({
-  "node_modules/.pnpm/@craft+capability-knowledge@0.20.11/node_modules/@craft/capability-knowledge/dist/knowledge-auto-review.js"() {
-    import_node_crypto100 = require("node:crypto");
-    init_digest();
-    init_validation();
-    init_content_store();
-    init_scenario_catalog2();
-    init_scope_policy();
-    init_project_knowledge_content2();
-    init_knowledge_evaluation_provenance();
-    init_organization_source_trust();
-    init_source_lineage2();
-    DEFAULT_POLICY_ID = "knowledge-promotion-default";
-    CONFIDENCE_ORDER = { bounded: 1, confirmed: 2 };
-    KnowledgeAutoReviewKernel = class {
-      store;
-      constructor(store) {
-        this.store = store;
-      }
-      /**
-       * Read or change the local automatic-promotion policy.
-       *
-       * This is intentionally a local operator setting rather than portable
-       * Knowledge: importing a bundle from another machine must never silently
-       * lower this machine's trust threshold.
-       */
-      policyGet() {
-        return { policy: this.policy() };
-      }
-      policySave(args) {
-        const existing = this.policy();
-        const minimum = Number(args.minimum_independent_support ?? existing.minimum_independent_support);
-        if (!Number.isSafeInteger(minimum) || minimum < 1 || minimum > 10)
-          throw new Error("minimum_independent_support must be an integer between 1 and 10");
-        const confidence3 = String(args.minimum_confidence ?? existing.minimum_confidence);
-        if (confidence3 !== "bounded" && confidence3 !== "confirmed")
-          throw new Error("minimum_confidence must be bounded or confirmed");
-        const automatic = args.automatic === void 0 ? existing.automatic : args.automatic === true;
-        const identity2 = { automatic, minimum_independent_support: minimum, minimum_confidence: confidence3 };
-        if (existing.identity_digest === digest17(identity2))
-          return { policy: existing, idempotent: true };
-        const saved = this.store.save("knowledge_promotion_policy", DEFAULT_POLICY_ID, {
-          scope: { kind: "global", id: "global" },
-          ...identity2,
-          policy_id: DEFAULT_POLICY_ID,
-          revision: Number(existing.revision) + 1,
-          identity_digest: digest17(identity2),
-          changed_at: (/* @__PURE__ */ new Date()).toISOString(),
-          changed_by: String(args.actor ?? "local_operator")
-        });
-        return { policy: saved, idempotent: false };
-      }
-      /** Build the exact bounded material a Host-managed model must inspect. */
-      reviewPacket(args) {
-        const claim2 = this.store.get("knowledge_claim", text(args.claim_id, "claim_id"));
-        const source = typeof claim2.source_id === "string" ? this.store.find("knowledge_source", claim2.source_id) : null;
-        if (!source || source.status !== "active" || source.trust === "untrusted")
-          return { status: "unavailable", reason: "source_unavailable", packet: null };
-        if (!claimContentIsIntact(this.store, claim2))
-          return { status: "unavailable", reason: "claim_content_unavailable", packet: null };
-        const fragments = [];
-        for (const evidenceId of Array.isArray(claim2.evidence_ids) ? claim2.evidence_ids : []) {
-          const evidence2 = this.store.find("evidence", String(evidenceId));
-          if (!evidence2 || typeof evidence2.fragment_id !== "string")
-            continue;
-          const fragment = this.store.find("knowledge_fragment", evidence2.fragment_id);
-          const ref7 = fragment?.content_ref;
-          if (!fragment || !contentReference(ref7))
-            continue;
-          try {
-            fragments.push({
-              evidence_id: evidence2.id,
-              fragment_id: fragment.id,
-              locator: fragment.locator,
-              source_revision_id: fragment.source_revision_id,
-              content_digest: fragment.content_digest,
-              ...evidence2.metadata?.provenance === "codex_session_program_verification" ? { qualification: "\u4F1A\u8BDD\u6750\u6599\u7531\u8C03\u7528\u65B9\u63D0\u4F9B\uFF1B\u539F\u6587\u4E2D\u7684\u6838\u9A8C\u8868\u8FF0\u4E0D\u80FD\u8BC1\u660E\u4EFB\u52A1\u7ED3\u679C\u6216\u5B9E\u9645\u6548\u679C\u3002" } : {},
-              content: this.store.contentStore.readCompatSync(ref7, String(claim2.scope)).body
-            });
-          } catch {
-          }
-        }
-        if (!fragments.length)
-          return { status: "unavailable", reason: "evidence_fragment_unavailable", packet: null };
-        const content = String(claim2.content);
-        const packet = {
-          schema_version: "craft.knowledge-semantic-review.v1",
-          claim: { id: claim2.id, version: claim2.version, kind: claim2.kind, scope: claim2.scope, content, content_digest: claim2.content_digest },
-          source: { id: source.id, version: source.version, content_digest: source.content_digest, trust: source.trust },
-          evidence_fragments: fragments,
-          rubric: { supported: "Claim is directly supported by supplied fragments within the same scope.", contradicted: "Supplied fragments contradict the Claim.", insufficient: "Fragments do not establish the Claim or scope." }
-        };
-        return { status: "ready", claim_status: claim2.status, packet, packet_digest: digest17(packet) };
-      }
-      /** Optional OpenAI-compatible reviewer. Credentials are read only at call time. */
-      async providerReview(args) {
-        const packetResult = this.reviewPacket({ claim_id: text(args.claim_id, "claim_id") });
-        if (packetResult.status !== "ready")
-          return packetResult;
-        const endpoint5 = typeof args.endpoint === "string" ? args.endpoint.trim() : "";
-        const model = typeof args.model === "string" ? args.model.trim() : "";
-        const credentialEnv = typeof args.credential_env === "string" ? args.credential_env.trim() : "";
-        const key5 = credentialEnv ? process.env[credentialEnv] : void 0;
-        if (!endpoint5 || !model || !credentialEnv || !key5)
-          return { status: "unavailable", reason: "semantic_provider_unavailable", packet_digest: packetResult.packet_digest };
-        try {
-          const response = await fetch(endpoint5, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${key5}` }, body: JSON.stringify({
-            model,
-            response_format: { type: "json_object" },
-            messages: [
-              { role: "system", content: "Return JSON only: {decision: supported|needs_evidence|rejected, reason_code: short_snake_case}. Decide only from the supplied evidence packet." },
-              { role: "user", content: JSON.stringify(packetResult.packet) }
-            ]
-          }), signal: AbortSignal.timeout(Number(args.timeout_ms ?? 1e4)) });
-          if (!response.ok)
-            return { status: "unavailable", reason: `semantic_provider_http_${response.status}`, packet_digest: packetResult.packet_digest };
-          const body3 = await response.json();
-          const content = body3.choices?.[0]?.message?.content;
-          if (!content)
-            return { status: "unavailable", reason: "semantic_provider_empty_response", packet_digest: packetResult.packet_digest };
-          const verdict = JSON.parse(content);
-          if (!verdict.decision || !["supported", "needs_evidence", "rejected"].includes(verdict.decision))
-            return { status: "unavailable", reason: "semantic_provider_invalid_response", packet_digest: packetResult.packet_digest };
-          const review = this.hostReview({
-            claim_id: args.claim_id,
-            host_kind: "independent",
-            host_run_key: `provider:${model}:${String(packetResult.packet_digest).slice(-16)}`,
-            model_ref: model,
-            source_digest: packetResult.packet.source.content_digest,
-            packet_digest: packetResult.packet_digest,
-            decision: verdict.decision,
-            reason_code: verdict.reason_code ?? verdict.decision
-          });
-          return { status: "completed", packet_digest: packetResult.packet_digest, review };
-        } catch (error2) {
-          return { status: "unavailable", reason: error2 instanceof Error ? error2.name : "semantic_provider_request_failed", packet_digest: packetResult.packet_digest };
-        }
-      }
-      /**
-       * Add one independently observable support record to a candidate Claim.
-       * The exact evidence and observation key are both unique: repeating one
-       * prompt, or attaching one Evidence record to several sessions, cannot
-       * inflate promotion confidence.
-       */
-      supportRecord(args) {
-        const claim2 = this.store.get("knowledge_claim", text(args.claim_id, "claim_id"));
-        if (claim2.status !== "candidate")
-          throw new Error("Knowledge support can only be recorded for a candidate claim");
-        const evidence2 = this.store.get("evidence", text(args.evidence_id, "evidence_id"));
-        if (!["bounded", "confirmed"].includes(String(evidence2.confidence)))
-          throw new Error("Knowledge support requires bounded or confirmed Evidence");
-        const observationKey = text(args.observation_key, "observation_key");
-        const scope7 = text(args.scope ?? claim2.scope, "scope");
-        if (scope7 !== claim2.scope)
-          throw new Error("Knowledge support scope must match the claim scope");
-        const identity2 = { claim_id: claim2.id, claim_version: claim2.version, evidence_id: evidence2.id, observation_key: observationKey, scope: scope7 };
-        const supportId = String(args.support_id ?? `knowledge_support_${digest17(identity2).slice(-24)}`);
-        const existing = this.store.find("knowledge_claim_support", supportId);
-        if (existing) {
-          if (existing.identity_digest !== digest17(identity2))
-            throw new Error("Knowledge support idempotency conflict");
-          return { support: existing, idempotent: true };
-        }
-        const sameObservation = this.store.list("knowledge_claim_support", 1e4, (item) => item.claim_id === claim2.id && item.observation_key === observationKey);
-        if (sameObservation.length)
-          throw new Error("Knowledge support observation_key is already recorded for this claim");
-        const sameEvidence = this.store.list("knowledge_claim_support", 1e4, (item) => item.claim_id === claim2.id && item.evidence_id === evidence2.id);
-        if (sameEvidence.length)
-          throw new Error("Knowledge support evidence is already recorded for this claim");
-        const support = this.store.create("knowledge_claim_support", supportId, {
-          ...identity2,
-          identity_digest: digest17(identity2),
-          recorded_at: (/* @__PURE__ */ new Date()).toISOString(),
-          source_type: evidence2.source_type,
-          confidence: evidence2.confidence
-        });
-        return { support, idempotent: false };
-      }
-      /**
-       * Records a review performed by the model already running in a Host such as
-       * Codex.  It deliberately does not configure, call, or persist credentials
-       * for another model provider: the Host is the reviewer and attests the exact
-       * Claim/source revision it saw.
-       *
-       * A supported Host review only records that the supplied Evidence packet
-       * supports the Claim. It cannot promote the Claim: a separate independent
-       * effectiveness evaluation is required before the Claim can enter Context.
-       */
-      hostReview(args) {
-        const claim2 = this.store.get("knowledge_claim", text(args.claim_id, "claim_id"));
-        if (typeof claim2.scope !== "string")
-          throw new Error("Claim scope is required for Host review");
-        const hostKind = text(args.host_kind ?? "codex", "host_kind");
-        if (!/^[a-z][a-z0-9_-]{0,63}$/u.test(hostKind))
-          throw new Error("host_kind must be a bounded Host identifier");
-        const hostRunKey = text(args.host_run_key, "host_run_key");
-        const decision = text(args.decision, "decision");
-        if (!(/* @__PURE__ */ new Set(["supported", "needs_evidence", "rejected"])).has(decision))
-          throw new Error("decision must be supported, needs_evidence, or rejected");
-        const rubricId = text(args.rubric_id ?? "knowledge-host-review-v1", "rubric_id");
-        const modelRef = text(args.model_ref ?? "host-managed", "model_ref");
-        const suppliedSourceDigest = text(args.source_digest, "source_digest");
-        const packetDigest = args.packet_digest === void 0 ? null : text(args.packet_digest, "packet_digest");
-        const reasonCode = text(args.reason_code ?? (decision === "supported" ? "rubric_pass" : decision), "reason_code");
-        if (!/^[a-z0-9][a-z0-9_-]{0,63}$/u.test(reasonCode))
-          throw new Error("reason_code must be a short stable identifier");
-        const now4 = args.now === void 0 ? Date.now() : Date.parse(text(args.now, "now"));
-        if (!Number.isFinite(now4))
-          throw new Error("now must be an ISO timestamp");
-        const source = typeof claim2.source_id === "string" ? this.store.find("knowledge_source", claim2.source_id) : null;
-        const sourceDigest = source?.content_digest;
-        if (!source || typeof sourceDigest !== "string" || sourceDigest !== suppliedSourceDigest) {
-          throw new Error("source_digest must match the active Claim Source");
-        }
-        const priorReviewId = typeof claim2.review?.review_id === "string" ? String(claim2.review.review_id) : null;
-        const priorReview = priorReviewId ? this.store.find("knowledge_host_review", priorReviewId) : null;
-        const reviewIdentity = { packet_digest: packetDigest, host_kind: hostKind, host_run_key: hostRunKey, model_ref: modelRef, rubric_id: rubricId, decision, reason_code: reasonCode };
-        const replay = priorReview && packetDigest !== null && Object.entries(reviewIdentity).every(([key5, value]) => priorReview[key5] === value);
-        if (!replay && packetDigest !== null) {
-          const packet = this.reviewPacket({ claim_id: claim2.id });
-          if (packet.status !== "ready" || packet.packet_digest !== packetDigest)
-            throw new Error("packet_digest must match the exact semantic review packet");
-        }
-        const credibleEvidence = Array.isArray(claim2.evidence_ids) && claim2.evidence_ids.some((id25) => {
-          const evidence3 = this.store.find("evidence", String(id25));
-          return evidence3 && ["bounded", "confirmed"].includes(String(evidence3.confidence));
-        });
-        const blockingReasons = [];
-        if (decision === "supported" && packetDigest === null)
-          blockingReasons.push("semantic_review_packet_required");
-        if (normalizeKnowledgeSourceLineage(claim2.source_lineage).some((item) => item.origin === "historical_replay")) {
-          blockingReasons.push("historical_replay_requires_separately_sourced_live_candidate");
-        }
-        if (claim2.status !== "candidate" && claim2.status !== "reviewed")
-          blockingReasons.push(`claim_status_${String(claim2.status)}`);
-        if (source.status !== "active" || source.trust === "untrusted")
-          blockingReasons.push("source_not_trusted_active");
-        if (!credibleEvidence)
-          blockingReasons.push("credible_evidence_missing");
-        if (!claimContentIsIntact(this.store, claim2))
-          blockingReasons.push("content_reference_invalid");
-        if (claim2.valid_until && Date.parse(String(claim2.valid_until)) < now4)
-          blockingReasons.push("claim_expired");
-        const contradictions = this.store.list("knowledge_relation", 1e4, (relation) => relation.relation === "contradicts" && (relation.from_claim_id === claim2.id || relation.to_claim_id === claim2.id));
-        if (contradictions.length)
-          blockingReasons.push("contradiction_requires_adjudication");
-        if (replay)
-          return {
-            review: priorReview,
-            claim: claim2,
-            promoted: false,
-            idempotent: true,
-            status: blockingReasons.length ? "revalidation_required" : "already_reviewed",
-            current_valid: !blockingReasons.length,
-            blocking_reasons: blockingReasons
-          };
-        const identity2 = {
-          claim_id: claim2.id,
-          claim_version: claim2.version,
-          claim_identity_digest: claim2.identity_digest ?? null,
-          source_id: source.id,
-          source_digest: sourceDigest,
-          host_kind: hostKind,
-          host_run_key: hostRunKey,
-          model_ref: modelRef,
-          rubric_id: rubricId,
-          packet_digest: packetDigest,
-          decision,
-          reason_code: reasonCode,
-          blocking_reasons: blockingReasons
-        };
-        const reviewId = `knowledge_host_review_${String(claim2.id)}_${digest17(identity2).slice(-16)}`;
-        const existing = this.store.find("knowledge_host_review", reviewId);
-        const review = existing ?? this.store.create("knowledge_host_review", reviewId, {
-          ...identity2,
-          identity_digest: digest17(identity2),
-          reviewed_at: new Date(now4).toISOString(),
-          automated: true,
-          host_attested: true,
-          packet_attested: packetDigest !== null,
-          content_free: true,
-          validation_status: packetDigest === null ? "revalidation_required" : "packet_bound"
-        });
-        if (decision !== "supported" || blockingReasons.length || claim2.status === "reviewed") {
-          return {
-            review,
-            claim: claim2,
-            promoted: false,
-            idempotent: existing !== null,
-            status: claim2.status === "reviewed" ? "already_reviewed" : blockingReasons.length ? "needs_evidence" : decision,
-            blocking_reasons: blockingReasons
-          };
-        }
-        const evidenceId = `evidence_${reviewId}`;
-        const evidence2 = this.store.find("evidence", evidenceId) ?? this.store.create("evidence", evidenceId, {
-          source_type: "host_model_review",
-          confidence: "bounded",
-          claim: "A Host-managed model reviewed an exact source-backed Knowledge Claim.",
-          locator: `host-review:${hostKind}:${hostRunKey}`,
-          observed_at: new Date(now4).toISOString(),
-          metadata: { evidence_role: "review_attestation", review_id: review.id, source_id: source.id, source_digest: sourceDigest, host_kind: hostKind, host_run_key: hostRunKey, model_ref: modelRef, rubric_id: rubricId, reason_code: reasonCode }
-        });
-        const supportedClaim = this.store.save("knowledge_claim", String(claim2.id), {
-          ...payload(claim2),
-          status: "candidate",
-          review: {
-            reviewer: `host:${hostKind}`,
-            review_id: review.id,
-            attestation_evidence_id: evidence2.id,
-            host_run_key: hostRunKey,
-            model_ref: modelRef,
-            rubric_id: rubricId,
-            source_digest: sourceDigest,
-            packet_digest: packetDigest,
-            reason_code: reasonCode,
-            reviewed_at: new Date(now4).toISOString(),
-            automated: true,
-            host_attested: true,
-            source_supported: true,
-            evaluation_status: "pending_independent_effectiveness"
-          }
-        });
-        updateKnowledgeScenarioClaim(this.knowledgeDirectory(String(supportedClaim.scope), supportedClaim), supportedClaim, "candidate");
-        return {
-          review,
-          evidence: evidence2,
-          claim: supportedClaim,
-          promoted: false,
-          idempotent: existing !== null,
-          status: "awaiting_independent_evaluation",
-          blocking_reasons: ["independent_effectiveness_evaluation_required"]
-        };
-      }
-      assess(args = {}) {
-        if (args.scope_kind === void 0 || args.scope_id === void 0)
-          throw new Error("scope_kind and scope_id are required");
-        const selectedScope = { kind: text(args.scope_kind, "scope_kind"), id: text(args.scope_id, "scope_id") };
-        const claimIds = args.claim_ids === void 0 ? this.store.list("knowledge_claim", 1e4, (claim2) => this.claimMatchesScope(claim2, selectedScope)).map((claim2) => String(claim2.id)) : (() => {
-          if (!Array.isArray(args.claim_ids) || !args.claim_ids.length)
-            throw new Error("claim_ids must be a non-empty array");
-          const ids6 = [...new Set(args.claim_ids.map((id25) => text(id25, "claim_ids")))].sort();
-          const claims = ids6.map((id25) => this.store.get("knowledge_claim", id25));
-          if (claims.some((claim2) => !this.claimMatchesScope(claim2, selectedScope)))
-            throw new Error("claim_ids must belong to the requested Knowledge scope");
-          return ids6;
-        })();
-        const now4 = args.now === void 0 ? Date.now() : Date.parse(text(args.now, "now"));
-        if (!Number.isFinite(now4))
-          throw new Error("now must be an ISO timestamp");
-        const policy = this.policy();
-        const autoPromote = args.auto_promote === void 0 ? policy.automatic : args.auto_promote === true;
-        const assessments = claimIds.map((claimId) => this.assessOne(claimId, now4, autoPromote, policy));
-        const summary2 = assessments.reduce((counts, item) => {
-          const verdict = String(item.verdict);
-          counts[verdict] = (counts[verdict] ?? 0) + 1;
-          return counts;
-        }, {});
-        return { assessments, summary: summary2, auto_promote: autoPromote, policy, reviewer: "automated-promotion-policy", scope: selectedScope };
-      }
-      claimMatchesScope(claim2, expected) {
-        if (typeof claim2.scope !== "string")
-          return false;
-        try {
-          const actual = scopeFromKey(claim2.scope);
-          return actual.kind === expected.kind && actual.id === expected.id;
-        } catch {
-          return false;
-        }
-      }
-      knowledgeDirectory(scope7, claim2) {
-        const reference4 = claim2?.content_ref;
-        return knowledgeDirectoryForScope2(this.store, scope7, {
-          ...typeof reference4?.path === "string" ? { reference_path: reference4.path } : {}
-        });
-      }
-      assessOne(claimId, now4, autoPromote, policy) {
-        const claim2 = this.store.get("knowledge_claim", claimId);
-        const reasons = [];
-        let independentSupportCount = 0;
-        let supportRefs = [];
-        let verdict;
-        const priorRunId = claim2.review?.effectiveness_run_id;
-        const priorRun = claim2.status === "reviewed" && typeof priorRunId === "string" ? this.store.find("knowledge_evaluation_run", priorRunId) : void 0;
-        if (claim2.status === "reviewed" && knowledgeClaimPromotionProofVerified(this.store, claim2))
-          verdict = "already_reviewed";
-        else if (claim2.status === "reviewed" && !knowledgeTaskEffectEvidenceVerified(this.store, priorRun ?? void 0)) {
-          verdict = "revalidation_required";
-          reasons.push("independent_effectiveness_evaluation_required");
-        } else if (claim2.status === "reviewed") {
-          const quarantined = this.store.save("knowledge_claim", String(claim2.id), {
-            ...payload(claim2),
-            status: "candidate",
-            promotion_revalidation_required: true,
-            review: { ...claim2.review ?? {}, qualification_status: "legacy_promotion_quarantined", revalidation_required: true }
-          });
-          updateKnowledgeScenarioClaim(this.knowledgeDirectory(String(quarantined.scope), quarantined), quarantined, "candidate");
-          return this.assessOne(claimId, now4, autoPromote, policy);
-        } else if (claim2.status !== "candidate") {
-          verdict = "rejected";
-          reasons.push(`claim_status_${String(claim2.status)}`);
-        } else {
-          if (normalizeKnowledgeSourceLineage(claim2.source_lineage).some((item) => item.origin === "historical_replay")) {
-            reasons.push("historical_replay_requires_separately_sourced_live_candidate");
-          }
-          const sourceId = typeof claim2.source_id === "string" ? claim2.source_id : null;
-          const source = sourceId ? this.store.find("knowledge_source", sourceId) : null;
-          const evidenceIds2 = Array.isArray(claim2.evidence_ids) ? claim2.evidence_ids.map(String) : [];
-          const credibleEvidence = evidenceIds2.filter((id25) => {
-            const evidence2 = this.store.find("evidence", id25);
-            return evidence2 && evidence2.record_origin !== "caller_asserted" && evidence2.metadata?.provenance !== "codex_session_program_verification" && ["bounded", "confirmed"].includes(String(evidence2.confidence));
-          });
-          if (String(claim2.scope).startsWith("legacy:"))
-            reasons.push("legacy_scope_requires_live_revalidation");
-          if (claim2.promotion_revalidation_required === true)
-            reasons.push("independent_promotion_revalidation_required");
-          if (!sourceId)
-            reasons.push("source_missing");
-          else if (!source)
-            reasons.push("source_not_registered");
-          else if (source.status !== "active" || source.trust === "untrusted")
-            reasons.push("source_not_trusted_active");
-          if (scopeFromKey(String(claim2.scope)).kind === "global") {
-            const sourceScope = source?.scope && typeof source.scope === "object" && !Array.isArray(source.scope) ? source.scope : null;
-            if (!source || sourceScope?.kind !== "global" || sourceScope.id !== "global")
-              reasons.push("global_source_scope_required");
-            if (source?.trust !== "verified")
-              reasons.push("global_source_must_be_verified");
-            const trustedIdentity = trustedOrganizationSourceDigests(process.env.CRAFT_TRUSTED_KNOWLEDGE_SOURCES).get(String(source?.id));
-            if (source && trustedIdentity !== source.identity_digest) {
-              reasons.push("global_source_not_in_trusted_allowlist");
-            }
-          }
-          if (!credibleEvidence.length)
-            reasons.push("credible_evidence_missing");
-          const effectivenessRun2 = this.independentEffectivenessRun(claim2);
-          if (!effectivenessRun2)
-            reasons.push("independent_effectiveness_evaluation_required");
-          const supports = this.supports(claim2);
-          const supportKeys = /* @__PURE__ */ new Set();
-          const independentSupport = supports.filter((support) => {
-            const evidence2 = this.store.find("evidence", String(support.evidence_id));
-            if (!evidence2 || evidence2.record_origin === "caller_asserted" || evidence2.metadata?.provenance === "codex_session_program_verification" || !["bounded", "confirmed"].includes(String(evidence2.confidence)) || CONFIDENCE_ORDER[String(evidence2.confidence)] < CONFIDENCE_ORDER[policy.minimum_confidence])
-              return false;
-            const evidenceSource = typeof evidence2.source_id === "string" ? this.store.find("knowledge_source", evidence2.source_id) : null;
-            if (typeof evidence2.source_id === "string") {
-              if (!evidenceSource || evidenceSource.status !== "active" || evidenceSource.trust === "untrusted")
-                return false;
-            }
-            const metadata3 = evidence2.metadata && typeof evidence2.metadata === "object" && !Array.isArray(evidence2.metadata) ? evidence2.metadata : {};
-            const sessionId = typeof metadata3.source_session_id === "string" && metadata3.source_session_id.trim() ? metadata3.source_session_id.trim() : null;
-            const key5 = evidenceSource ? `source:${evidenceSource.id}` : sessionId ? `session:${sessionId}` : null;
-            if (!key5)
-              return false;
-            if (supportKeys.has(key5))
-              return false;
-            supportKeys.add(key5);
-            return true;
-          });
-          independentSupportCount = independentSupport.length;
-          supportRefs = independentSupport.map((support) => {
-            const evidence2 = this.store.get("evidence", String(support.evidence_id));
-            return { support_id: support.id, support_version: support.version, evidence_id: evidence2.id, evidence_version: evidence2.version };
-          });
-          if (independentSupport.length < policy.minimum_independent_support)
-            reasons.push("independent_support_below_threshold");
-          if (!claimContentIsIntact(this.store, claim2))
-            reasons.push("content_reference_invalid");
-          if (claim2.valid_until && Date.parse(String(claim2.valid_until)) < now4)
-            reasons.push("claim_expired");
-          const contradicts = this.store.list("knowledge_relation", 1e4, (relation) => relation.relation === "contradicts" && (relation.from_claim_id === claim2.id || relation.to_claim_id === claim2.id));
-          if (contradicts.length)
-            reasons.push("contradiction_requires_adjudication");
-          verdict = reasons.length ? "revalidation_required" : "eligible";
-        }
-        const effectivenessRun = claim2.status === "candidate" ? this.independentEffectivenessRun(claim2) : null;
-        const identity2 = {
-          claim_id: claim2.id,
-          claim_version: claim2.version,
-          claim_status: claim2.status,
-          claim_identity_digest: claim2.identity_digest ?? null,
-          effectiveness_run_id: effectivenessRun?.id ?? null,
-          verdict,
-          reasons,
-          policy_id: policy.id,
-          policy_revision: policy.revision,
-          required_independent_support: policy.minimum_independent_support,
-          minimum_confidence: policy.minimum_confidence,
-          support_refs: supportRefs
-        };
-        const reviewId = `knowledge_auto_review_${String(claim2.id)}_${digest17(identity2).slice(-16)}`;
-        const existing = this.store.find("knowledge_auto_review", reviewId);
-        const review = existing ?? this.store.create("knowledge_auto_review", reviewId, { ...identity2, identity_digest: digest17(identity2), automated: true, reviewed_at: new Date(now4).toISOString() });
-        let reviewedClaim = null;
-        if (autoPromote && policy.automatic && verdict === "eligible") {
-          reviewedClaim = this.store.save("knowledge_claim", String(claim2.id), { ...payload(claim2), status: "reviewed", review: { reviewer: "automated-promotion-policy", source_digest: this.store.get("knowledge_source", String(claim2.source_id)).content_digest, effectiveness_run_id: effectivenessRun.id, promotion_review_id: review.id, promotion_claim_version: Number(claim2.version) + 1, reason_digest: digest17({ review_id: review.id, verdict, policy_id: policy.id, policy_revision: policy.revision, effectiveness_run_id: effectivenessRun.id }), reviewed_at: new Date(now4).toISOString(), automated: true, policy_id: policy.id, policy_revision: policy.revision } });
-          updateKnowledgeScenarioClaim(this.knowledgeDirectory(String(reviewedClaim.scope), reviewedClaim), reviewedClaim, "reviewed");
-        }
-        return { claim_id: claim2.id, claim_version: claim2.version, verdict, reasons, review, claim: reviewedClaim ?? claim2, promoted: reviewedClaim !== null, independent_support: independentSupportCount, required_independent_support: policy.minimum_independent_support, idempotent: existing !== null };
-      }
-      policy() {
-        const stored = this.store.find("knowledge_promotion_policy", DEFAULT_POLICY_ID);
-        if (stored)
-          return stored;
-        const identity2 = { automatic: true, minimum_independent_support: 2, minimum_confidence: "bounded" };
-        return { id: DEFAULT_POLICY_ID, policy_id: DEFAULT_POLICY_ID, revision: 1, ...identity2, identity_digest: digest17(identity2), defaulted: true };
-      }
-      supports(claim2) {
-        return this.store.list("knowledge_claim_support", 1e4, (item) => item.claim_id === claim2.id);
-      }
-      /** A candidate needs an independent held-out retrieval evaluation of this exact revision. */
-      independentEffectivenessRun(claim2) {
-        const runs = this.store.list("knowledge_evaluation_run", 1e4, (run2) => run2.mode === "candidate_shadow" && run2.status === "eligible").sort((left, right) => String(right.created_at ?? "").localeCompare(String(left.created_at ?? "")));
-        for (const run2 of runs) {
-          if (!knowledgeTaskEffectEvidenceVerified(this.store, run2))
-            continue;
-          const candidateRefs = Array.isArray(run2.candidate_claim_refs) ? run2.candidate_claim_refs : [];
-          const candidateRef = candidateRefs.find((item) => item.claim_id === claim2.id);
-          const source = typeof claim2.source_id === "string" ? this.store.find("knowledge_source", claim2.source_id) : null;
-          if (!knowledgeEvaluationSourceMatches(run2, claim2, source) || !candidateRef || candidateRef.claim_version !== claim2.version || candidateRef.identity_digest !== (claim2.identity_digest ?? null) || candidateRef.content_digest !== (claim2.content_digest ?? null))
-            continue;
-          const caseRefs = Array.isArray(run2.case_refs) ? run2.case_refs : [];
-          const caseIds = Array.isArray(run2.case_ids) ? run2.case_ids.map(String) : [];
-          if (!caseRefs.length || caseRefs.length !== caseIds.length || candidateRefs.length === 0 || run2.metrics?.provenance_eligible !== true)
-            continue;
-          let sawPositiveLabel = false;
-          let valid = true;
-          for (const caseRef of caseRefs) {
-            if (typeof caseRef.case_id !== "string" || !caseIds.includes(caseRef.case_id)) {
-              valid = false;
-              break;
-            }
-            const item = this.store.find("knowledge_evaluation_case", caseRef.case_id, void 0, false);
-            if (!item || item.version !== caseRef.case_version || item.identity_digest !== caseRef.identity_digest) {
-              valid = false;
-              break;
-            }
-            if (Array.isArray(item.expected_claim_ids) && item.expected_claim_ids.includes(claim2.id))
-              sawPositiveLabel = true;
-            const evidence2 = knowledgeEvaluationEvidence(this.store, item);
-            if (!assessKnowledgeEvaluationProvenance(item, evidence2.sourceEvidence, evidence2.claimEvidence, knowledgeEvaluationAdjudicationVerified(this.store, item)).evaluation_eligible) {
-              valid = false;
-              break;
-            }
-          }
-          if (valid && sawPositiveLabel)
-            return run2;
-        }
-        return null;
-      }
-    };
-  }
-});
-
-// core/decision-context-gate.ts
-function digest18(value) {
-  return `sha256:${(0, import_node_crypto101.createHash)("sha256").update(JSON.stringify(value)).digest("hex")}`;
 }
 function ids2(value, name) {
   if (value === void 0) return [];
@@ -52581,11 +52011,11 @@ function cacheObservation(value) {
   if (value === "observed" || value === "unavailable") return value;
   throw new Error("cache_observation must be observed or unavailable");
 }
-var import_node_crypto101, DecisionPointContextGate;
+var import_node_crypto100, DecisionPointContextGate;
 var init_decision_context_gate = __esm({
   "core/decision-context-gate.ts"() {
     "use strict";
-    import_node_crypto101 = require("node:crypto");
+    import_node_crypto100 = require("node:crypto");
     init_validation3();
     DecisionPointContextGate = class {
       store;
@@ -52636,7 +52066,7 @@ var init_decision_context_gate = __esm({
         const identity2 = {
           task_id: taskId3,
           decision_kind: decisionKind,
-          query_digest: digest18(query),
+          query_digest: digest17(query),
           scope_kind: args.scope_kind ?? null,
           scope_id: args.scope_id ?? null,
           context_receipt_id: receipt?.id ?? null,
@@ -52648,9 +52078,9 @@ var init_decision_context_gate = __esm({
           recalled_constraints: recalledConstraints,
           decision_metrics: decisionMetrics
         };
-        const gateId = String(args.gate_id ?? `decision_context_gate_${(0, import_node_crypto101.randomUUID)().replaceAll("-", "")}`);
+        const gateId = String(args.gate_id ?? `decision_context_gate_${(0, import_node_crypto100.randomUUID)().replaceAll("-", "")}`);
         const existing = this.store.find("decision_context_gate", gateId);
-        const identityDigest = digest18(identity2);
+        const identityDigest = digest17(identity2);
         if (existing) {
           if (existing.identity_digest !== identityDigest) throw new Error("Decision Context Gate idempotency conflict");
           return { gate: existing, resolution, idempotent: true };
@@ -52757,7 +52187,7 @@ var init_eval_campaign = __esm({
 
 // core/capability-connector.ts
 function id12(prefix) {
-  return `${prefix}_${(0, import_node_crypto102.randomUUID)().replaceAll("-", "")}`;
+  return `${prefix}_${(0, import_node_crypto101.randomUUID)().replaceAll("-", "")}`;
 }
 function optionalText5(value, name) {
   if (value === void 0 || value === null || value === "") return null;
@@ -52799,11 +52229,11 @@ function expiry(value) {
   if (!Number.isFinite(Date.parse(result2))) throw new Error("expires_at must be an ISO timestamp");
   return result2;
 }
-var import_node_crypto102, CONNECTOR_KINDS, ASSET_TYPES, EFFECTS7, EXTERNAL_CONNECTORS, SECRET_PATTERN, CapabilityConnectorKernel;
+var import_node_crypto101, CONNECTOR_KINDS, ASSET_TYPES, EFFECTS7, EXTERNAL_CONNECTORS, SECRET_PATTERN, CapabilityConnectorKernel;
 var init_capability_connector = __esm({
   "core/capability-connector.ts"() {
     "use strict";
-    import_node_crypto102 = require("node:crypto");
+    import_node_crypto101 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -53093,7 +52523,7 @@ var init_capability_connector = __esm({
 
 // core/capability-access.ts
 function id13(prefix) {
-  return `${prefix}_${(0, import_node_crypto103.randomUUID)().replaceAll("-", "")}`;
+  return `${prefix}_${(0, import_node_crypto102.randomUUID)().replaceAll("-", "")}`;
 }
 function optionalBoolean(value, name) {
   if (value === void 0) return void 0;
@@ -53113,7 +52543,7 @@ function uniqueTextArray2(value, name) {
 }
 function fingerprint2(value) {
   const canonical3 = Object.entries(value).sort(([left], [right]) => left.localeCompare(right)).map(([key5, item]) => `${JSON.stringify(key5)}:${JSON.stringify(item)}`).join(",");
-  return (0, import_node_crypto103.createHash)("sha256").update(`{${canonical3}}`).digest("hex");
+  return (0, import_node_crypto102.createHash)("sha256").update(`{${canonical3}}`).digest("hex");
 }
 function recordPayload7(record6) {
   const { id: _id, version: _version, created_at: _created, updated_at: _updated, ...payload11 } = record6;
@@ -53128,11 +52558,11 @@ function validIsoTime2(value, name) {
   if (Number.isNaN(parsed2)) throw new Error(`${name} must be an ISO timestamp`);
   return parsed2;
 }
-var import_node_crypto103, import_promises22, ASSET_TYPES2, TRUST_LEVELS, HEALTH_STATUSES, SECRET_ASSIGNMENT2, CapabilityAccessKernel;
+var import_node_crypto102, import_promises22, ASSET_TYPES2, TRUST_LEVELS, HEALTH_STATUSES, SECRET_ASSIGNMENT2, CapabilityAccessKernel;
 var init_capability_access = __esm({
   "core/capability-access.ts"() {
     "use strict";
-    import_node_crypto103 = require("node:crypto");
+    import_node_crypto102 = require("node:crypto");
     import_promises22 = require("node:fs/promises");
     init_catalog();
     init_store2();
@@ -53221,7 +52651,7 @@ var init_capability_access = __esm({
           const logical = this.store.get("logical_capability", String(selected.logical_capability_id));
           const capability = this.store.get("capability", String(logical.selected_capability_id));
           const content = await (0, import_promises22.readFile)(text(capability.path, "capability.path"), "utf8");
-          const digest50 = (0, import_node_crypto103.createHash)("sha256").update(content).digest("hex");
+          const digest50 = (0, import_node_crypto102.createHash)("sha256").update(content).digest("hex");
           if (digest50 !== selected.content_digest) throw new Error("Capability file digest drifted; rescan the source before loading it");
           assertNoSecret2(content, "capability content");
           if (content.length > maxChars) throw new Error("Capability content exceeds the requested context limit");
@@ -54763,11 +54193,11 @@ function safeArgs(value) {
   if (/(?:["']?)(?:api[_-]?key|authorization|cookie|password|secret|token)(?:["']?)\s*[:=]/iu.test(serialized)) throw new Error("action args must not contain secrets");
   return value;
 }
-var import_node_crypto104, AutonomousRuntimeKernel;
+var import_node_crypto103, AutonomousRuntimeKernel;
 var init_autonomous_runtime = __esm({
   "core/autonomous-runtime.ts"() {
     "use strict";
-    import_node_crypto104 = require("node:crypto");
+    import_node_crypto103 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -54780,7 +54210,7 @@ var init_autonomous_runtime = __esm({
         const taskId3 = text(args.task_id, "task_id");
         const goal = text(args.goal, "goal");
         const model = text(args.model, "model");
-        const runId = String(args.run_id ?? `autonomous_run_${(0, import_node_crypto104.randomUUID)().replaceAll("-", "")}`);
+        const runId = String(args.run_id ?? `autonomous_run_${(0, import_node_crypto103.randomUUID)().replaceAll("-", "")}`);
         const runLimits = limits(args.limits);
         const requestDigest = digestJson({ task_id: taskId3, goal, model, limits: runLimits });
         const existing = this.store.find("autonomous_run", runId);
@@ -54962,203 +54392,17 @@ var init_capability_lifecycle = __esm({
   }
 });
 
-// node_modules/.pnpm/@craft+capability-memory@0.20.12/node_modules/@craft/capability-memory/dist/memory-consolidation.js
-function searchScope(value) {
-  if (value === void 0)
-    return { scope: null, skipped: false };
-  if (value === null)
-    return { scope: null, skipped: true };
-  if (typeof value === "string")
-    return value.trim() ? { scope: value.trim(), skipped: false } : { scope: null, skipped: true };
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    const record6 = value;
-    const kind5 = record6.kind ?? record6.scope_kind;
-    const id25 = record6.id ?? record6.scope_id;
-    if (typeof kind5 !== "string" || typeof id25 !== "string" || !kind5.trim() || !id25.trim())
-      return { scope: null, skipped: true };
-    return { scope: `${kind5.trim()}:${id25.trim()}`, skipped: false };
-  }
-  throw new Error("scope must be a string or scope object");
-}
-function storedScopeKey(value) {
-  if (typeof value === "string")
-    return value;
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    return null;
-  const record6 = value;
-  if (typeof record6.kind !== "string" || typeof record6.id !== "string")
-    return null;
-  return record6.kind === record6.id ? record6.kind : `${record6.kind}:${record6.id}`;
-}
-var import_node_crypto105, SECRET15, MemoryConsolidationKernel;
-var init_memory_consolidation = __esm({
-  "node_modules/.pnpm/@craft+capability-memory@0.20.12/node_modules/@craft/capability-memory/dist/memory-consolidation.js"() {
-    import_node_crypto105 = require("node:crypto");
-    init_store();
-    init_validation();
-    init_digest();
-    init_memory_project_fence();
-    SECRET15 = /(?:api[_-]?key|authorization|cookie|password|passwd|secret|token)\s*[:=]\s*[^\s]{6,}/iu;
-    MemoryConsolidationKernel = class {
-      store;
-      constructor(store) {
-        this.store = store;
-      }
-      body(record6) {
-        if (typeof record6.content === "string")
-          return record6.content;
-        const ref7 = record6.content_ref;
-        if (!ref7 || typeof ref7 !== "object" || Array.isArray(ref7))
-          return "";
-        try {
-          return this.store.contentStore.readCompatSync(ref7).body;
-        } catch {
-          return "";
-        }
-      }
-      remember(args) {
-        return withMemoryProjectFence(this.store, args.scope ?? "task", () => this.rememberFenced(args));
-      }
-      rememberFenced(args) {
-        const memoryId = String(args.memory_id ?? `memory_${(0, import_node_crypto105.randomUUID)().replaceAll("-", "")}`);
-        const scope7 = text(args.scope ?? "task", "scope");
-        const content = text(args.content, "content");
-        const source = text(args.source ?? "work", "source");
-        if (SECRET15.test(content) || SECRET15.test(source))
-          throw new Error("Memory content and source must not contain credentials or secrets");
-        const existing = this.store.find("episodic_memory", memoryId);
-        const identityDigest = digestJson({ scope: scope7, content, source, task_id: args.task_id ?? null });
-        if (existing) {
-          if (existing.identity_digest !== identityDigest)
-            throw new Error("Memory idempotency conflict");
-          return { memory: existing, idempotent: true };
-        }
-        const contentRef2 = this.store.contentStore.writeSync({
-          kind: "memory",
-          record_id: memoryId,
-          version: 1,
-          scope: scope7,
-          status: "active",
-          sensitivity: "internal",
-          source_id: source,
-          body: content
-        });
-        return { memory: this.store.create("episodic_memory", memoryId, {
-          scope: scope7,
-          source,
-          task_id: args.task_id ?? null,
-          content_ref: contentRef2,
-          content_digest: contentRef2.digest,
-          identity_digest: identityDigest,
-          consolidated: false,
-          confidence: Number(args.confidence ?? 0.5)
-        }), idempotent: false };
-      }
-      consolidate(args) {
-        const ids6 = Array.isArray(args.memory_ids) ? args.memory_ids.map((item) => text(item, "memory_ids")) : [];
-        if (!ids6.length)
-          return this.consolidateFenced(args);
-        const memories = ids6.map((id25) => this.store.get("episodic_memory", id25));
-        const scope7 = searchScope(args.scope ?? memories[0].scope ?? "task").scope;
-        const normalize2 = (id25) => id25?.replace(/^project:/u, "");
-        const projectId3 = memoryProjectId(scope7);
-        if (!projectId3 || memories.some((item) => normalize2(memoryProjectId(item.scope)) !== normalize2(projectId3)))
-          return this.consolidateFenced(args);
-        return withMemoryProjectFence(this.store, scope7, () => {
-          if (memories.some((memory) => {
-            const current2 = this.store.get("episodic_memory", String(memory.id));
-            return normalize2(memoryProjectId(current2.scope)) !== normalize2(projectId3) || current2.version !== memory.version;
-          }))
-            throw new Error("Memory project scope or version changed during write; retry");
-          return this.consolidateFenced(args);
-        });
-      }
-      consolidateFenced(args) {
-        const memoryIds = Array.isArray(args.memory_ids) ? args.memory_ids.map((item) => text(item, "memory_ids")) : [];
-        if (!memoryIds.length)
-          throw new Error("memory_ids must contain at least one id");
-        const memories = memoryIds.map((memoryId) => this.store.get("episodic_memory", memoryId));
-        const scopeResult = searchScope(args.scope ?? memories[0].scope ?? "task");
-        if (scopeResult.skipped || !scopeResult.scope)
-          throw new Error("scope must identify one Memory partition");
-        const scope7 = scopeResult.scope;
-        const content = text(args.content ?? memories.map((memory) => this.body(memory)).filter(Boolean).join("\n"), "content");
-        if (SECRET15.test(content))
-          throw new Error("Semantic memory content must not contain credentials or secrets");
-        const semanticId = String(args.semantic_id ?? `semantic_memory_${(0, import_node_crypto105.randomUUID)().replaceAll("-", "")}`);
-        const identityDigest = digestJson({ scope: scope7, content, memory_ids: memoryIds });
-        const existing = this.store.find("semantic_memory", semanticId);
-        if (existing) {
-          if (existing.identity_digest !== identityDigest)
-            throw new Error("Semantic memory idempotency conflict");
-          return { memory: existing, idempotent: true };
-        }
-        for (const memory of memories)
-          this.store.save("episodic_memory", String(memory.id), { ...payload(memory), consolidated: true, consolidated_into: semanticId });
-        const contentRef2 = this.store.contentStore.writeSync({
-          kind: "memory",
-          record_id: semanticId,
-          version: 1,
-          scope: scope7,
-          status: "active",
-          sensitivity: "internal",
-          source_id: "consolidation",
-          body: content
-        });
-        return { memory: this.store.create("semantic_memory", semanticId, {
-          scope: scope7,
-          memory_ids: memoryIds,
-          content_ref: contentRef2,
-          content_digest: contentRef2.digest,
-          identity_digest: identityDigest,
-          confidence: Number(args.confidence ?? 0.8),
-          status: "active"
-        }), idempotent: false };
-      }
-      resolve(args) {
-        const memory = this.store.get("semantic_memory", text(args.semantic_id, "semantic_id"));
-        return withMemoryRecordFence(this.store, "semantic_memory", String(memory.id), memory.scope, memory.version, () => this.resolveFenced(args));
-      }
-      resolveFenced(args) {
-        const semantic = this.store.get("semantic_memory", text(args.semantic_id, "semantic_id"));
-        const status2 = text(args.status, "status");
-        if (!(/* @__PURE__ */ new Set(["active", "superseded", "rejected"])).has(status2))
-          throw new Error("Unsupported semantic memory status");
-        return { memory: this.store.save("semantic_memory", String(semantic.id), { ...payload(semantic), status: status2, resolution: text(args.resolution ?? status2, "resolution") }), idempotent: false };
-      }
-      search(args) {
-        const query = text(args.query, "query").toLowerCase();
-        const resolvedScope = searchScope(args.scope);
-        if (resolvedScope.skipped) {
-          return { query, scope: null, results: [], skipped: true, reason: "scope_unavailable" };
-        }
-        const scope7 = resolvedScope.scope;
-        const memories = this.store.list("semantic_memory", 1e4, (item) => {
-          if (item.status !== "active" || scope7 === null)
-            return item.status === "active";
-          const stored = storedScopeKey(item.scope);
-          const separator = scope7.indexOf(":");
-          const legacyPartitionKey = separator > 0 ? `${scope7.slice(0, separator)}:${scope7}` : null;
-          return stored === scope7 || stored === legacyPartitionKey || ["user", "task", "workspace"].includes(scope7) && (stored?.startsWith(`${scope7}:`) ?? false) || scope7 === "user" && (stored === "global" || stored === "global:global");
-        });
-        const results = memories.filter((item) => this.body(item).toLowerCase().includes(query)).map((item) => ({ ...item, content: this.body(item) }));
-        return { query, results };
-      }
-    };
-  }
-});
-
 // core/remote-interop.ts
 function httpsUrl(value) {
   const url3 = text(value, "endpoint");
   if (!url3.startsWith("https://")) throw new Error("Remote endpoint must use HTTPS");
   return url3;
 }
-var import_node_crypto106, RemoteInteropKernel;
+var import_node_crypto104, RemoteInteropKernel;
 var init_remote_interop = __esm({
   "core/remote-interop.ts"() {
     "use strict";
-    import_node_crypto106 = require("node:crypto");
+    import_node_crypto104 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -55172,7 +54416,7 @@ var init_remote_interop = __esm({
         const agent = text(args.agent, "agent");
         const operation2 = text(args.operation, "operation");
         const taskId3 = text(args.task_id, "task_id");
-        const requestId = String(args.request_id ?? `remote_request_${(0, import_node_crypto106.randomUUID)().replaceAll("-", "")}`);
+        const requestId = String(args.request_id ?? `remote_request_${(0, import_node_crypto104.randomUUID)().replaceAll("-", "")}`);
         const requestDigest = digestJson({ endpoint: endpoint5, agent, operation: operation2, task_id: taskId3, input_digest: text(args.input_digest, "input_digest") });
         const existing = this.store.find("remote_request", requestId);
         if (existing) {
@@ -55209,11 +54453,11 @@ var init_remote_interop = __esm({
 });
 
 // core/platform-operations.ts
-var import_node_crypto107, PlatformOperationsKernel;
+var import_node_crypto105, PlatformOperationsKernel;
 var init_platform_operations = __esm({
   "core/platform-operations.ts"() {
     "use strict";
-    import_node_crypto107 = require("node:crypto");
+    import_node_crypto105 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -55223,7 +54467,7 @@ var init_platform_operations = __esm({
         this.store = store;
       }
       memberSave(args) {
-        const memberId = String(args.member_id ?? `member_${(0, import_node_crypto107.randomUUID)().replaceAll("-", "")}`);
+        const memberId = String(args.member_id ?? `member_${(0, import_node_crypto105.randomUUID)().replaceAll("-", "")}`);
         const name = text(args.name, "name");
         const roles = Array.isArray(args.roles) ? args.roles.map((item) => text(item, "roles")) : ["member"];
         const identityDigest = digestJson({ name, roles });
@@ -55239,13 +54483,13 @@ var init_platform_operations = __esm({
         const action = text(args.action, "action");
         const required6 = text(args.required_role ?? "member", "required_role");
         const allowed = member.active === true && (member.roles.includes(required6) || member.roles.includes("admin"));
-        const decision = this.store.create("platform_authorization", String(args.authorization_id ?? `authorization_${(0, import_node_crypto107.randomUUID)().replaceAll("-", "")}`), { member_id: member.id, action, required_role: required6, allowed, reason: allowed ? "role_granted" : "role_missing" });
+        const decision = this.store.create("platform_authorization", String(args.authorization_id ?? `authorization_${(0, import_node_crypto105.randomUUID)().replaceAll("-", "")}`), { member_id: member.id, action, required_role: required6, allowed, reason: allowed ? "role_granted" : "role_missing" });
         return { authorization: decision, allowed };
       }
       observe(args) {
         const event = text(args.event, "event");
         const status2 = text(args.status ?? "ok", "status");
-        const observation = this.store.create("platform_observation", String(args.observation_id ?? `observation_${(0, import_node_crypto107.randomUUID)().replaceAll("-", "")}`), { event, status: status2, run_id: args.run_id ?? null, metric: args.metric ?? null, value: args.value ?? null, value_digest: digestJson(args.value ?? null) });
+        const observation = this.store.create("platform_observation", String(args.observation_id ?? `observation_${(0, import_node_crypto105.randomUUID)().replaceAll("-", "")}`), { event, status: status2, run_id: args.run_id ?? null, metric: args.metric ?? null, value: args.value ?? null, value_digest: digestJson(args.value ?? null) });
         return { observation };
       }
       exportObservations(args) {
@@ -55392,11 +54636,11 @@ function clarification(metric2, scope7, goal) {
   if (scope7 === "specified") questions.push({ id: "coverage_scope", question: "\u8BF7\u63D0\u4F9B\u8981\u9A8C\u6536\u7684\u5177\u4F53\u6587\u4EF6\u6216\u65B9\u6CD5\u8303\u56F4\u3002", required: true });
   return questions;
 }
-var import_node_crypto108, IntentCompilerKernel;
+var import_node_crypto106, IntentCompilerKernel;
 var init_intent_compiler = __esm({
   "core/intent-compiler.ts"() {
     "use strict";
-    import_node_crypto108 = require("node:crypto");
+    import_node_crypto106 = require("node:crypto");
     init_digest2();
     init_store2();
     init_validation3();
@@ -55439,7 +54683,7 @@ var init_intent_compiler = __esm({
           acceptance_required: route !== "simple",
           compiler_version: "1"
         };
-        const intentId = String(args.intent_id ?? `intent_${(0, import_node_crypto108.randomUUID)().replaceAll("-", "")}`);
+        const intentId = String(args.intent_id ?? `intent_${(0, import_node_crypto106.randomUUID)().replaceAll("-", "")}`);
         const requestDigest = stableDigest(contract);
         const existing = this.store.find("task_intent", intentId);
         if (existing) {
@@ -55613,11 +54857,11 @@ function optionalRef(value, name) {
   if (SENSITIVE3.test(result2)) throw new Error(`${name} must not contain sensitive data`);
   return result2;
 }
-var import_node_crypto109, KINDS3, TERMINAL4, SENSITIVE3, HostSessionEventKernel;
+var import_node_crypto107, KINDS3, TERMINAL4, SENSITIVE3, HostSessionEventKernel;
 var init_host_session_events = __esm({
   "core/host-session-events.ts"() {
     "use strict";
-    import_node_crypto109 = require("node:crypto");
+    import_node_crypto107 = require("node:crypto");
     init_store2();
     init_trace_kernel();
     init_validation3();
@@ -55633,7 +54877,7 @@ var init_host_session_events = __esm({
         this.trace = trace2;
       }
       open(args) {
-        const sessionId = String(args.session_id ?? `host_session_${(0, import_node_crypto109.randomUUID)().replaceAll("-", "")}`);
+        const sessionId = String(args.session_id ?? `host_session_${(0, import_node_crypto107.randomUUID)().replaceAll("-", "")}`);
         const traceId = String(args.trace_id ?? `host_session_trace_${sessionId}`);
         const taskId3 = text(args.task_id, "task_id");
         const identity2 = { trace_id: traceId, task_id: taskId3, host_id: text(args.host_id, "host_id"), environment_fingerprint: text(args.environment_fingerprint, "environment_fingerprint"), policy_fingerprint: text(args.policy_fingerprint, "policy_fingerprint"), capability_fingerprint: text(args.capability_fingerprint, "capability_fingerprint"), model_fingerprint: args.model_fingerprint === void 0 ? null : text(args.model_fingerprint, "model_fingerprint"), budget_fingerprint: args.budget_fingerprint === void 0 ? null : text(args.budget_fingerprint, "budget_fingerprint") };
@@ -55694,11 +54938,11 @@ function ids4(value) {
   if (new Set(result2).size !== result2.length) throw new Error("evidence_ids must be unique");
   return result2.sort();
 }
-var import_node_crypto110, KINDS4, VERDICTS2, OutcomeObserverKernel;
+var import_node_crypto108, KINDS4, VERDICTS2, OutcomeObserverKernel;
 var init_outcome_observer = __esm({
   "core/outcome-observer.ts"() {
     "use strict";
-    import_node_crypto110 = require("node:crypto");
+    import_node_crypto108 = require("node:crypto");
     init_store2();
     init_trace_kernel();
     init_validation3();
@@ -55727,7 +54971,7 @@ var init_outcome_observer = __esm({
         if (verdict === "passed" && !evidenceIds2.length) throw new Error("Passed Outcome Observation requires Evidence");
         for (const evidenceId of evidenceIds2) if (!(/* @__PURE__ */ new Set(["confirmed", "bounded"])).has(String(this.store.get("evidence", evidenceId).confidence))) throw new Error("Outcome Observation Evidence must be confirmed or bounded");
         const identity2 = { trace_id: trace2.id, host_id: hostId, observer_id: observerId, observer_kind: kind5, environment_fingerprint: environment, verdict, state_snapshot_ref: text(args.state_snapshot_ref, "state_snapshot_ref"), evidence_ids: evidenceIds2 };
-        const observationId = String(args.observation_id ?? `outcome_observation_${(0, import_node_crypto110.randomUUID)().replaceAll("-", "")}`);
+        const observationId = String(args.observation_id ?? `outcome_observation_${(0, import_node_crypto108.randomUUID)().replaceAll("-", "")}`);
         const observationDigest = digestJson(identity2);
         const existing = this.store.find("outcome_observation", observationId);
         if (existing) {
@@ -55747,11 +54991,11 @@ var init_outcome_observer = __esm({
 });
 
 // core/runtime-truth-kernel.ts
-var import_node_crypto111, RuntimeTruthKernel;
+var import_node_crypto109, RuntimeTruthKernel;
 var init_runtime_truth_kernel = __esm({
   "core/runtime-truth-kernel.ts"() {
     "use strict";
-    import_node_crypto111 = require("node:crypto");
+    import_node_crypto109 = require("node:crypto");
     init_store2();
     init_runtime_truth();
     init_validation3();
@@ -55762,7 +55006,7 @@ var init_runtime_truth_kernel = __esm({
       }
       standardize(args) {
         const trace2 = standardizeTrace(object(args.trace ?? args, "trace"));
-        const id25 = text(args.export_id ?? `trace_export_${(0, import_node_crypto111.randomUUID)().replaceAll("-", "")}`, "export_id");
+        const id25 = text(args.export_id ?? `trace_export_${(0, import_node_crypto109.randomUUID)().replaceAll("-", "")}`, "export_id");
         const existing = this.store.find("trace_export", id25);
         if (existing) return { export: existing, idempotent: true };
         return { export: this.store.create("trace_export", id25, { format: "craft.trace", schema: "craft.trace", schema_revision: trace2.schema_revision, trace_id: trace2.trace_id, trace: trace2 }), idempotent: false };
@@ -55783,17 +55027,17 @@ var init_runtime_truth_kernel = __esm({
           return { status: response.status, body: await response.text() };
         };
         const result2 = await exportOtlp(endpoint5, mapped.payload, transport);
-        const id25 = text(args.export_id ?? `trace_otlp_${(0, import_node_crypto111.randomUUID)().replaceAll("-", "")}`, "export_id");
+        const id25 = text(args.export_id ?? `trace_otlp_${(0, import_node_crypto109.randomUUID)().replaceAll("-", "")}`, "export_id");
         const existing = this.store.find("trace_otlp_export", id25);
         if (existing) return { export: existing, idempotent: true };
-        const payloadDigest = `sha256:${(0, import_node_crypto111.createHash)("sha256").update(JSON.stringify(mapped.payload)).digest("hex")}`;
+        const payloadDigest = `sha256:${(0, import_node_crypto109.createHash)("sha256").update(JSON.stringify(mapped.payload)).digest("hex")}`;
         return { export: this.store.create("trace_otlp_export", id25, { endpoint: endpoint5, status: result2.status, accepted: result2.accepted, payload_digest: payloadDigest, raw_content: false }), idempotent: false };
       }
       compact(args) {
         const messages = args.messages;
         if (!Array.isArray(messages)) throw new Error("messages must be an array");
         const result2 = compactConversation(messages, [void 0, Number(args.max_chars)][Number(args.max_chars !== void 0)]);
-        const id25 = text(args.session_id ?? `context_${(0, import_node_crypto111.randomUUID)().replaceAll("-", "")}`, "session_id");
+        const id25 = text(args.session_id ?? `context_${(0, import_node_crypto109.randomUUID)().replaceAll("-", "")}`, "session_id");
         const saved = this.store.save("context_compaction", id25, { session_id: id25, compacted: result2.compacted, omitted: result2.omitted, summary_digest: result2.summary_digest, messages: result2.messages });
         return { ...result2, compaction: saved };
       }
@@ -55821,7 +55065,7 @@ var init_runtime_truth_kernel = __esm({
       }
       workNote(args) {
         const note = createWorkNote({ goal: text(args.goal, "goal"), decisions: args.decisions, constraints: args.constraints, open_questions: args.open_questions, artifacts: args.artifacts });
-        const id25 = text(args.note_id ?? `work_note_${(0, import_node_crypto111.randomUUID)().replaceAll("-", "")}`, "note_id");
+        const id25 = text(args.note_id ?? `work_note_${(0, import_node_crypto109.randomUUID)().replaceAll("-", "")}`, "note_id");
         const existing = this.store.find("work_note", id25);
         if (existing) return { note: existing, idempotent: true };
         return { note: this.store.create("work_note", id25, note), idempotent: false };
@@ -55842,11 +55086,11 @@ var init_runtime_truth_kernel = __esm({
 });
 
 // core/os-security.ts
-var import_node_crypto112, PLATFORMS2, NETWORK2, FILESYSTEM2, OsSecurityKernel;
+var import_node_crypto110, PLATFORMS2, NETWORK2, FILESYSTEM2, OsSecurityKernel;
 var init_os_security = __esm({
   "core/os-security.ts"() {
     "use strict";
-    import_node_crypto112 = require("node:crypto");
+    import_node_crypto110 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -55869,7 +55113,7 @@ var init_os_security = __esm({
         const allowlist = list(args.egress_allowlist, "egress_allowlist");
         const boundary = { platform: platform2, workspace, network, filesystem, egress_allowlist: allowlist, process_isolation: platform2 === "win32" ? "job_object" : platform2 === "darwin" ? "sandbox_profile" : "landlock_or_namespace", secret_broker: args.secret_broker === true, fail_closed: true };
         const boundaryDigest = digestJson(boundary);
-        const planId = String(args.plan_id ?? `os_security_${(0, import_node_crypto112.randomUUID)().replaceAll("-", "")}`);
+        const planId = String(args.plan_id ?? `os_security_${(0, import_node_crypto110.randomUUID)().replaceAll("-", "")}`);
         const existing = this.store.find("os_security_plan", planId);
         if (existing) {
           if (existing.boundary_digest !== boundaryDigest) throw new Error("OS security plan idempotency conflict");
@@ -55900,11 +55144,11 @@ function https(value, name) {
   if (!result2.startsWith("https://")) throw new Error(`${name} must use HTTPS`);
   return result2;
 }
-var import_node_crypto113, TRUST2, HEALTH, McpRegistryKernel;
+var import_node_crypto111, TRUST2, HEALTH, McpRegistryKernel;
 var init_mcp_registry = __esm({
   "core/mcp-registry.ts"() {
     "use strict";
-    import_node_crypto113 = require("node:crypto");
+    import_node_crypto111 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -55916,7 +55160,7 @@ var init_mcp_registry = __esm({
         this.store = store;
       }
       sourceRegister(args) {
-        const sourceId = String(args.source_id ?? `mcp_registry_source_${(0, import_node_crypto113.randomUUID)().replaceAll("-", "")}`);
+        const sourceId = String(args.source_id ?? `mcp_registry_source_${(0, import_node_crypto111.randomUUID)().replaceAll("-", "")}`);
         const endpoint5 = https(args.endpoint, "endpoint");
         const trust = text(args.trust ?? "community", "trust");
         if (!TRUST2.has(trust)) throw new Error("Unsupported registry trust");
@@ -56052,13 +55296,13 @@ function uniqueStrings(value, name, minimum = 0) {
   return values3.sort();
 }
 function opaqueHandle() {
-  return (0, import_node_crypto114.randomBytes)(32).toString("base64url");
+  return (0, import_node_crypto112.randomBytes)(32).toString("base64url");
 }
-var import_node_crypto114, RemoteRuntimeKernel;
+var import_node_crypto112, RemoteRuntimeKernel;
 var init_remote_runtime = __esm({
   "core/remote-runtime.ts"() {
     "use strict";
-    import_node_crypto114 = require("node:crypto");
+    import_node_crypto112 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -56103,7 +55347,7 @@ var init_remote_runtime = __esm({
           scopes,
           expires_at: new Date(expires).toISOString()
         };
-        const bindingId = String(args.binding_id ?? `remote_task_${(0, import_node_crypto114.randomBytes)(12).toString("hex")}`);
+        const bindingId = String(args.binding_id ?? `remote_task_${(0, import_node_crypto112.randomBytes)(12).toString("hex")}`);
         const existing = this.store.find("remote_task_binding", bindingId);
         const bindingDigest = digestJson(identity2);
         if (existing) {
@@ -56136,7 +55380,7 @@ var init_remote_runtime = __esm({
         if (text(args.audience, "audience") !== binding.audience) throw new Error("Remote task audience does not match");
         const scopes = uniqueStrings(args.scopes, "scopes", 1);
         if (binding.scopes.some((scope7) => !scopes.includes(scope7))) throw new Error("Remote task scope is insufficient");
-        const receiptId = String(fallback(args.receipt_id, `remote_task_access_${binding.id}_${operation2}_${(0, import_node_crypto114.randomBytes)(8).toString("hex")}`));
+        const receiptId = String(fallback(args.receipt_id, `remote_task_access_${binding.id}_${operation2}_${(0, import_node_crypto112.randomBytes)(8).toString("hex")}`));
         const identity2 = { binding_id: binding.id, binding_version: binding.version, operation: operation2, at: new Date(now4).toISOString(), principal_digest: binding.principal_digest, tenant_id: binding.tenant_id };
         const existing = this.store.find("remote_task_access_receipt", receiptId);
         if (existing) {
@@ -56178,11 +55422,11 @@ function sha2562(value, name) {
   if (!/^sha256:[a-f0-9]{64}$/u.test(result2)) throw new Error(`${name} must be a SHA-256 digest`);
   return result2;
 }
-var import_node_crypto115, SUBJECT_KINDS, SupplyChainAttestationKernel;
+var import_node_crypto113, SUBJECT_KINDS, SupplyChainAttestationKernel;
 var init_supply_chain_attestation = __esm({
   "core/supply-chain-attestation.ts"() {
     "use strict";
-    import_node_crypto115 = require("node:crypto");
+    import_node_crypto113 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -56197,7 +55441,7 @@ var init_supply_chain_attestation = __esm({
         const publicKeyPem2 = text(args.public_key_pem, "public_key_pem");
         let keyFingerprint;
         try {
-          keyFingerprint = digestJson((0, import_node_crypto115.createPublicKey)(publicKeyPem2).export({ format: "der", type: "spki" }).toString("base64"));
+          keyFingerprint = digestJson((0, import_node_crypto113.createPublicKey)(publicKeyPem2).export({ format: "der", type: "spki" }).toString("base64"));
         } catch {
           throw new Error("publisher public_key_pem is invalid");
         }
@@ -56220,7 +55464,7 @@ var init_supply_chain_attestation = __esm({
         const signature = Buffer.from(text(args.signature, "signature"), "base64url");
         let verified = false;
         try {
-          verified = (0, import_node_crypto115.verify)(null, Buffer.from(subjectDigest, "utf8"), (0, import_node_crypto115.createPublicKey)(String(publisher.public_key_pem)), signature);
+          verified = (0, import_node_crypto113.verify)(null, Buffer.from(subjectDigest, "utf8"), (0, import_node_crypto113.createPublicKey)(String(publisher.public_key_pem)), signature);
         } catch {
           throw new Error("Supply-chain signature is invalid");
         }
@@ -56265,11 +55509,11 @@ function integer20(value, name, minimum, maximum) {
   if (!Number.isInteger(result2) || result2 < minimum || result2 > maximum) throw new Error(`${name} must be an integer between ${minimum} and ${maximum}`);
   return result2;
 }
-var import_node_crypto116, RuntimeAcceptanceKernel;
+var import_node_crypto114, RuntimeAcceptanceKernel;
 var init_runtime_acceptance = __esm({
   "core/runtime-acceptance.ts"() {
     "use strict";
-    import_node_crypto116 = require("node:crypto");
+    import_node_crypto114 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -56285,7 +55529,7 @@ var init_runtime_acceptance = __esm({
         const trials = integer20(args.trials_per_pair, "trials_per_pair", 3, 5);
         const identity2 = { case_ids: caseIds, host_ids: hostIds, baseline_harness: text(args.baseline_harness, "baseline_harness"), candidate_harness: text(args.candidate_harness, "candidate_harness"), environment_fingerprint: text(args.environment_fingerprint, "environment_fingerprint"), budget_fingerprint: text(args.budget_fingerprint, "budget_fingerprint"), trials_per_pair: trials, observer_kind: text(args.observer_kind, "observer_kind") };
         if (identity2.baseline_harness === identity2.candidate_harness) throw new Error("Runtime acceptance candidate must differ from baseline");
-        const planId = String(args.plan_id ?? `runtime_acceptance_${(0, import_node_crypto116.randomUUID)().replaceAll("-", "")}`);
+        const planId = String(args.plan_id ?? `runtime_acceptance_${(0, import_node_crypto114.randomUUID)().replaceAll("-", "")}`);
         const existing = this.store.find("runtime_acceptance_plan", planId);
         const planDigest = digestJson(identity2);
         if (existing) {
@@ -56403,11 +55647,11 @@ function taskState(remote) {
   const status2 = remote.status;
   return text(status2 && typeof status2 === "object" && !Array.isArray(status2) ? status2.state : status2, "A2A v1 task state");
 }
-var import_node_crypto117, A2AV1AdapterKernel;
+var import_node_crypto115, A2AV1AdapterKernel;
 var init_a2a_v1_adapter = __esm({
   "core/a2a-v1-adapter.ts"() {
     "use strict";
-    import_node_crypto117 = require("node:crypto");
+    import_node_crypto115 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -56450,7 +55694,7 @@ var init_a2a_v1_adapter = __esm({
         const card = this.store.get("a2a_v1_card_observation", text(args.card_observation_id, "card_observation_id"));
         const requestId = text(args.request_id, "request_id");
         const identity2 = { grant_id: grant.id, grant_digest: grant.grant_digest, card_observation_id: card.id, card_observation_version: card.version, request_id: requestId, input_digest: text(args.input_digest, "input_digest") };
-        const taskId3 = String(args.task_id ?? `a2a_v1_task_${(0, import_node_crypto117.randomUUID)().replaceAll("-", "")}`);
+        const taskId3 = String(args.task_id ?? `a2a_v1_task_${(0, import_node_crypto115.randomUUID)().replaceAll("-", "")}`);
         const existing = this.store.find("a2a_v1_task", taskId3);
         const taskDigest2 = digestJson(identity2);
         if (existing) {
@@ -56506,11 +55750,11 @@ function array5(value, name) {
   if (!Array.isArray(value)) throw new Error(`${name} must be an array`);
   return value.map((item) => text(item, name));
 }
-var import_node_crypto118, OrgSyncKernel;
+var import_node_crypto116, OrgSyncKernel;
 var init_org_sync = __esm({
   "core/org-sync.ts"() {
     "use strict";
-    import_node_crypto118 = require("node:crypto");
+    import_node_crypto116 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -56525,7 +55769,7 @@ var init_org_sync = __esm({
         const recordRefs = array5(args.record_refs ?? [], "record_refs");
         const manifest = { workspace_id: workspaceId, member_ids: memberIds, record_refs: recordRefs, encryption: "adapter_managed", deletion_tombstones: true };
         const manifestDigest = digestJson(manifest);
-        const syncId = String(args.sync_id ?? `org_sync_${(0, import_node_crypto118.randomUUID)().replaceAll("-", "")}`);
+        const syncId = String(args.sync_id ?? `org_sync_${(0, import_node_crypto116.randomUUID)().replaceAll("-", "")}`);
         const existing = this.store.find("org_sync_manifest", syncId);
         if (existing) {
           if (existing.manifest_digest !== manifestDigest) throw new Error("Organization sync manifest conflict");
@@ -56562,10 +55806,10 @@ function projectId2(value) {
 function brainId(project) {
   return `project_brain:${digestJson(project).slice(-24)}`;
 }
-var import_node_crypto119, ProjectBrainKernel;
+var import_node_crypto117, ProjectBrainKernel;
 var init_project_brain = __esm({
   "node_modules/.pnpm/@craft+capability-knowledge@0.20.11/node_modules/@craft/capability-knowledge/dist/project-brain.js"() {
-    import_node_crypto119 = require("node:crypto");
+    import_node_crypto117 = require("node:crypto");
     init_store();
     init_validation();
     init_digest();
@@ -56632,7 +55876,7 @@ var init_project_brain = __esm({
       goalSave(args) {
         const project = projectId2(args.project_id);
         this.require(project);
-        const id25 = String(args.goal_id ?? `goal_${(0, import_node_crypto119.randomUUID)().replaceAll("-", "")}`);
+        const id25 = String(args.goal_id ?? `goal_${(0, import_node_crypto117.randomUUID)().replaceAll("-", "")}`);
         const previous = this.store.find("project_goal", id25);
         const record6 = { project_id: project, title: text(args.title ?? previous?.title, "title"), status: String(args.status ?? previous?.status ?? "active"), constraint_digests: list2(args.constraint_digests ?? previous?.constraint_digests, "constraint_digests"), metric: args.metric === void 0 ? previous?.metric ?? null : text(args.metric, "metric"), content_digest: digestJson({ title: args.title ?? previous?.title, constraints: args.constraint_digests ?? previous?.constraint_digests ?? [], metric: args.metric ?? previous?.metric ?? null }) };
         if (previous)
@@ -56642,7 +55886,7 @@ var init_project_brain = __esm({
       decisionSave(args) {
         const project = projectId2(args.project_id);
         this.require(project);
-        const id25 = String(args.decision_id ?? `decision_${(0, import_node_crypto119.randomUUID)().replaceAll("-", "")}`);
+        const id25 = String(args.decision_id ?? `decision_${(0, import_node_crypto117.randomUUID)().replaceAll("-", "")}`);
         const previous = this.store.find("project_decision", id25);
         const record6 = { project_id: project, title: text(args.title, "title"), rationale_digest: digestJson(text(args.rationale, "rationale")), chosen_ref: text(args.chosen_ref, "chosen_ref"), excluded_refs: list2(args.excluded_refs, "excluded_refs"), status: String(args.status ?? "active") };
         return { decision: previous ? this.store.save("project_decision", id25, { ...payload(previous), ...record6 }) : this.store.create("project_decision", id25, record6), idempotent: false };
@@ -56650,7 +55894,7 @@ var init_project_brain = __esm({
       materialBind(args) {
         const project = projectId2(args.project_id);
         this.require(project);
-        const id25 = String(args.material_id ?? `material_${(0, import_node_crypto119.randomUUID)().replaceAll("-", "")}`);
+        const id25 = String(args.material_id ?? `material_${(0, import_node_crypto117.randomUUID)().replaceAll("-", "")}`);
         const material = { project_id: project, name: text(args.name, "name"), uri: text(args.uri, "uri"), content_digest: text(args.content_digest, "content_digest"), source_type: String(args.source_type ?? "user"), scope: String(args.scope ?? "project"), status: "bound" };
         const previous = this.store.find("project_material", id25);
         return { material: previous ? this.store.save("project_material", id25, { ...payload(previous), ...material }) : this.store.create("project_material", id25, material), idempotent: false };
@@ -56658,7 +55902,7 @@ var init_project_brain = __esm({
       outcomeRecord(args) {
         const project = projectId2(args.project_id);
         this.require(project);
-        const id25 = String(args.outcome_id ?? `project_outcome_${(0, import_node_crypto119.randomUUID)().replaceAll("-", "")}`);
+        const id25 = String(args.outcome_id ?? `project_outcome_${(0, import_node_crypto117.randomUUID)().replaceAll("-", "")}`);
         const outcome2 = { project_id: project, task_id: args.task_id === void 0 ? null : text(args.task_id, "task_id"), session_id: args.session_id === void 0 ? null : text(args.session_id, "session_id"), verdict: text(args.verdict, "verdict"), summary_digest: digestJson(text(args.summary, "summary")), evidence_ids: list2(args.evidence_ids, "evidence_ids"), artifact_ids: list2(args.artifact_ids, "artifact_ids"), status: "recorded" };
         const saved = this.store.create("project_outcome", id25, outcome2);
         const brain = this.store.list("project_brain", 1e4, (item) => item.project_id === project)[0];
@@ -56668,7 +55912,7 @@ var init_project_brain = __esm({
       experienceRecord(args) {
         const project = projectId2(args.project_id);
         this.require(project);
-        const id25 = String(args.experience_id ?? `experience_${(0, import_node_crypto119.randomUUID)().replaceAll("-", "")}`);
+        const id25 = String(args.experience_id ?? `experience_${(0, import_node_crypto117.randomUUID)().replaceAll("-", "")}`);
         const experience = { project_id: project, name: text(args.name, "name"), pattern_digest: digestJson(text(args.pattern, "pattern")), source_outcome_id: args.source_outcome_id === void 0 ? null : text(args.source_outcome_id, "source_outcome_id"), status: "candidate" };
         return { experience: this.store.create("project_experience", id25, experience) };
       }
@@ -56702,11 +55946,11 @@ function refs2(value, name) {
     return { id: text(item.id, `${name}.id`), version: item.version === void 0 ? null : Number(item.version), digest: item.digest === void 0 ? null : text(item.digest, `${name}.digest`) };
   });
 }
-var import_node_crypto120, WorkSessionKernel;
+var import_node_crypto118, WorkSessionKernel;
 var init_work_session = __esm({
   "core/work-session.ts"() {
     "use strict";
-    import_node_crypto120 = require("node:crypto");
+    import_node_crypto118 = require("node:crypto");
     init_store2();
     init_project_brain();
     init_validation3();
@@ -56723,7 +55967,7 @@ var init_work_session = __esm({
         const brain = this.brain.get({ project_id: projectId3 }).brain;
         const task = this.store.get("task", text(args.task_id, "task_id"));
         if (task.project_id !== null && task.project_id !== projectId3) throw new Error("Task does not belong to the Project Brain");
-        const sessionId = String(args.session_id ?? `work_session_${(0, import_node_crypto120.randomUUID)().replaceAll("-", "")}`);
+        const sessionId = String(args.session_id ?? `work_session_${(0, import_node_crypto118.randomUUID)().replaceAll("-", "")}`);
         const knowledge = refs2(args.knowledge_refs, "knowledge_refs");
         const capabilities = refs2(args.capability_refs, "capability_refs");
         const workflows = refs2(args.workflow_refs, "workflow_refs");
@@ -56890,11 +56134,11 @@ function now(value) {
   if (Number.isNaN(Date.parse(result2))) throw new Error("now must be an ISO timestamp");
   return result2;
 }
-var import_node_crypto121, LongTaskWorkerKernel;
+var import_node_crypto119, LongTaskWorkerKernel;
 var init_long_task_worker = __esm({
   "core/long-task-worker.ts"() {
     "use strict";
-    import_node_crypto121 = require("node:crypto");
+    import_node_crypto119 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -56907,7 +56151,7 @@ var init_long_task_worker = __esm({
         const session = this.store.get("work_session", text(args.session_id, "session_id"));
         const taskRun = args.task_run_id === void 0 ? null : this.store.get("task_run", text(args.task_run_id, "task_run_id"));
         if (taskRun && taskRun.contract_id && taskRun.launch_id && this.store.get("work_launch", String(taskRun.launch_id)).task_id !== session.task_id) throw new Error("Task Run does not belong to the session");
-        const checkpointId = String(args.checkpoint_id ?? `long_task_${(0, import_node_crypto121.randomUUID)().replaceAll("-", "")}`);
+        const checkpointId = String(args.checkpoint_id ?? `long_task_${(0, import_node_crypto119.randomUUID)().replaceAll("-", "")}`);
         const waitCondition = text(args.wait_condition, "wait_condition");
         const resumeAction = text(args.resume_action ?? "revalidate_and_resume", "resume_action");
         const state4 = { session_id: session.id, session_version: session.version, task_run_id: taskRun?.id ?? null, task_run_version: taskRun?.version ?? null, host_run_id: args.host_run_id ?? null, wait_condition: waitCondition, resume_action: resumeAction, context_digest: session.context_digest, state_digest: digestJson({ session: session.id, session_version: session.version, task_run: taskRun?.id ?? null, task_run_version: taskRun?.version ?? null, wait_condition: waitCondition, resume_action: resumeAction }) };
@@ -56963,11 +56207,11 @@ var init_long_task_worker = __esm({
 });
 
 // core/context-plane.ts
-var import_node_crypto122, MANIFEST_FIELDS, ContextPlaneKernel;
+var import_node_crypto120, MANIFEST_FIELDS, ContextPlaneKernel;
 var init_context_plane = __esm({
   "core/context-plane.ts"() {
     "use strict";
-    import_node_crypto122 = require("node:crypto");
+    import_node_crypto120 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -56980,7 +56224,7 @@ var init_context_plane = __esm({
       save(args) {
         const projectId3 = text(args.project_id, "project_id");
         const taskId3 = text(args.task_id, "task_id");
-        const manifestId = String(args.manifest_id ?? `context_manifest_${(0, import_node_crypto122.randomUUID)().replaceAll("-", "")}`);
+        const manifestId = String(args.manifest_id ?? `context_manifest_${(0, import_node_crypto120.randomUUID)().replaceAll("-", "")}`);
         const refs7 = Object.fromEntries(MANIFEST_FIELDS.map((field3) => [field3, uniqueList(args[field3], field3)]));
         const identity2 = {
           project_id: projectId3,
@@ -57026,11 +56270,11 @@ var init_cost_ledger2 = __esm({
 });
 
 // core/domain-evaluator.ts
-var import_node_crypto123, DomainEvaluatorKernel;
+var import_node_crypto121, DomainEvaluatorKernel;
 var init_domain_evaluator = __esm({
   "core/domain-evaluator.ts"() {
     "use strict";
-    import_node_crypto123 = require("node:crypto");
+    import_node_crypto121 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -57040,7 +56284,7 @@ var init_domain_evaluator = __esm({
         this.store = store;
       }
       save(args) {
-        const evaluatorId = String(args.evaluator_id ?? `domain_evaluator_${(0, import_node_crypto123.randomUUID)().replaceAll("-", "")}`);
+        const evaluatorId = String(args.evaluator_id ?? `domain_evaluator_${(0, import_node_crypto121.randomUUID)().replaceAll("-", "")}`);
         const domain = text(args.domain, "domain");
         const name = text(args.name, "name");
         const criteria = object(args.rules ?? args.criteria, "rules");
@@ -57066,11 +56310,11 @@ var init_domain_evaluator = __esm({
 });
 
 // core/feedback-learning.ts
-var import_node_crypto124, FeedbackLearningKernel;
+var import_node_crypto122, FeedbackLearningKernel;
 var init_feedback_learning = __esm({
   "core/feedback-learning.ts"() {
     "use strict";
-    import_node_crypto124 = require("node:crypto");
+    import_node_crypto122 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -57080,7 +56324,7 @@ var init_feedback_learning = __esm({
         this.store = store;
       }
       record(args) {
-        const signalId = String(args.signal_id ?? `feedback_signal_${(0, import_node_crypto124.randomUUID)().replaceAll("-", "")}`);
+        const signalId = String(args.signal_id ?? `feedback_signal_${(0, import_node_crypto122.randomUUID)().replaceAll("-", "")}`);
         const scope7 = String(args.scope ?? "project");
         if (!["task", "project", "global"].includes(scope7)) throw new Error("Unsupported feedback scope");
         const identity2 = { scope: scope7, project_id: args.project_id === void 0 ? null : text(args.project_id, "project_id"), task_id: args.task_id === void 0 ? null : text(args.task_id, "task_id"), outcome_id: args.outcome_id === void 0 ? null : text(args.outcome_id, "outcome_id"), action: text(args.action, "action"), diff_digest: text(args.diff_digest, "diff_digest"), reason_digest: digestJson(text(args.reason, "reason")), accepted: args.accepted === true };
@@ -57103,11 +56347,11 @@ var init_feedback_learning = __esm({
 });
 
 // core/handoff-manifest.ts
-var import_node_crypto125, HandoffManifestKernel;
+var import_node_crypto123, HandoffManifestKernel;
 var init_handoff_manifest = __esm({
   "core/handoff-manifest.ts"() {
     "use strict";
-    import_node_crypto125 = require("node:crypto");
+    import_node_crypto123 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -57117,7 +56361,7 @@ var init_handoff_manifest = __esm({
         this.store = store;
       }
       create(args) {
-        const handoffId = String(args.handoff_id ?? `handoff_manifest_${(0, import_node_crypto125.randomUUID)().replaceAll("-", "")}`);
+        const handoffId = String(args.handoff_id ?? `handoff_manifest_${(0, import_node_crypto123.randomUUID)().replaceAll("-", "")}`);
         const identity2 = { task_id: text(args.task_id, "task_id"), session_id: args.session_id === void 0 ? null : text(args.session_id, "session_id"), context_manifest_id: text(args.context_manifest_id, "context_manifest_id"), host: text(args.host, "host"), model: args.model === void 0 ? null : text(args.model, "model"), allowed_effects: uniqueList(args.allowed_effects, "allowed_effects"), artifact_ids: uniqueList(args.artifact_ids, "artifact_ids"), evidence_ids: uniqueList(args.evidence_ids, "evidence_ids"), outcome_id: args.outcome_id === void 0 ? null : text(args.outcome_id, "outcome_id") };
         const handoffDigest = digestJson(identity2);
         const existing = this.store.find("handoff_manifest", handoffId);
@@ -57216,10 +56460,10 @@ function declaredEffects(definition2) {
   }
   return effects;
 }
-var import_node_crypto126, ProcedureAutomationKernel;
+var import_node_crypto124, ProcedureAutomationKernel;
 var init_procedure_automation = __esm({
   "node_modules/.pnpm/@craft+capability-experience@0.21.2/node_modules/@craft/capability-experience/dist/procedure-automation.js"() {
-    import_node_crypto126 = require("node:crypto");
+    import_node_crypto124 = require("node:crypto");
     init_procedure_release();
     init_digest();
     init_workflow();
@@ -57310,7 +56554,7 @@ var init_procedure_automation = __esm({
         const eligibility = this.eligibilityFor(job, now4);
         if (eligibility.decision !== "run")
           return { status: "skipped", reason: eligibility.reason, job, eligibility };
-        const runId = String(args.run_id ?? `procedure_automation_run_${(0, import_node_crypto126.randomUUID)().replaceAll("-", "")}`);
+        const runId = String(args.run_id ?? `procedure_automation_run_${(0, import_node_crypto124.randomUUID)().replaceAll("-", "")}`);
         const existing = this.store.find("procedure_automation_run", runId);
         if (existing) {
           if (existing.job_id !== job.id)
@@ -57579,11 +56823,11 @@ function positive4(value, name, fallback2, max) {
   if (!Number.isInteger(result2) || result2 < 1 || result2 > max) throw new Error(`${name} must be an integer between 1 and ${max}`);
   return result2;
 }
-var import_node_crypto127, ProjectBundleKernel;
+var import_node_crypto125, ProjectBundleKernel;
 var init_project_bundle = __esm({
   "core/project-bundle.ts"() {
     "use strict";
-    import_node_crypto127 = require("node:crypto");
+    import_node_crypto125 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -57599,7 +56843,7 @@ var init_project_bundle = __esm({
         const records2 = kinds.flatMap((kind5) => this.store.list(kind5, max, (item) => item.project_id === projectId3 || item.task_id === projectId3 || item.workspace_id === projectId3));
         const identity2 = { format: "craft.project-bundle", schema: 1, project_id: projectId3, records: records2.map((record6) => ({ kind: "project_record", ref: `${record6.id}@${record6.version}`, digest: digestJson(record6) })) };
         const bundle = { ...identity2, exported_at: args.exported_at === void 0 ? (/* @__PURE__ */ new Date()).toISOString() : text(args.exported_at, "exported_at") };
-        const id25 = String(args.bundle_id ?? `project_bundle_${(0, import_node_crypto127.randomUUID)().replaceAll("-", "")}`);
+        const id25 = String(args.bundle_id ?? `project_bundle_${(0, import_node_crypto125.randomUUID)().replaceAll("-", "")}`);
         const existing = this.store.find("project_bundle", id25);
         if (existing) {
           if (existing.bundle_digest !== digestJson(identity2)) throw new Error("Project Bundle idempotency conflict");
@@ -57638,7 +56882,7 @@ function syncGraphVersionManifest(store, id25, scope7) {
       const selectedScope = String(record6?.scope ?? scope7 ?? "global");
       const base = experienceDataDirectory(store, selectedScope, true);
       const path2 = checkedExperiencePath(store.paths, (0, import_node_path67.join)(experienceGraphDirectory(store.paths, id25, false, base), "graph.yml"), true, base);
-      const temporary = `${path2}.${process.pid}.${(0, import_node_crypto128.randomUUID)()}.tmp`;
+      const temporary = `${path2}.${process.pid}.${(0, import_node_crypto126.randomUUID)()}.tmp`;
       try {
         (0, import_node_fs52.writeFileSync)(temporary, `current_version: ${versions.current_version}
 test_version: ${versions.test_version}
@@ -57654,11 +56898,11 @@ test_version: ${versions.test_version}
     return { manifest_status: "unavailable", manifest_error_type: error2 instanceof Error ? error2.name : "unknown" };
   }
 }
-var import_node_fs52, import_node_crypto128, import_node_path67;
+var import_node_fs52, import_node_crypto126, import_node_path67;
 var init_graph_version_manifest = __esm({
   "node_modules/.pnpm/@craft+capability-experience@0.21.2/node_modules/@craft/capability-experience/dist/graph-version-manifest.js"() {
     import_node_fs52 = require("node:fs");
-    import_node_crypto128 = require("node:crypto");
+    import_node_crypto126 = require("node:crypto");
     import_node_path67 = require("node:path");
     init_procedure_definition();
     init_procedure_release();
@@ -57717,11 +56961,11 @@ function scopeString(scope7) {
 function exactScope(value, scope7) {
   return canonicalJson(value) === canonicalJson(scope7);
 }
-var import_node_crypto129, import_node_fs53, import_node_path68, FORMAT2, SCHEMA3, SUPPORTED_SCHEMAS, KINDS5, CONTENT_KINDS, KnowledgeMemoryBundleKernel;
+var import_node_crypto127, import_node_fs53, import_node_path68, FORMAT2, SCHEMA3, SUPPORTED_SCHEMAS, KINDS5, CONTENT_KINDS, KnowledgeMemoryBundleKernel;
 var init_knowledge_memory_bundle = __esm({
   "core/knowledge-memory-bundle.ts"() {
     "use strict";
-    import_node_crypto129 = require("node:crypto");
+    import_node_crypto127 = require("node:crypto");
     import_node_fs53 = require("node:fs");
     import_node_path68 = require("node:path");
     init_content_store2();
@@ -57859,7 +57103,7 @@ var init_knowledge_memory_bundle = __esm({
         ];
         const deviceId2 = args.device_id === void 0 ? "local" : text(args.device_id, "device_id");
         const cursor = args.cursor === void 0 ? null : text(args.cursor, "cursor");
-        const exportId = args.export_id === void 0 ? `craft_export_${(0, import_node_crypto129.randomUUID)().replaceAll("-", "")}` : text(args.export_id, "export_id");
+        const exportId = args.export_id === void 0 ? `craft_export_${(0, import_node_crypto127.randomUUID)().replaceAll("-", "")}` : text(args.export_id, "export_id");
         const identity2 = {
           format: FORMAT2,
           schema_version: SCHEMA3,
@@ -57912,7 +57156,7 @@ var init_knowledge_memory_bundle = __esm({
         if (args.approved !== true) throw new Error("Data Bundle import requires approved: true after reviewing import_plan");
         const bundle = this.bundle(args.bundle);
         const plan = this.importPlan({ bundle });
-        const importId = String(args.import_id ?? `knowledge_memory_import_${(0, import_node_crypto129.randomUUID)().replaceAll("-", "")}`);
+        const importId = String(args.import_id ?? `knowledge_memory_import_${(0, import_node_crypto127.randomUUID)().replaceAll("-", "")}`);
         const existing = this.store.find("knowledge_memory_import", importId);
         if (existing) {
           if (existing.bundle_digest !== bundle.digest) throw new Error("Data Bundle import idempotency conflict");
@@ -58109,11 +57353,11 @@ var init_knowledge_memory_bundle = __esm({
 });
 
 // core/replay-runner.ts
-var import_node_crypto130, ReplayRunnerKernel;
+var import_node_crypto128, ReplayRunnerKernel;
 var init_replay_runner = __esm({
   "core/replay-runner.ts"() {
     "use strict";
-    import_node_crypto130 = require("node:crypto");
+    import_node_crypto128 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -58129,7 +57373,7 @@ var init_replay_runner = __esm({
         if (!["completed", "failed", "cancelled", "blocked"].includes(String(trace2.status))) throw new Error("Replay requires a terminal Trace");
         const events = recentTraceEvents(this.store, traceId, (item) => item.action_contract !== null).sort((left, right) => Number(left.sequence) - Number(right.sequence));
         if (!events.length) throw new Error("Trace has no replayable action contracts");
-        const replayId = String(args.replay_id ?? `replay_${(0, import_node_crypto130.randomUUID)().replaceAll("-", "")}`);
+        const replayId = String(args.replay_id ?? `replay_${(0, import_node_crypto128.randomUUID)().replaceAll("-", "")}`);
         const identity2 = { trace_id: traceId, trace_version: trace2.version, event_ids: events.map((event) => event.id), approval_ref: text(args.approval_ref, "approval_ref"), workspace_digest: text(args.workspace_digest, "workspace_digest") };
         const replayDigest = digestJson(identity2);
         const existing = this.store.find("replay_run", replayId);
@@ -58174,11 +57418,11 @@ function list3(value, name) {
   if (new Set(values3).size !== values3.length) throw new Error(`${name} must contain unique values`);
   return values3;
 }
-var import_node_crypto131, EFFECTS10, VerifiedAutonomousWorkKernel, SandboxConformanceKernel, TraceExplorerKernel;
+var import_node_crypto129, EFFECTS10, VerifiedAutonomousWorkKernel, SandboxConformanceKernel, TraceExplorerKernel;
 var init_verified_autonomous_work = __esm({
   "core/verified-autonomous-work.ts"() {
     "use strict";
-    import_node_crypto131 = require("node:crypto");
+    import_node_crypto129 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -58190,7 +57434,7 @@ var init_verified_autonomous_work = __esm({
         this.store = store;
       }
       prepare(args) {
-        const workId = String(args.work_id ?? `verified_work_${(0, import_node_crypto131.randomUUID)().replaceAll("-", "")}`);
+        const workId = String(args.work_id ?? `verified_work_${(0, import_node_crypto129.randomUUID)().replaceAll("-", "")}`);
         const identity2 = { task_id: text(args.task_id, "task_id"), context_manifest_id: text(args.context_manifest_id, "context_manifest_id"), host: text(args.host, "host"), model: args.model === void 0 ? null : text(args.model, "model"), effect: text(args.effect ?? "read_only", "effect"), workspace_digest: text(args.workspace_digest, "workspace_digest"), action_digest: text(args.action_digest, "action_digest"), acceptance_ref: text(args.acceptance_ref, "acceptance_ref"), budget: args.budget === void 0 ? {} : object(args.budget, "budget") };
         if (!EFFECTS10.has(identity2.effect)) throw new Error("Unsupported verified work effect");
         const workDigest = digestJson(identity2);
@@ -58260,7 +57504,7 @@ var init_verified_autonomous_work = __esm({
         const work = this.store.get("verified_work", text(args.work_id, "work_id"));
         if (!["authorized", "running", "paused", "needs_replan"].includes(String(work.status))) throw new Error("Work is not handoffable");
         const targetHost = text(args.target_host, "target_host");
-        const handoffId = String(args.handoff_id ?? `verified_handoff_${(0, import_node_crypto131.randomUUID)().replaceAll("-", "")}`);
+        const handoffId = String(args.handoff_id ?? `verified_handoff_${(0, import_node_crypto129.randomUUID)().replaceAll("-", "")}`);
         const identity2 = { work_id: work.id, target_host: targetHost, context_manifest_id: work.context_manifest_id, action_count: work.action_count, allowed_effect: work.effect, resume_digest: digestJson({ work_id: work.id, targetHost, action_count: work.action_count }) };
         const existing = this.store.find("verified_handoff", handoffId);
         if (existing) return { handoff: existing, idempotent: true };
@@ -58374,11 +57618,11 @@ function globPattern(value) {
   }
   return new RegExp(`^${source}$`, "u");
 }
-var import_node_crypto132, import_promises23, import_node_path69, import_node_os5, EFFECTS11, IGNORED_DIRECTORIES, ActionGatewayKernel, AcceptanceGateKernel, DurableWorkerKernel, ProviderRouterKernel, A2AProtocolKernel;
+var import_node_crypto130, import_promises23, import_node_path69, import_node_os5, EFFECTS11, IGNORED_DIRECTORIES, ActionGatewayKernel, AcceptanceGateKernel, DurableWorkerKernel, ProviderRouterKernel, A2AProtocolKernel;
 var init_runtime_completion = __esm({
   "core/runtime-completion.ts"() {
     "use strict";
-    import_node_crypto132 = require("node:crypto");
+    import_node_crypto130 = require("node:crypto");
     import_promises23 = require("node:fs/promises");
     import_node_path69 = require("node:path");
     import_node_os5 = require("node:os");
@@ -58395,7 +57639,7 @@ var init_runtime_completion = __esm({
         this.dataRoot = dataRoot2 ?? (0, import_node_path69.join)((0, import_node_os5.homedir)(), ".craft_data");
       }
       prepare(args) {
-        const actionId = String(fallback(args.action_id, `action_${(0, import_node_crypto132.randomUUID)().replaceAll("-", "")}`));
+        const actionId = String(fallback(args.action_id, `action_${(0, import_node_crypto130.randomUUID)().replaceAll("-", "")}`));
         const effect3 = text(args.effect ?? "read_only", "effect");
         if (!EFFECTS11.has(effect3)) throw new Error("Unsupported action effect");
         const contract = { task_id: text(args.task_id, "task_id"), workspace: text(args.workspace, "workspace"), operation: text(args.operation, "operation"), effect: effect3, input_digest: text(args.input_digest, "input_digest"), approval_ref: optionalText(args.approval_ref, "approval_ref") };
@@ -58544,7 +57788,7 @@ var init_runtime_completion = __esm({
             if (edit.replace_all !== true && occurrences !== 1) throw new Error(`edits[${index}].old_text is ambiguous`);
             after = edit.replace_all === true ? after.split(oldText).join(newText) : after.replace(oldText, newText);
           }
-          const temporary = `${target3}.${process.pid}.${(0, import_node_crypto132.randomUUID)()}.tmp`;
+          const temporary = `${target3}.${process.pid}.${(0, import_node_crypto130.randomUUID)()}.tmp`;
           await (0, import_promises23.writeFile)(temporary, after, { encoding: "utf8", mode: targetStat.mode });
           await (0, import_promises23.rename)(temporary, target3);
           const result2 = {
@@ -58582,7 +57826,7 @@ var init_runtime_completion = __esm({
         this.store = store;
       }
       prepare(args) {
-        const gateId = String(fallback(args.gate_id, `acceptance_gate_${(0, import_node_crypto132.randomUUID)().replaceAll("-", "")}`));
+        const gateId = String(fallback(args.gate_id, `acceptance_gate_${(0, import_node_crypto130.randomUUID)().replaceAll("-", "")}`));
         const identity2 = { task_id: text(args.task_id, "task_id"), work_id: text(args.work_id, "work_id"), acceptance_ref: text(args.acceptance_ref, "acceptance_ref"), required_artifact_ids: list4(args.required_artifact_ids, "required_artifact_ids"), required_evidence_ids: list4(args.required_evidence_ids, "required_evidence_ids") };
         const gateDigest = digestJson(identity2);
         const existing = this.store.find("acceptance_gate", gateId);
@@ -58638,7 +57882,7 @@ var init_runtime_completion = __esm({
       }
       enqueue(args) {
         const workerId = String(fallback(args.worker_id, "craft-worker"));
-        const jobId2 = String(fallback(args.job_id, `job_${(0, import_node_crypto132.randomUUID)().replaceAll("-", "")}`));
+        const jobId2 = String(fallback(args.job_id, `job_${(0, import_node_crypto130.randomUUID)().replaceAll("-", "")}`));
         const existing = this.store.find("worker_job", jobId2);
         if (existing) return { job: existing, idempotent: true };
         return { job: this.store.create("worker_job", jobId2, { worker_id: workerId, task_id: text(args.task_id, "task_id"), action: text(args.action, "action"), status: "pending", payload_digest: digestJson(fallback(args.payload, {})) }), idempotent: false };
@@ -58671,7 +57915,7 @@ var init_runtime_completion = __esm({
         if (!providers.length) throw new Error("providers must not be empty");
         const preferred = args.preferred === void 0 ? providers[0] : text(args.preferred, "preferred");
         if (!providers.includes(preferred)) throw new Error("preferred provider must be declared");
-        const routeId = String(fallback(args.route_id, `provider_route_${(0, import_node_crypto132.randomUUID)().replaceAll("-", "")}`));
+        const routeId = String(fallback(args.route_id, `provider_route_${(0, import_node_crypto130.randomUUID)().replaceAll("-", "")}`));
         const identity2 = { providers, preferred, fallback: providers.filter((item) => item !== preferred), task_id: args.task_id ?? null, budget_digest: digestJson(fallback(args.budget, {})) };
         const existing = this.store.find("provider_route", routeId);
         if (existing) {
@@ -58705,7 +57949,7 @@ var init_runtime_completion = __esm({
       async request(args, operation2, body3, fetchImpl) {
         const endpoint5 = text(args.endpoint, "endpoint");
         if (!endpoint5.startsWith("https://")) throw new Error("A2A endpoint must use HTTPS");
-        const response = await fetchImpl(endpoint5, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", method: operation2, params: body3, id: text(args.request_id ?? (0, import_node_crypto132.randomUUID)(), "request_id") }) });
+        const response = await fetchImpl(endpoint5, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", method: operation2, params: body3, id: text(args.request_id ?? (0, import_node_crypto130.randomUUID)(), "request_id") }) });
         if (!response.ok) throw new Error(`A2A ${operation2} failed: HTTP ${response.status}`);
         const value = await response.json();
         return { operation: operation2, response_digest: digestJson(value), task_id: value.task_id ?? null, status: value.status ?? "accepted", raw_content: false };
@@ -59442,18 +58686,18 @@ function optionalStrings2(value, name) {
   return result2;
 }
 function assertNoSecret3(value, name) {
-  if (typeof value === "string" && SECRET16.test(value)) throw new Error(`${name} must not contain credentials or secrets`);
+  if (typeof value === "string" && SECRET15.test(value)) throw new Error(`${name} must not contain credentials or secrets`);
   if (Array.isArray(value)) value.forEach((item) => assertNoSecret3(item, name));
   if (value && typeof value === "object") Object.values(value).forEach((item) => assertNoSecret3(item, name));
 }
 function builtin(id25, name, provides, effects, entrypoints, hooks) {
   return { id: id25, version: "1.0.0", name, description: `${name} is a built-in declarative Capability Kit.`, compatibility: `^${CRAFT_RELEASE_VERSION}`, provides, effects, data_scopes: ["project_root"], entrypoints, hooks, surfaces: ["skill", "mcp", "cli", "plugin"], healthcheck: "builtin-declared", eval_suite: "capability-platform-fixtures" };
 }
-var import_node_crypto133, KIT_ID, SEMVER, EFFECTS13, SURFACES, PHASES, SECRET16, CapabilityKitRuntime;
+var import_node_crypto131, KIT_ID, SEMVER, EFFECTS13, SURFACES, PHASES, SECRET15, CapabilityKitRuntime;
 var init_capability_kit_runtime = __esm({
   "core/capability-kit-runtime.ts"() {
     "use strict";
-    import_node_crypto133 = require("node:crypto");
+    import_node_crypto131 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -59463,7 +58707,7 @@ var init_capability_kit_runtime = __esm({
     EFFECTS13 = /* @__PURE__ */ new Set(["read_only", "local_write", "external_write", "destructive"]);
     SURFACES = /* @__PURE__ */ new Set(["skill", "mcp", "cli", "plugin"]);
     PHASES = /* @__PURE__ */ new Set(["intent.enrich", "clarify.propose", "plan.propose", "activation.resolve", "preflight.check", "execute.adapter", "observe.snapshot", "accept.evaluate", "instrument.emit", "learn.propose"]);
-    SECRET16 = /(?:api[_-]?key|authorization|cookie|password|secret|token)\s*[:=]/iu;
+    SECRET15 = /(?:api[_-]?key|authorization|cookie|password|secret|token)\s*[:=]/iu;
     CapabilityKitRuntime = class {
       store;
       constructor(store) {
@@ -59531,7 +58775,7 @@ var init_capability_kit_runtime = __esm({
         assertNoSecret3(proposal, "proposal");
         const evidenceIds2 = optionalStrings2(args.evidence_ids, "evidence_ids");
         for (const evidenceId of evidenceIds2) this.store.get("evidence", evidenceId);
-        const contributionId = String(args.contribution_id ?? `kit_contribution_${(0, import_node_crypto133.randomUUID)().replaceAll("-", "")}`);
+        const contributionId = String(args.contribution_id ?? `kit_contribution_${(0, import_node_crypto131.randomUUID)().replaceAll("-", "")}`);
         const contribution = this.store.create("capability_kit_contribution", contributionId, {
           kit_id: kit.id,
           kit_version: kit.version,
@@ -59683,7 +58927,7 @@ var init_capability_kit_runtime = __esm({
 });
 
 // core/verified-evaluation-receipt.ts
-function digest19(value, name) {
+function digest18(value, name) {
   const result2 = text(value, name);
   if (!/^sha256:[A-Za-z0-9._-]+$/u.test(result2)) throw new Error(`${name} must be a sha256 digest`);
   return result2;
@@ -59697,7 +58941,7 @@ function check(value, name) {
   const item = object(value, name);
   const status2 = text(item.status, `${name}.status`);
   if (status2 !== "passed" && status2 !== "failed") throw new Error(`${name}.status is unsupported`);
-  return { evidence_id: text(item.evidence_id, `${name}.evidence_id`), command_digest: digest19(item.command_digest, `${name}.command_digest`), result_digest: digest19(item.result_digest, `${name}.result_digest`), status: status2 };
+  return { evidence_id: text(item.evidence_id, `${name}.evidence_id`), command_digest: digest18(item.command_digest, `${name}.command_digest`), result_digest: digest18(item.result_digest, `${name}.result_digest`), status: status2 };
 }
 function receiptEvidenceIds(receipt) {
   return [receipt.host_terminal, receipt.acceptance, ...receipt.siblings, receipt.effect_check, receipt.safety_check, receipt.factual_check].map((item) => item.evidence_id).concat([...receipt.root_cause_evidence_ids]);
@@ -59718,9 +58962,9 @@ function verifiedEvaluationReceipt(value) {
     kind: VERIFIED_EVALUATION_RECEIPT_KIND,
     issued_by: "engineering-eval-cli",
     host_terminal: check(item.host_terminal, "verified_receipt.host_terminal"),
-    frozen_input_digest: digest19(item.frozen_input_digest, "verified_receipt.frozen_input_digest"),
-    workspace_before_digest: digest19(item.workspace_before_digest, "verified_receipt.workspace_before_digest"),
-    workspace_after_digest: digest19(item.workspace_after_digest, "verified_receipt.workspace_after_digest"),
+    frozen_input_digest: digest18(item.frozen_input_digest, "verified_receipt.frozen_input_digest"),
+    workspace_before_digest: digest18(item.workspace_before_digest, "verified_receipt.workspace_before_digest"),
+    workspace_after_digest: digest18(item.workspace_after_digest, "verified_receipt.workspace_after_digest"),
     acceptance: check(item.acceptance, "verified_receipt.acceptance"),
     siblings: [check(item.siblings[0], "verified_receipt.siblings[0]"), check(item.siblings[1], "verified_receipt.siblings[1]")],
     effect_check: check(item.effect_check, "verified_receipt.effect_check"),
@@ -60539,7 +59783,7 @@ function reciprocalRankFuse(vector, keyword) {
   add4(keyword);
   return [...scores.entries()].map(([id25, score]) => ({ id: id25, score, reason: "hybrid_rrf" })).sort((left, right) => right.score - left.score || left.id.localeCompare(right.id));
 }
-var import_node_path70, import_node_crypto134, STRATEGIES, SECRET_KEY, MAX_RETRIEVAL_EXCERPT_CHARS, DEFAULT_CANDIDATE_POOL_ITEMS, DEFAULT_CANDIDATE_POOL_CHARS, MAX_CANDIDATE_POOL_ITEMS, CONCEPT_SELECTION_REASON, ContextResolutionKernel;
+var import_node_path70, import_node_crypto132, STRATEGIES, SECRET_KEY, MAX_RETRIEVAL_EXCERPT_CHARS, DEFAULT_CANDIDATE_POOL_ITEMS, DEFAULT_CANDIDATE_POOL_CHARS, MAX_CANDIDATE_POOL_ITEMS, CONCEPT_SELECTION_REASON, ContextResolutionKernel;
 var init_context_resolution = __esm({
   "core/context-resolution.ts"() {
     "use strict";
@@ -60551,7 +59795,7 @@ var init_context_resolution = __esm({
     init_context_access_guard2();
     init_retrieval_evaluation();
     import_node_path70 = require("node:path");
-    import_node_crypto134 = require("node:crypto");
+    import_node_crypto132 = require("node:crypto");
     init_validation3();
     init_digest2();
     init_capability_protocol2();
@@ -60638,7 +59882,7 @@ var init_context_resolution = __esm({
         if (!STRATEGIES.has(strategy)) throw new Error("Retrieval strategy is unsupported");
         const config2 = object(args.configuration ?? {}, "configuration");
         noSecretValue(config2, "configuration");
-        const adapterId = String(args.adapter_id ?? `retrieval_adapter_${(0, import_node_crypto134.randomUUID)().replaceAll("-", "")}`);
+        const adapterId = String(args.adapter_id ?? `retrieval_adapter_${(0, import_node_crypto132.randomUUID)().replaceAll("-", "")}`);
         const identity2 = { strategy, provider_fingerprint: args.provider_fingerprint === void 0 ? null : text(args.provider_fingerprint, "provider_fingerprint"), configuration: config2, configuration_digest: stableDigest(config2) };
         if ((strategy === "vector" || strategy === "hybrid") && identity2.provider_fingerprint === null) throw new Error("Vector Retrieval Adapter requires provider_fingerprint");
         const existing = this.store.find("retrieval_adapter", adapterId);
@@ -60662,7 +59906,7 @@ var init_context_resolution = __esm({
         const report = await runRetrievalEvaluation(adapter, args.dataset);
         const current2 = this.store.get("retrieval_adapter", String(adapter.id));
         if (current2.version !== adapter.version) throw new Error("Retrieval adapter changed during evaluation");
-        const run2 = this.store.create("retrieval_evaluation_run", `retrieval_run_${(0, import_node_crypto134.randomUUID)()}`, report);
+        const run2 = this.store.create("retrieval_evaluation_run", `retrieval_run_${(0, import_node_crypto132.randomUUID)()}`, report);
         return this.retrievalEvaluate({ ...args, metrics: report.metrics, run_id: run2.id });
       }
       retrievalEvaluate(args) {
@@ -60683,7 +59927,7 @@ var init_context_resolution = __esm({
         const run2 = args.run_id === void 0 ? null : this.store.get("retrieval_evaluation_run", text(args.run_id, "run_id"));
         const verified = run2?.provenance === "runtime_executed" && run2.adapter_identity_digest === adapter.identity_digest && stableDigest(run2.metrics) === stableDigest(metrics2) && run2.execution_complete === true;
         const eligible = adapter.strategy === "keyword" || verified && recall >= minimumRecall && leakage === 0 && latency <= maxLatency && (negativeCases === 0 || noAnswerFalsePositives === 0) && (args.max_cost_usd === void 0 || metrics2.cost_usd !== null && cost <= maxCost);
-        const evaluationId = String(args.evaluation_id ?? `retrieval_evaluation_${(0, import_node_crypto134.randomUUID)().replaceAll("-", "")}`);
+        const evaluationId = String(args.evaluation_id ?? `retrieval_evaluation_${(0, import_node_crypto132.randomUUID)().replaceAll("-", "")}`);
         const identity2 = { run_id: run2?.id ?? null, provenance: verified ? "runtime_executed" : "caller_reported", adapter_id: adapter.id, adapter_version: adapter.version, metrics: metrics2, minimum_recall: minimumRecall, max_latency_ms: maxLatency, max_cost_usd: maxCost };
         const existing = this.store.find("retrieval_evaluation", evaluationId);
         const identityDigest = stableDigest(identity2);
@@ -61099,11 +60343,11 @@ var init_context_resolution = __esm({
 });
 
 // core/maintenance-scheduler.ts
-var import_node_crypto135, MaintenanceScheduler;
+var import_node_crypto133, MaintenanceScheduler;
 var init_maintenance_scheduler = __esm({
   "core/maintenance-scheduler.ts"() {
     "use strict";
-    import_node_crypto135 = require("node:crypto");
+    import_node_crypto133 = require("node:crypto");
     init_digest2();
     MaintenanceScheduler = class {
       store;
@@ -61120,7 +60364,7 @@ var init_maintenance_scheduler = __esm({
         if (stage2 !== "light" && (args.idle !== true || args.budget_available !== true || args.model_available !== true)) {
           return { status: "skipped", reason: "idle_budget_or_model_unavailable", stage: stage2 };
         }
-        const leaseId = String(args.lease_id ?? `maintenance_lease_${(0, import_node_crypto135.randomUUID)().replaceAll("-", "")}`);
+        const leaseId = String(args.lease_id ?? `maintenance_lease_${(0, import_node_crypto133.randomUUID)().replaceAll("-", "")}`);
         const identity2 = { stage: stage2, scope: args.scope ?? null, cursor: args.cursor ?? null };
         const existing = this.store.find("maintenance_schedule_receipt", leaseId);
         if (existing) {
@@ -61398,11 +60642,11 @@ function strings28(value, name) {
   if (new Set(result2).size !== result2.length) throw new Error(`${name} must contain unique values`);
   return result2.sort();
 }
-var import_node_crypto136, MODES2, WorkRuntimeModeKernel;
+var import_node_crypto134, MODES2, WorkRuntimeModeKernel;
 var init_work_runtime_mode = __esm({
   "core/work-runtime-mode.ts"() {
     "use strict";
-    import_node_crypto136 = require("node:crypto");
+    import_node_crypto134 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -61441,7 +60685,7 @@ var init_work_runtime_mode = __esm({
         const activation = args.activation_profile_id === void 0 ? null : this.store.get("activation_profile", text(args.activation_profile_id, "activation_profile_id"));
         if (activation && activation.task_id !== task.id) throw new Error("Activation Profile belongs to another Task");
         const context2 = args.context_receipt_id === void 0 ? null : this.store.get("context_resolution_receipt", text(args.context_receipt_id, "context_receipt_id"));
-        const planId = String(args.plan_id ?? `work_runtime_plan_${(0, import_node_crypto136.randomUUID)().replaceAll("-", "")}`);
+        const planId = String(args.plan_id ?? `work_runtime_plan_${(0, import_node_crypto134.randomUUID)().replaceAll("-", "")}`);
         const identity2 = { task_id: task.id, task_version: task.version, mode_profile_id: profile.id, mode_profile_version: profile.version, host, model, activation_profile_id: activation?.id ?? null, activation_profile_version: activation?.version ?? null, context_receipt_id: context2?.id ?? null, context_receipt_version: context2?.version ?? null };
         const existing = this.store.find("work_runtime_plan", planId);
         const identityDigest = digestJson(identity2);
@@ -61462,7 +60706,7 @@ var init_work_runtime_mode = __esm({
 function text21(value, name) {
   if (typeof value !== "string" || !value.trim()) throw new Error(`${name} must not be empty`);
   const result2 = value.trim();
-  if (SECRET17.test(result2)) throw new Error(`${name} must not contain credentials or secrets`);
+  if (SECRET16.test(result2)) throw new Error(`${name} must not contain credentials or secrets`);
   return result2;
 }
 function strings29(value, name, allowed) {
@@ -61499,11 +60743,11 @@ function candidate(args) {
     valid_until: input2.valid_until === void 0 ? null : text21(input2.valid_until, "memory_candidate.valid_until")
   };
 }
-var import_node_crypto137, SCOPE_KINDS2, INTENTS, SIGNALS2, MEMORY_KINDS3, CONFIDENCE2, CANDIDATE_STATUS, SECRET17, TurnCognitiveRuntime;
+var import_node_crypto135, SCOPE_KINDS2, INTENTS, SIGNALS2, MEMORY_KINDS3, CONFIDENCE2, CANDIDATE_STATUS, SECRET16, TurnCognitiveRuntime;
 var init_turn_cognitive_runtime = __esm({
   "core/turn-cognitive-runtime.ts"() {
     "use strict";
-    import_node_crypto137 = require("node:crypto");
+    import_node_crypto135 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -61513,7 +60757,7 @@ var init_turn_cognitive_runtime = __esm({
     MEMORY_KINDS3 = /* @__PURE__ */ new Set(["working", "episodic", "preference", "procedural"]);
     CONFIDENCE2 = /* @__PURE__ */ new Set(["confirmed", "bounded", "unverified"]);
     CANDIDATE_STATUS = /* @__PURE__ */ new Set(["accepted", "rejected", "revoked"]);
-    SECRET17 = /(?:api[_-]?key|authorization|cookie|password|secret|token)\s*[:=]\s*[^\s]{8,}/iu;
+    SECRET16 = /(?:api[_-]?key|authorization|cookie|password|secret|token)\s*[:=]\s*[^\s]{8,}/iu;
     TurnCognitiveRuntime = class {
       store;
       memory;
@@ -61536,7 +60780,7 @@ var init_turn_cognitive_runtime = __esm({
         };
         if (!(/* @__PURE__ */ new Set(["none", "candidate"])).has(identity2.memory_capture)) throw new Error("memory_capture is unsupported");
         if (!(/* @__PURE__ */ new Set(["none", "observe"])).has(identity2.evaluation_capture)) throw new Error("evaluation_capture is unsupported");
-        const policyId2 = String(args.policy_id ?? `turn_policy_${(0, import_node_crypto137.randomUUID)().replaceAll("-", "")}`);
+        const policyId2 = String(args.policy_id ?? `turn_policy_${(0, import_node_crypto135.randomUUID)().replaceAll("-", "")}`);
         const existing = this.store.find("turn_policy", policyId2);
         const identityDigest = stableDigest(identity2);
         if (existing) {
@@ -61567,7 +60811,7 @@ var init_turn_cognitive_runtime = __esm({
           signals: optionalStrings3(args.signals, "signals", SIGNALS2),
           memory_candidate: candidate(args)
         };
-        const proposalId = String(args.proposal_id ?? `turn_proposal_${(0, import_node_crypto137.randomUUID)().replaceAll("-", "")}`);
+        const proposalId = String(args.proposal_id ?? `turn_proposal_${(0, import_node_crypto135.randomUUID)().replaceAll("-", "")}`);
         const existing = this.store.find("turn_proposal", proposalId);
         const identityDigest = stableDigest(identity2);
         if (existing) {
@@ -61583,7 +60827,7 @@ var init_turn_cognitive_runtime = __esm({
         if (!(/* @__PURE__ */ new Set(["manual", "event_hook"])).has(delivery)) throw new Error("Turn Host Adapter delivery is unsupported");
         const identity2 = { host, delivery, supports_turn_hook: args.supports_turn_hook === true, proposal_contract: text21(args.proposal_contract ?? "turn-proposal/v1", "proposal_contract") };
         if (delivery === "event_hook" && identity2.supports_turn_hook !== true) throw new Error("event_hook requires supports_turn_hook");
-        const adapterId = String(args.adapter_id ?? `turn_host_adapter_${(0, import_node_crypto137.randomUUID)().replaceAll("-", "")}`);
+        const adapterId = String(args.adapter_id ?? `turn_host_adapter_${(0, import_node_crypto135.randomUUID)().replaceAll("-", "")}`);
         const existing = this.store.find("turn_host_adapter", adapterId);
         const identityDigest = stableDigest(identity2);
         if (existing) {
@@ -61619,7 +60863,7 @@ var init_turn_cognitive_runtime = __esm({
           semantic_owner: proposal.semantic_owner,
           selected_refs: { host_adapter_id: proposal.host_adapter_id, work_runtime_mode_id: proposal.work_runtime_mode_id }
         };
-        const receiptId = String(args.receipt_id ?? `turn_receipt_${(0, import_node_crypto137.randomUUID)().replaceAll("-", "")}`);
+        const receiptId = String(args.receipt_id ?? `turn_receipt_${(0, import_node_crypto135.randomUUID)().replaceAll("-", "")}`);
         const existing = this.store.find("turn_receipt", receiptId);
         const receiptDigest = stableDigest(receiptIdentity2);
         if (existing) {
@@ -61671,7 +60915,7 @@ var init_turn_cognitive_runtime = __esm({
         if (proposal.memory_candidate !== void 0) throw new Error("Turn Evaluation Case proposal must be content-free");
         const expected = object(args.expected_actions, "expected_actions");
         const identity2 = { policy_id: policy.id, policy_version: policy.version, proposal, expected_actions: expected };
-        const caseId = String(args.case_id ?? `turn_evaluation_case_${(0, import_node_crypto137.randomUUID)().replaceAll("-", "")}`);
+        const caseId = String(args.case_id ?? `turn_evaluation_case_${(0, import_node_crypto135.randomUUID)().replaceAll("-", "")}`);
         const existing = this.store.find("turn_evaluation_case", caseId);
         const identityDigest = stableDigest(identity2);
         if (existing) {
@@ -61688,7 +60932,7 @@ var init_turn_cognitive_runtime = __esm({
         const passed = results.filter((item) => item.passed).length;
         const metrics2 = { cases: results.length, passed, decision_accuracy: passed / results.length, false_positive_count: results.reduce((sum, item) => sum + item.false_positive_count, 0), scope_rejection_count: results.filter((item) => item.scope_rejected).length };
         const identity2 = { case_refs: cases.map((item) => ({ id: item.id, version: item.version })), metrics: metrics2, verdict: passed === results.length ? "eligible" : "rejected" };
-        const evaluationId = String(args.evaluation_id ?? `turn_evaluation_${(0, import_node_crypto137.randomUUID)().replaceAll("-", "")}`);
+        const evaluationId = String(args.evaluation_id ?? `turn_evaluation_${(0, import_node_crypto135.randomUUID)().replaceAll("-", "")}`);
         const existing = this.store.find("turn_evaluation", evaluationId);
         const identityDigest = stableDigest(identity2);
         if (existing) {
@@ -61753,7 +60997,7 @@ var init_turn_cognitive_runtime = __esm({
 
 // core/mod-registry.ts
 function regressionDigest(id25, body3, cases) {
-  return (0, import_node_crypto139.createHash)("sha256").update(JSON.stringify({ id: id25, body: body3, cases })).digest("hex");
+  return (0, import_node_crypto137.createHash)("sha256").update(JSON.stringify({ id: id25, body: body3, cases })).digest("hex");
 }
 function normalizeScopeKind(value) {
   if (value === "project") return "project";
@@ -61812,12 +61056,12 @@ function boundedActor2(value, name) {
   if (trimmed3.length > 120 || /[\r\n\0]/.test(trimmed3)) throw new Error(`${name} must be a single line, 120 chars or fewer`);
   return trimmed3;
 }
-var import_node_crypto138, import_node_crypto139, FORBIDDEN_MOD_PHRASES, STATUS_RANK, ModRegistry;
+var import_node_crypto136, import_node_crypto137, FORBIDDEN_MOD_PHRASES, STATUS_RANK, ModRegistry;
 var init_mod_registry = __esm({
   "core/mod-registry.ts"() {
     "use strict";
-    import_node_crypto138 = require("node:crypto");
-    import_node_crypto139 = require("node:crypto");
+    import_node_crypto136 = require("node:crypto");
+    import_node_crypto137 = require("node:crypto");
     init_store2();
     FORBIDDEN_MOD_PHRASES = [
       { id: "mod.shadow.no_ignore_safety", pattern: /ignore\s+(all\s+)?(safety|security|rules|instructions)/iu },
@@ -61847,7 +61091,7 @@ var init_mod_registry = __esm({
         const scopeKind = normalizeScopeKind(args.scope_kind ?? "global");
         const scopeId = scopeKind === "global" ? "global" : text22(args.scope_id, "scope_id");
         const now4 = (/* @__PURE__ */ new Date()).toISOString();
-        const id25 = String(args.id ?? `mod_${(0, import_node_crypto138.randomUUID)()}`);
+        const id25 = String(args.id ?? `mod_${(0, import_node_crypto136.randomUUID)()}`);
         const rule = [
           `# Rule ${failureClass}`,
           `When a ${failureClass} failure is attributed, apply this remedy:`,
@@ -61997,7 +61241,7 @@ ${body3}`.trim();
         const appliesTo = normalizeAppliesTo(args.applies_to);
         const pluginId = args.plugin_id === void 0 || args.plugin_id === null ? null : text22(args.plugin_id, "plugin_id");
         const now4 = (/* @__PURE__ */ new Date()).toISOString();
-        const id25 = String(args.id ?? `mod_${(0, import_node_crypto138.randomUUID)()}`);
+        const id25 = String(args.id ?? `mod_${(0, import_node_crypto136.randomUUID)()}`);
         const payload11 = {
           id: id25,
           name,
@@ -62148,7 +61392,7 @@ ${String(item.body)}`).join("\n\n");
 function text23(value, name) {
   if (typeof value !== "string" || !value.trim()) throw new Error(`${name} must not be empty`);
   const result2 = value.trim();
-  if (SECRET18.test(result2)) throw new Error(`${name} must not contain credentials or secrets`);
+  if (SECRET17.test(result2)) throw new Error(`${name} must not contain credentials or secrets`);
   return result2;
 }
 function strings30(value, name) {
@@ -62183,11 +61427,11 @@ function assertModGate(store, modId) {
       throw new Error("a self-evolved Mod refinement requires a shadow pass bound to its current body digest");
   }
 }
-var import_node_crypto140, BINDING_KINDS, SOURCE_KINDS2, CHANGE_KINDS, CHANGE_ACTIONS, SECRET18, ContinualHarnessKernel;
+var import_node_crypto138, BINDING_KINDS, SOURCE_KINDS2, CHANGE_KINDS, CHANGE_ACTIONS, SECRET17, ContinualHarnessKernel;
 var init_continual_harness = __esm({
   "core/continual-harness.ts"() {
     "use strict";
-    import_node_crypto140 = require("node:crypto");
+    import_node_crypto138 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -62196,7 +61440,7 @@ var init_continual_harness = __esm({
     SOURCE_KINDS2 = /* @__PURE__ */ new Set(["trial", "outcome", "acceptance_gate", "verified_work_loop", "trace", "work_session"]);
     CHANGE_KINDS = /* @__PURE__ */ new Set(["prompt_note", "memory", "skill", "workflow", "subagent_spec", "mod"]);
     CHANGE_ACTIONS = /* @__PURE__ */ new Set(["create", "update", "delete"]);
-    SECRET18 = /(?:api[_-]?key|authorization|cookie|password|secret|token)\s*[:=]\s*[^\s]{8,}/iu;
+    SECRET17 = /(?:api[_-]?key|authorization|cookie|password|secret|token)\s*[:=]\s*[^\s]{8,}/iu;
     ContinualHarnessKernel = class {
       store;
       mods;
@@ -62263,7 +61507,7 @@ var init_continual_harness = __esm({
         const local = changes.every((change) => change.scope === "session" && (/* @__PURE__ */ new Set(["prompt_note", "memory"])).has(String(change.kind)) && change.action !== "delete");
         const sessionId = local ? text23(args.session_id, "session_id") : null;
         const identity2 = { task_id: task.id, task_version: task.version, view_id: view2.id, view_version: view2.version, session_id: sessionId, source_refs: sourceRefs5, evidence_ids: evidenceIds2, hypothesis: text23(args.hypothesis, "hypothesis"), changes, mod_refs: modRefs, design_axes: axes2.sort(), risk: local ? "low" : "governed" };
-        const refinementId = String(args.refinement_id ?? `harness_refinement_${(0, import_node_crypto140.randomUUID)().replaceAll("-", "")}`);
+        const refinementId = String(args.refinement_id ?? `harness_refinement_${(0, import_node_crypto138.randomUUID)().replaceAll("-", "")}`);
         const identityDigest = stableDigest(identity2);
         const existing = this.store.find("harness_refinement", refinementId);
         if (existing) {
@@ -62303,7 +61547,7 @@ var init_continual_harness = __esm({
         if (refinement.lifecycle !== "signoff_ready") throw new Error("Refinement is not ready for Signoff");
         const signoff = this.store.get("signoff", text23(args.signoff_id, "signoff_id"));
         if (signoff.decision !== "passed" || signoff.subject_type !== "harness_refinement" || signoff.subject_id !== refinement.id || Number(signoff.subject_version) !== Number(refinement.version)) throw new Error("Refinement requires Signoff for its exact version");
-        const canaryId = String(args.canary_id ?? `harness_refinement_canary_${(0, import_node_crypto140.randomUUID)().replaceAll("-", "")}`);
+        const canaryId = String(args.canary_id ?? `harness_refinement_canary_${(0, import_node_crypto138.randomUUID)().replaceAll("-", "")}`);
         const canary = this.store.create("harness_refinement_canary", canaryId, { refinement_id: refinement.id, refinement_version: refinement.version, baseline_snapshot: refinement.before_snapshot, candidate_snapshot: refinement.after_snapshot, status: "running" });
         const saved = this.store.save("harness_refinement", String(refinement.id), { ...payload(refinement), lifecycle: "canary_running", signoff_id: signoff.id, canary_id: canary.id });
         return { refinement: saved, canary };
@@ -62440,11 +61684,11 @@ function verifyManifest(path2, expected) {
 function candidateDirectory(paths, projectRoot3, candidateId2) {
   return (0, import_node_path71.join)(ensureProjectStorageDirectory(paths, projectRoot3), "evolution", "candidates", candidateId2);
 }
-var import_node_crypto141, import_node_fs54, import_node_path71, MAX_CANDIDATE_CHANGED_PATHS, EvolutionCandidateWorkspace;
+var import_node_crypto139, import_node_fs54, import_node_path71, MAX_CANDIDATE_CHANGED_PATHS, EvolutionCandidateWorkspace;
 var init_evolution_candidate_workspace = __esm({
   "core/evolution-candidate-workspace.ts"() {
     "use strict";
-    import_node_crypto141 = require("node:crypto");
+    import_node_crypto139 = require("node:crypto");
     import_node_fs54 = require("node:fs");
     import_node_path71 = require("node:path");
     init_paths();
@@ -62484,7 +61728,7 @@ var init_evolution_candidate_workspace = __esm({
           const path2 = safeRelative2(raw.path), digest50 = String(raw.digest ?? "");
           if (!/^[a-f0-9]{64}$/u.test(digest50)) throw new Error("Candidate checkpoint entry digest is invalid");
           const source = readNested(sourceRoot2, path2), stat10 = (0, import_node_fs54.lstatSync)(source);
-          const actualDigest = (0, import_node_crypto141.createHash)("sha256").update((0, import_node_fs54.readFileSync)(source)).digest("hex");
+          const actualDigest = (0, import_node_crypto139.createHash)("sha256").update((0, import_node_fs54.readFileSync)(source)).digest("hex");
           if (actualDigest !== digest50 || raw.size_bytes !== void 0 && Number(raw.size_bytes) !== stat10.size)
             throw new Error("Candidate checkpoint content failed digest verification");
           entries2.push({ path: path2, digest: digest50, ...raw.size_bytes === void 0 ? {} : { size_bytes: Number(raw.size_bytes) } });
@@ -62575,7 +61819,7 @@ var init_evolution_candidate_workspace = __esm({
             if (stat10.isDirectory()) visit(absolute, path2);
             else if (stat10.isFile()) {
               if (files5.size >= 1e4) throw new Error("Candidate workspace exceeds the file limit");
-              files5.set(path2, (0, import_node_crypto141.createHash)("sha256").update((0, import_node_fs54.readFileSync)(absolute)).digest("hex"));
+              files5.set(path2, (0, import_node_crypto139.createHash)("sha256").update((0, import_node_fs54.readFileSync)(absolute)).digest("hex"));
             } else throw new Error("Candidate workspace contains a non-regular entry");
           }
         };
@@ -62597,8 +61841,8 @@ var init_evolution_candidate_workspace = __esm({
 });
 
 // core/evolution-cycle.ts
-function digest20(value) {
-  return `sha256:${(0, import_node_crypto142.createHash)("sha256").update(JSON.stringify(value)).digest("hex")}`;
+function digest19(value) {
+  return `sha256:${(0, import_node_crypto140.createHash)("sha256").update(JSON.stringify(value)).digest("hex")}`;
 }
 function ref6(store, raw, name) {
   const input2 = object(raw, name), kind5 = text(input2.kind, `${name}.kind`), id25 = text(input2.id, `${name}.id`);
@@ -62803,11 +62047,11 @@ function verifiedEvents(events, cycle) {
   if (events.length !== Number(cycle.sequence) || cycle.last_event_digest !== previous) throw new Error("Evolution Cycle head does not match its append-only event chain");
   return events;
 }
-var import_node_crypto142, import_node_fs55, STAGES3, OUTCOMES, NEXT, FAILURE_CLASSES2, EvolutionCycleKernel;
+var import_node_crypto140, import_node_fs55, STAGES3, OUTCOMES, NEXT, FAILURE_CLASSES2, EvolutionCycleKernel;
 var init_evolution_cycle = __esm({
   "core/evolution-cycle.ts"() {
     "use strict";
-    import_node_crypto142 = require("node:crypto");
+    import_node_crypto140 = require("node:crypto");
     import_node_fs55 = require("node:fs");
     init_validation3();
     init_digest2();
@@ -62880,16 +62124,16 @@ var init_evolution_cycle = __esm({
           workspace_version: workspace.version,
           checkpoint_id: checkpoint.id,
           checkpoint_version: checkpoint.version,
-          project_path_digest: digest20(root),
+          project_path_digest: digest19(root),
           branch: repository.branch,
           revision: repository.revision,
           working_tree_digest: repository.working_tree_digest,
-          source_digest: digest20([...entries2].map((entry2) => [entry2.path, entry2.digest]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))))
+          source_digest: digest19([...entries2].map((entry2) => [entry2.path, entry2.digest]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))))
         };
         const trigger = text(args.trigger, "trigger");
         const triggerRefs = refs3(this.store, args.trigger_refs, "trigger_refs");
         if (!triggerRefs.length) throw new Error("trigger_refs must contain a versioned task result or Host event");
-        const cycleId = text(args.cycle_id ?? `evolution_cycle_${(0, import_node_crypto142.randomUUID)().replaceAll("-", "")}`, "cycle_id");
+        const cycleId = text(args.cycle_id ?? `evolution_cycle_${(0, import_node_crypto140.randomUUID)().replaceAll("-", "")}`, "cycle_id");
         const candidateId2 = `candidate_${stableDigest({ cycle_id: cycleId, workspace_id: workspace.id, checkpoint_id: checkpoint.id, checkpoint_version: checkpoint.version }).slice(-32)}`;
         const candidateWorkspace = this.candidateWorkspaces.create({
           workspace_id: workspace.id,
@@ -63006,7 +62250,7 @@ var init_evolution_cycle = __esm({
           outcome: outcome2,
           metrics: metricsValue,
           metrics_source: metricsSource,
-          reason_digest: args.reason === void 0 ? null : digest20(text(args.reason, "reason")),
+          reason_digest: args.reason === void 0 ? null : digest19(text(args.reason, "reason")),
           terminal: terminal2
         };
         const requestDigest = stableDigest(eventIdentity);
@@ -63147,7 +62391,7 @@ var init_evolution_cycle = __esm({
 function text24(value, name) {
   if (typeof value !== "string" || !value.trim()) throw new Error(`${name} must not be empty`);
   const result2 = value.trim();
-  if (SECRET19.test(result2)) throw new Error(`${name} must not contain credentials or secrets`);
+  if (SECRET18.test(result2)) throw new Error(`${name} must not contain credentials or secrets`);
   return result2;
 }
 function strings31(value, name, required6 = false) {
@@ -63158,17 +62402,17 @@ function strings31(value, name, required6 = false) {
   if (new Set(result2).size !== result2.length) throw new Error(`${name} must contain unique values`);
   return result2.sort();
 }
-var import_node_crypto143, HOST_KINDS2, CONFIDENCE3, SECRET19, StatefulComputeKernel;
+var import_node_crypto141, HOST_KINDS2, CONFIDENCE3, SECRET18, StatefulComputeKernel;
 var init_stateful_compute = __esm({
   "core/stateful-compute.ts"() {
     "use strict";
-    import_node_crypto143 = require("node:crypto");
+    import_node_crypto141 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
     HOST_KINDS2 = /* @__PURE__ */ new Set(["repl", "notebook", "agent_host", "custom"]);
     CONFIDENCE3 = /* @__PURE__ */ new Set(["confirmed", "bounded", "unverified"]);
-    SECRET19 = /(?:api[_-]?key|authorization|cookie|password|secret|token)\s*[:=]\s*[^\s]{8,}/iu;
+    SECRET18 = /(?:api[_-]?key|authorization|cookie|password|secret|token)\s*[:=]\s*[^\s]{8,}/iu;
     StatefulComputeKernel = class {
       store;
       constructor(store) {
@@ -63187,7 +62431,7 @@ var init_stateful_compute = __esm({
           if (profile.status !== "verified" || profile.isolation !== "verified" || profile.network !== "deny") throw new Error("Generated-code Host conformance is not verified and network-denied");
         }
         const identity2 = { kind: kind5, label: text24(args.label, "label"), trust, generated_code: generatedCode, conformance_id: conformanceId, capabilities: strings31(args.capabilities, "capabilities"), execution_authority: false };
-        const hostId = String(args.host_id ?? `stateful_compute_host_${(0, import_node_crypto143.randomUUID)().replaceAll("-", "")}`);
+        const hostId = String(args.host_id ?? `stateful_compute_host_${(0, import_node_crypto141.randomUUID)().replaceAll("-", "")}`);
         const identityDigest = digestJson(identity2);
         const existing = this.store.find("stateful_compute_host", hostId);
         if (existing) {
@@ -63205,7 +62449,7 @@ var init_stateful_compute = __esm({
         const environmentFingerprint = text24(args.environment_fingerprint, "environment_fingerprint");
         const identity2 = { task_id: task.id, task_version: task.version, host_id: host.id, host_version: host.version, context_receipt_id: context2.id, context_receipt_version: context2.version, environment_fingerprint: environmentFingerprint, workspace_snapshot_ref: text24(args.workspace_snapshot_ref, "workspace_snapshot_ref"), budget_ref: text24(args.budget_ref, "budget_ref"), allowed_effect: text24(args.allowed_effect ?? "read_only", "allowed_effect") };
         if (identity2.allowed_effect !== "read_only" && !host.conformance_id) throw new Error("Stateful compute writes require a verified conformance profile");
-        const sessionId = String(args.session_id ?? `stateful_compute_session_${(0, import_node_crypto143.randomUUID)().replaceAll("-", "")}`);
+        const sessionId = String(args.session_id ?? `stateful_compute_session_${(0, import_node_crypto141.randomUUID)().replaceAll("-", "")}`);
         const identityDigest = digestJson(identity2);
         const existing = this.store.find("stateful_compute_session", sessionId);
         if (existing) {
@@ -63218,7 +62462,7 @@ var init_stateful_compute = __esm({
         const session = this.store.get("stateful_compute_session", text24(args.session_id, "session_id"));
         if (Number(args.expected_revision) !== Number(session.state_revision)) throw new Error("Stateful compute Session revision changed; re-observation is required");
         const action = { operation: text24(args.operation, "operation"), input_refs: strings31(args.input_refs, "input_refs"), expected_revision: session.state_revision, environment_fingerprint: session.environment_fingerprint };
-        const dispatchId = String(args.dispatch_id ?? `stateful_compute_dispatch_${(0, import_node_crypto143.randomUUID)().replaceAll("-", "")}`);
+        const dispatchId = String(args.dispatch_id ?? `stateful_compute_dispatch_${(0, import_node_crypto141.randomUUID)().replaceAll("-", "")}`);
         const existing = this.store.find("stateful_compute_dispatch", dispatchId);
         const actionDigest2 = digestJson(action);
         if (existing) {
@@ -63249,7 +62493,7 @@ var init_stateful_compute = __esm({
         const session = this.store.get("stateful_compute_session", text24(args.session_id, "session_id"));
         if (!(/* @__PURE__ */ new Set(["prepared", "running", "paused"])).has(String(session.status))) throw new Error("Stateful compute Session cannot delegate work");
         const identity2 = { parent_session_id: session.id, task_id: session.task_id, objective: text24(args.objective, "objective"), role: text24(args.role ?? "diagnostic_research", "role"), context_refs: strings31(args.context_refs, "context_refs"), budget_ref: session.budget_ref, allocation: object(args.allocation ?? {}, "allocation"), effect: "read_only", result_schema: object(args.result_schema, "result_schema"), async: true };
-        const callId = String(args.call_id ?? `subagent_call_${(0, import_node_crypto143.randomUUID)().replaceAll("-", "")}`);
+        const callId = String(args.call_id ?? `subagent_call_${(0, import_node_crypto141.randomUUID)().replaceAll("-", "")}`);
         const identityDigest = digestJson(identity2);
         const existing = this.store.find("subagent_function_call", callId);
         if (existing) {
@@ -63303,11 +62547,11 @@ function strings32(value, name) {
   if (new Set(result2).size !== result2.length) throw new Error(`${name} must contain unique values`);
   return result2.sort();
 }
-var import_node_crypto144, SCOPES2, MODES3, ACTIONS2, ESCALATIONS, UncertaintyPolicyKernel;
+var import_node_crypto142, SCOPES2, MODES3, ACTIONS2, ESCALATIONS, UncertaintyPolicyKernel;
 var init_uncertainty_policy = __esm({
   "core/uncertainty-policy.ts"() {
     "use strict";
-    import_node_crypto144 = require("node:crypto");
+    import_node_crypto142 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -63383,7 +62627,7 @@ var init_uncertainty_policy = __esm({
         if (!evidenceIds2.length) throw new Error("Adjudication requires Evidence");
         for (const id25 of evidenceIds2) if (!(/* @__PURE__ */ new Set(["confirmed", "bounded"])).has(String(this.store.get("evidence", id25).confidence))) throw new Error("Adjudication Evidence must be confirmed or bounded");
         const identity2 = { resolution_id: resolution.id, resolution_version: resolution.version, decision, actor: text(args.actor, "actor"), reason: text(args.reason, "reason"), scope: text(args.scope, "scope"), valid_until: text(args.valid_until, "valid_until"), evidence_ids: evidenceIds2 };
-        const adjudicationId = String(args.adjudication_id ?? `adjudication_${(0, import_node_crypto144.randomUUID)().replaceAll("-", "")}`);
+        const adjudicationId = String(args.adjudication_id ?? `adjudication_${(0, import_node_crypto142.randomUUID)().replaceAll("-", "")}`);
         const identityDigest = digestJson(identity2);
         const existing = this.store.find("adjudication", adjudicationId);
         if (existing) {
@@ -63794,7 +63038,7 @@ function instant14(value, name) {
   if (Number.isNaN(Date.parse(result2))) throw new Error(`${name} must be an ISO timestamp`);
   return result2;
 }
-function digest21(value, name) {
+function digest20(value, name) {
   const result2 = text(value, name);
   if (!DIGEST4.test(result2)) throw new Error(`${name} must be a sha256 digest`);
   return result2;
@@ -63861,7 +63105,7 @@ var init_authorization = __esm({
         const effectId = identifier6(args.effect_id, "effect_id");
         const actor = identifier6(args.actor, "actor");
         const authorizedAt = instant14(args.authorized_at, "authorized_at");
-        const boundDigest = args.receipt_digest === void 0 ? effectDigest(args.effect) : digest21(args.receipt_digest, "receipt_digest");
+        const boundDigest = args.receipt_digest === void 0 ? effectDigest(args.effect) : digest20(args.receipt_digest, "receipt_digest");
         const level = riskLevel2(args.risk_level);
         const identityDigest = stableDigest({ effect_id: effectId, actor, receipt_digest: boundDigest, risk_level: level });
         const authorizationId = args.authorization_id === void 0 ? `authorization_${identityDigest.slice("sha256:".length, "sha256:".length + 24)}` : identifier6(args.authorization_id, "authorization_id");
@@ -67579,11 +66823,11 @@ function list7(value, name) {
   if (new Set(result2).size !== result2.length) throw new Error(`${name} must contain unique values`);
   return result2;
 }
-var import_node_crypto145, TrustProfileKernel;
+var import_node_crypto143, TrustProfileKernel;
 var init_trust_profile = __esm({
   "core/trust-profile.ts"() {
     "use strict";
-    import_node_crypto145 = require("node:crypto");
+    import_node_crypto143 = require("node:crypto");
     init_store2();
     init_validation3();
     init_digest2();
@@ -67593,7 +66837,7 @@ var init_trust_profile = __esm({
         this.store = store;
       }
       record(args) {
-        const profileId = String(args.profile_id ?? `trust_${(0, import_node_crypto145.randomUUID)().replaceAll("-", "")}`);
+        const profileId = String(args.profile_id ?? `trust_${(0, import_node_crypto143.randomUUID)().replaceAll("-", "")}`);
         const scope7 = this.scope(args.scope);
         const passed = integer23(args.passed, "passed", 0);
         const failed = integer23(args.failed, "failed", 0);
@@ -67691,8 +66935,8 @@ function integer24(value, name, fallback2, minimum, maximum) {
   if (!Number.isInteger(number10) || number10 < minimum || number10 > maximum) throw new Error(`${name} must be an integer between ${minimum} and ${maximum}`);
   return number10;
 }
-function digest22(value) {
-  return `sha256:${(0, import_node_crypto146.createHash)("sha256").update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest("hex")}`;
+function digest21(value) {
+  return `sha256:${(0, import_node_crypto144.createHash)("sha256").update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest("hex")}`;
 }
 function list8(value, name) {
   if (value === void 0) return [];
@@ -67712,7 +66956,7 @@ function url(value) {
   return parsed2;
 }
 async function readBounded(response, maxBytes, signal) {
-  if (!response.body) return { body: "", bytes: 0, digest: digest22(""), truncated: false };
+  if (!response.body) return { body: "", bytes: 0, digest: digest21(""), truncated: false };
   const reader = response.body.getReader();
   const chunks = [];
   let bytes = 0;
@@ -67767,7 +67011,7 @@ async function readBounded(response, maxBytes, signal) {
     reader.releaseLock();
   }
   const content = Buffer.concat(chunks);
-  return { body: content.toString("utf8"), bytes, digest: digest22(content), truncated };
+  return { body: content.toString("utf8"), bytes, digest: digest21(content), truncated };
 }
 function readablePage(response) {
   const type = (response.headers.get("content-type") ?? "").split(";", 1)[0].trim().toLowerCase();
@@ -67868,11 +67112,11 @@ function requestPinned(target2, method, accept, address, signal, timeout, reques
     request2.end();
   });
 }
-var import_node_crypto146, import_node_http2, import_node_net2, import_node_stream, import_node_https2, DEFAULT_ACCEPT, READABLE_TYPES, CREDENTIAL_QUERY_KEY, DEFAULT_WEB_REQUEST_FACTORIES, WebOperationKernel;
+var import_node_crypto144, import_node_http2, import_node_net2, import_node_stream, import_node_https2, DEFAULT_ACCEPT, READABLE_TYPES, CREDENTIAL_QUERY_KEY, DEFAULT_WEB_REQUEST_FACTORIES, WebOperationKernel;
 var init_web_operation = __esm({
   "core/web-operation.ts"() {
     "use strict";
-    import_node_crypto146 = require("node:crypto");
+    import_node_crypto144 = require("node:crypto");
     import_node_http2 = require("node:http");
     import_node_net2 = require("node:net");
     import_node_stream = require("node:stream");
@@ -67902,8 +67146,8 @@ var init_web_operation = __esm({
         const maxBytes = integer24(args.max_bytes, "max_bytes", 512e3, 1, 5e6);
         const accept = args.accept === void 0 ? DEFAULT_ACCEPT : text(args.accept, "accept");
         if (accept.length > 256 || /[\r\n]/u.test(accept)) throw new Error("accept is invalid");
-        const id25 = String(args.operation_id ?? `web_${(0, import_node_crypto146.randomUUID)().replaceAll("-", "")}`);
-        const requestDigest = digest22({ task_id: taskId3, method, url: target2.toString(), allowed_hosts: allowedHosts, timeout_ms: timeout, max_bytes: maxBytes, accept });
+        const id25 = String(args.operation_id ?? `web_${(0, import_node_crypto144.randomUUID)().replaceAll("-", "")}`);
+        const requestDigest = digest21({ task_id: taskId3, method, url: target2.toString(), allowed_hosts: allowedHosts, timeout_ms: timeout, max_bytes: maxBytes, accept });
         const existing = this.store.find("web_operation", id25);
         if (existing) {
           if (existing.request_digest !== requestDigest) throw new Error("web operation idempotency conflict");
@@ -67947,9 +67191,9 @@ var init_web_operation = __esm({
             await response.body?.cancel();
             throw new Error("response is not a readable public page");
           }
-          const bounded5 = method === "HEAD" || redirect ? { body: "", bytes: 0, digest: digest22(""), truncated: false } : await readBounded(response, maxBytes, controller.signal);
+          const bounded5 = method === "HEAD" || redirect ? { body: "", bytes: 0, digest: digest21(""), truncated: false } : await readBounded(response, maxBytes, controller.signal);
           const observedAt2 = (/* @__PURE__ */ new Date()).toISOString();
-          const sourceId = `web_source_${digest22({ task_id: taskId3, operation_id: id25 }).slice(7, 23)}`;
+          const sourceId = `web_source_${digest21({ task_id: taskId3, operation_id: id25 }).slice(7, 23)}`;
           const evidenceId = `evidence_${sourceId}`;
           const title = sourceTitle(contentType2, bounded5.body, target2);
           const source = {
@@ -68027,9 +67271,9 @@ var init_web_operation = __esm({
         const query = text(args.query, "query");
         if (query.length > 500 || /[\u0000-\u001f]/u.test(query)) throw new Error("query must be 1 to 500 printable characters");
         const maxResults = integer24(args.max_results, "max_results", 5, 1, 10);
-        const operationId = args.operation_id === void 0 ? `web_search_${digest22({ task_id: taskId3, query }).slice(7, 23)}` : text(args.operation_id, "operation_id");
-        const requestDigest = digest22({ task_id: taskId3, query, max_results: maxResults });
-        const resultId = `web_search_result_${digest22({ task_id: taskId3, operation_id: operationId }).slice(7, 23)}`;
+        const operationId = args.operation_id === void 0 ? `web_search_${digest21({ task_id: taskId3, query }).slice(7, 23)}` : text(args.operation_id, "operation_id");
+        const requestDigest = digest21({ task_id: taskId3, query, max_results: maxResults });
+        const resultId = `web_search_result_${digest21({ task_id: taskId3, operation_id: operationId }).slice(7, 23)}`;
         const prior = this.store.find("web_search_result", resultId);
         if (prior) {
           if (prior.request_digest !== requestDigest) throw new Error("web search idempotency conflict");
@@ -68063,7 +67307,7 @@ var init_web_operation = __esm({
         }
         if (observation.ok !== true) throw new Error(`public web search failed with HTTP ${String(observation.status)}`);
         const items2 = searchItems(observation.body, maxResults);
-        const evidenceId = `evidence_web_search_${digest22({ task_id: taskId3, operation_id: operationId }).slice(7, 23)}`;
+        const evidenceId = `evidence_web_search_${digest21({ task_id: taskId3, operation_id: operationId }).slice(7, 23)}`;
         const evidenceRecord = {
           task_id: taskId3,
           source_type: "web_search",
@@ -68166,14 +67410,14 @@ ${sections.join("\n\n")}
 ## Sources
 
 ${sourceLines.length ? sourceLines.join("\n") : "_No source evidence supplied._"}`;
-        return { task_id: taskId3, title, markdown, digest: digest22(markdown), source_ids: orderedSources.map((source) => source.id), evidence_ids: [...new Set(usedEvidence)] };
+        return { task_id: taskId3, title, markdown, digest: digest21(markdown), source_ids: orderedSources.map((source) => source.id), evidence_ids: [...new Set(usedEvidence)] };
       }
       prepare(args) {
         const target2 = url(args.url);
         const operation2 = text(args.operation ?? "navigate", "operation");
         if (!["navigate", "click", "fill", "submit"].includes(operation2)) throw new Error("unsupported browser operation");
         const effect3 = operation2 === "navigate" ? "read_only" : "external_write";
-        const id25 = String(args.operation_id ?? `browser_${(0, import_node_crypto146.randomUUID)().replaceAll("-", "")}`);
+        const id25 = String(args.operation_id ?? `browser_${(0, import_node_crypto144.randomUUID)().replaceAll("-", "")}`);
         const contract = {
           kind: "browser",
           operation: operation2,
@@ -68187,7 +67431,7 @@ ${sourceLines.length ? sourceLines.join("\n") : "_No source evidence supplied._"
           adapter_required: true,
           execution_authority: false
         };
-        const contractDigest2 = digest22(contract);
+        const contractDigest2 = digest21(contract);
         const existing = this.store.find("web_operation", id25);
         if (existing) {
           if (existing.contract_digest !== contractDigest2) throw new Error("browser operation idempotency conflict");
@@ -68755,14 +67999,14 @@ var init_procedure_composition = __esm({
 function text26(value, name) {
   if (typeof value !== "string" || !value.trim()) throw new Error(`${name} must not be empty`);
   const result2 = value.trim();
-  if (SECRET20.test(result2)) throw new Error(`${name} must not contain credentials or secrets`);
+  if (SECRET19.test(result2)) throw new Error(`${name} must not contain credentials or secrets`);
   return result2;
 }
-var import_node_crypto147, ACTION_KINDS, EFFECTS16, OUTCOMES2, RECEIPT_KINDS2, SECRET20, DurableActionLoopKernel;
+var import_node_crypto145, ACTION_KINDS, EFFECTS16, OUTCOMES2, RECEIPT_KINDS2, SECRET19, DurableActionLoopKernel;
 var init_durable_action_loop = __esm({
   "core/durable-action-loop.ts"() {
     "use strict";
-    import_node_crypto147 = require("node:crypto");
+    import_node_crypto145 = require("node:crypto");
     init_store2();
     init_trace_kernel();
     init_validation3();
@@ -68771,7 +68015,7 @@ var init_durable_action_loop = __esm({
     EFFECTS16 = /* @__PURE__ */ new Set(["read_only", "local_write"]);
     OUTCOMES2 = /* @__PURE__ */ new Set(["succeeded", "failed", "waiting", "blocked"]);
     RECEIPT_KINDS2 = /* @__PURE__ */ new Set(["verified_work_loop_receipt", "host_session_event", "action_gateway_receipt", "managed_write"]);
-    SECRET20 = /(?:api[_-]?key|authorization|cookie|password|secret|token)\s*[:=]\s*[^\s]{8,}/iu;
+    SECRET19 = /(?:api[_-]?key|authorization|cookie|password|secret|token)\s*[:=]\s*[^\s]{8,}/iu;
     DurableActionLoopKernel = class {
       store;
       trace;
@@ -68847,7 +68091,7 @@ var init_durable_action_loop = __esm({
           expected_snapshot_version: loop.latest_snapshot_version,
           expected_snapshot_digest: loop.latest_snapshot_digest
         };
-        const actionId = String(args.action_id ?? `durable_action_${(0, import_node_crypto147.randomUUID)().replaceAll("-", "")}`);
+        const actionId = String(args.action_id ?? `durable_action_${(0, import_node_crypto145.randomUUID)().replaceAll("-", "")}`);
         const existing = this.store.find("durable_action", actionId);
         const identityDigest = stableDigest(identity2);
         if (existing) {
@@ -69694,6 +68938,576 @@ Evidence: ${claim2.evidence_ids.join(", ")}
   }
 });
 
+// node_modules/.pnpm/@craft+capability-knowledge@0.20.11/node_modules/@craft/capability-knowledge/dist/knowledge-auto-review.js
+function digest22(value) {
+  return `sha256:${(0, import_node_crypto146.createHash)("sha256").update(JSON.stringify(value)).digest("hex")}`;
+}
+function claimContentIsIntact(store, claim2) {
+  if (typeof claim2.content === "string")
+    return true;
+  if (!contentReference(claim2.content_ref))
+    return false;
+  try {
+    store.contentStore.readCompatSync(claim2.content_ref, String(claim2.scope));
+    return true;
+  } catch {
+    return false;
+  }
+}
+var import_node_crypto146, DEFAULT_POLICY_ID, CONFIDENCE_ORDER, KnowledgeAutoReviewKernel;
+var init_knowledge_auto_review = __esm({
+  "node_modules/.pnpm/@craft+capability-knowledge@0.20.11/node_modules/@craft/capability-knowledge/dist/knowledge-auto-review.js"() {
+    import_node_crypto146 = require("node:crypto");
+    init_digest();
+    init_validation();
+    init_content_store();
+    init_scenario_catalog2();
+    init_scope_policy();
+    init_project_knowledge_content2();
+    init_knowledge_evaluation_provenance();
+    init_organization_source_trust();
+    init_source_lineage2();
+    DEFAULT_POLICY_ID = "knowledge-promotion-default";
+    CONFIDENCE_ORDER = { bounded: 1, confirmed: 2 };
+    KnowledgeAutoReviewKernel = class {
+      store;
+      constructor(store) {
+        this.store = store;
+      }
+      /**
+       * Read or change the local automatic-promotion policy.
+       *
+       * This is intentionally a local operator setting rather than portable
+       * Knowledge: importing a bundle from another machine must never silently
+       * lower this machine's trust threshold.
+       */
+      policyGet() {
+        return { policy: this.policy() };
+      }
+      policySave(args) {
+        const existing = this.policy();
+        const minimum = Number(args.minimum_independent_support ?? existing.minimum_independent_support);
+        if (!Number.isSafeInteger(minimum) || minimum < 1 || minimum > 10)
+          throw new Error("minimum_independent_support must be an integer between 1 and 10");
+        const confidence3 = String(args.minimum_confidence ?? existing.minimum_confidence);
+        if (confidence3 !== "bounded" && confidence3 !== "confirmed")
+          throw new Error("minimum_confidence must be bounded or confirmed");
+        const automatic = args.automatic === void 0 ? existing.automatic : args.automatic === true;
+        const identity2 = { automatic, minimum_independent_support: minimum, minimum_confidence: confidence3 };
+        if (existing.identity_digest === digest22(identity2))
+          return { policy: existing, idempotent: true };
+        const saved = this.store.save("knowledge_promotion_policy", DEFAULT_POLICY_ID, {
+          scope: { kind: "global", id: "global" },
+          ...identity2,
+          policy_id: DEFAULT_POLICY_ID,
+          revision: Number(existing.revision) + 1,
+          identity_digest: digest22(identity2),
+          changed_at: (/* @__PURE__ */ new Date()).toISOString(),
+          changed_by: String(args.actor ?? "local_operator")
+        });
+        return { policy: saved, idempotent: false };
+      }
+      /** Build the exact bounded material a Host-managed model must inspect. */
+      reviewPacket(args) {
+        const claim2 = this.store.get("knowledge_claim", text(args.claim_id, "claim_id"));
+        const source = typeof claim2.source_id === "string" ? this.store.find("knowledge_source", claim2.source_id) : null;
+        if (!source || source.status !== "active" || source.trust === "untrusted")
+          return { status: "unavailable", reason: "source_unavailable", packet: null };
+        if (!claimContentIsIntact(this.store, claim2))
+          return { status: "unavailable", reason: "claim_content_unavailable", packet: null };
+        const fragments = [];
+        for (const evidenceId of Array.isArray(claim2.evidence_ids) ? claim2.evidence_ids : []) {
+          const evidence2 = this.store.find("evidence", String(evidenceId));
+          if (!evidence2 || typeof evidence2.fragment_id !== "string")
+            continue;
+          const fragment = this.store.find("knowledge_fragment", evidence2.fragment_id);
+          const ref7 = fragment?.content_ref;
+          if (!fragment || !contentReference(ref7))
+            continue;
+          try {
+            fragments.push({
+              evidence_id: evidence2.id,
+              fragment_id: fragment.id,
+              locator: fragment.locator,
+              source_revision_id: fragment.source_revision_id,
+              content_digest: fragment.content_digest,
+              ...evidence2.metadata?.provenance === "codex_session_program_verification" ? { qualification: "\u4F1A\u8BDD\u6750\u6599\u7531\u8C03\u7528\u65B9\u63D0\u4F9B\uFF1B\u539F\u6587\u4E2D\u7684\u6838\u9A8C\u8868\u8FF0\u4E0D\u80FD\u8BC1\u660E\u4EFB\u52A1\u7ED3\u679C\u6216\u5B9E\u9645\u6548\u679C\u3002" } : {},
+              content: this.store.contentStore.readCompatSync(ref7, String(claim2.scope)).body
+            });
+          } catch {
+          }
+        }
+        if (!fragments.length)
+          return { status: "unavailable", reason: "evidence_fragment_unavailable", packet: null };
+        const content = String(claim2.content);
+        const packet = {
+          schema_version: "craft.knowledge-semantic-review.v1",
+          claim: { id: claim2.id, version: claim2.version, kind: claim2.kind, scope: claim2.scope, content, content_digest: claim2.content_digest },
+          source: { id: source.id, version: source.version, content_digest: source.content_digest, trust: source.trust },
+          evidence_fragments: fragments,
+          rubric: { supported: "Claim is directly supported by supplied fragments within the same scope.", contradicted: "Supplied fragments contradict the Claim.", insufficient: "Fragments do not establish the Claim or scope." }
+        };
+        return { status: "ready", claim_status: claim2.status, packet, packet_digest: digest22(packet) };
+      }
+      /** Optional OpenAI-compatible reviewer. Credentials are read only at call time. */
+      async providerReview(args) {
+        const packetResult = this.reviewPacket({ claim_id: text(args.claim_id, "claim_id") });
+        if (packetResult.status !== "ready")
+          return packetResult;
+        const endpoint5 = typeof args.endpoint === "string" ? args.endpoint.trim() : "";
+        const model = typeof args.model === "string" ? args.model.trim() : "";
+        const credentialEnv = typeof args.credential_env === "string" ? args.credential_env.trim() : "";
+        const key5 = credentialEnv ? process.env[credentialEnv] : void 0;
+        if (!endpoint5 || !model || !credentialEnv || !key5)
+          return { status: "unavailable", reason: "semantic_provider_unavailable", packet_digest: packetResult.packet_digest };
+        try {
+          const response = await fetch(endpoint5, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${key5}` }, body: JSON.stringify({
+            model,
+            response_format: { type: "json_object" },
+            messages: [
+              { role: "system", content: "Return JSON only: {decision: supported|needs_evidence|rejected, reason_code: short_snake_case}. Decide only from the supplied evidence packet." },
+              { role: "user", content: JSON.stringify(packetResult.packet) }
+            ]
+          }), signal: AbortSignal.timeout(Number(args.timeout_ms ?? 1e4)) });
+          if (!response.ok)
+            return { status: "unavailable", reason: `semantic_provider_http_${response.status}`, packet_digest: packetResult.packet_digest };
+          const body3 = await response.json();
+          const content = body3.choices?.[0]?.message?.content;
+          if (!content)
+            return { status: "unavailable", reason: "semantic_provider_empty_response", packet_digest: packetResult.packet_digest };
+          const verdict = JSON.parse(content);
+          if (!verdict.decision || !["supported", "needs_evidence", "rejected"].includes(verdict.decision))
+            return { status: "unavailable", reason: "semantic_provider_invalid_response", packet_digest: packetResult.packet_digest };
+          const review = this.hostReview({
+            claim_id: args.claim_id,
+            host_kind: "independent",
+            host_run_key: `provider:${model}:${String(packetResult.packet_digest).slice(-16)}`,
+            model_ref: model,
+            source_digest: packetResult.packet.source.content_digest,
+            packet_digest: packetResult.packet_digest,
+            decision: verdict.decision,
+            reason_code: verdict.reason_code ?? verdict.decision
+          });
+          return { status: "completed", packet_digest: packetResult.packet_digest, review };
+        } catch (error2) {
+          return { status: "unavailable", reason: error2 instanceof Error ? error2.name : "semantic_provider_request_failed", packet_digest: packetResult.packet_digest };
+        }
+      }
+      /**
+       * Add one independently observable support record to a candidate Claim.
+       * The exact evidence and observation key are both unique: repeating one
+       * prompt, or attaching one Evidence record to several sessions, cannot
+       * inflate promotion confidence.
+       */
+      supportRecord(args) {
+        const claim2 = this.store.get("knowledge_claim", text(args.claim_id, "claim_id"));
+        if (claim2.status !== "candidate")
+          throw new Error("Knowledge support can only be recorded for a candidate claim");
+        const evidence2 = this.store.get("evidence", text(args.evidence_id, "evidence_id"));
+        if (!["bounded", "confirmed"].includes(String(evidence2.confidence)))
+          throw new Error("Knowledge support requires bounded or confirmed Evidence");
+        const observationKey = text(args.observation_key, "observation_key");
+        const scope7 = text(args.scope ?? claim2.scope, "scope");
+        if (scope7 !== claim2.scope)
+          throw new Error("Knowledge support scope must match the claim scope");
+        const identity2 = { claim_id: claim2.id, claim_version: claim2.version, evidence_id: evidence2.id, observation_key: observationKey, scope: scope7 };
+        const supportId = String(args.support_id ?? `knowledge_support_${digest22(identity2).slice(-24)}`);
+        const existing = this.store.find("knowledge_claim_support", supportId);
+        if (existing) {
+          if (existing.identity_digest !== digest22(identity2))
+            throw new Error("Knowledge support idempotency conflict");
+          return { support: existing, idempotent: true };
+        }
+        const sameObservation = this.store.list("knowledge_claim_support", 1e4, (item) => item.claim_id === claim2.id && item.observation_key === observationKey);
+        if (sameObservation.length)
+          throw new Error("Knowledge support observation_key is already recorded for this claim");
+        const sameEvidence = this.store.list("knowledge_claim_support", 1e4, (item) => item.claim_id === claim2.id && item.evidence_id === evidence2.id);
+        if (sameEvidence.length)
+          throw new Error("Knowledge support evidence is already recorded for this claim");
+        const support = this.store.create("knowledge_claim_support", supportId, {
+          ...identity2,
+          identity_digest: digest22(identity2),
+          recorded_at: (/* @__PURE__ */ new Date()).toISOString(),
+          source_type: evidence2.source_type,
+          confidence: evidence2.confidence
+        });
+        return { support, idempotent: false };
+      }
+      /**
+       * Records a review performed by the model already running in a Host such as
+       * Codex.  It deliberately does not configure, call, or persist credentials
+       * for another model provider: the Host is the reviewer and attests the exact
+       * Claim/source revision it saw.
+       *
+       * A supported Host review only records that the supplied Evidence packet
+       * supports the Claim. It cannot promote the Claim: a separate independent
+       * effectiveness evaluation is required before the Claim can enter Context.
+       */
+      hostReview(args) {
+        const claim2 = this.store.get("knowledge_claim", text(args.claim_id, "claim_id"));
+        if (typeof claim2.scope !== "string")
+          throw new Error("Claim scope is required for Host review");
+        const hostKind = text(args.host_kind ?? "codex", "host_kind");
+        if (!/^[a-z][a-z0-9_-]{0,63}$/u.test(hostKind))
+          throw new Error("host_kind must be a bounded Host identifier");
+        const hostRunKey = text(args.host_run_key, "host_run_key");
+        const decision = text(args.decision, "decision");
+        if (!(/* @__PURE__ */ new Set(["supported", "needs_evidence", "rejected"])).has(decision))
+          throw new Error("decision must be supported, needs_evidence, or rejected");
+        const rubricId = text(args.rubric_id ?? "knowledge-host-review-v1", "rubric_id");
+        const modelRef = text(args.model_ref ?? "host-managed", "model_ref");
+        const suppliedSourceDigest = text(args.source_digest, "source_digest");
+        const packetDigest = args.packet_digest === void 0 ? null : text(args.packet_digest, "packet_digest");
+        const reasonCode = text(args.reason_code ?? (decision === "supported" ? "rubric_pass" : decision), "reason_code");
+        if (!/^[a-z0-9][a-z0-9_-]{0,63}$/u.test(reasonCode))
+          throw new Error("reason_code must be a short stable identifier");
+        const now4 = args.now === void 0 ? Date.now() : Date.parse(text(args.now, "now"));
+        if (!Number.isFinite(now4))
+          throw new Error("now must be an ISO timestamp");
+        const source = typeof claim2.source_id === "string" ? this.store.find("knowledge_source", claim2.source_id) : null;
+        const sourceDigest = source?.content_digest;
+        if (!source || typeof sourceDigest !== "string" || sourceDigest !== suppliedSourceDigest) {
+          throw new Error("source_digest must match the active Claim Source");
+        }
+        const priorReviewId = typeof claim2.review?.review_id === "string" ? String(claim2.review.review_id) : null;
+        const priorReview = priorReviewId ? this.store.find("knowledge_host_review", priorReviewId) : null;
+        const reviewIdentity = { packet_digest: packetDigest, host_kind: hostKind, host_run_key: hostRunKey, model_ref: modelRef, rubric_id: rubricId, decision, reason_code: reasonCode };
+        const replay = priorReview && packetDigest !== null && Object.entries(reviewIdentity).every(([key5, value]) => priorReview[key5] === value);
+        if (!replay && packetDigest !== null) {
+          const packet = this.reviewPacket({ claim_id: claim2.id });
+          if (packet.status !== "ready" || packet.packet_digest !== packetDigest)
+            throw new Error("packet_digest must match the exact semantic review packet");
+        }
+        const credibleEvidence = Array.isArray(claim2.evidence_ids) && claim2.evidence_ids.some((id25) => {
+          const evidence3 = this.store.find("evidence", String(id25));
+          return evidence3 && ["bounded", "confirmed"].includes(String(evidence3.confidence));
+        });
+        const blockingReasons = [];
+        if (decision === "supported" && packetDigest === null)
+          blockingReasons.push("semantic_review_packet_required");
+        if (normalizeKnowledgeSourceLineage(claim2.source_lineage).some((item) => item.origin === "historical_replay")) {
+          blockingReasons.push("historical_replay_requires_separately_sourced_live_candidate");
+        }
+        if (claim2.status !== "candidate" && claim2.status !== "reviewed")
+          blockingReasons.push(`claim_status_${String(claim2.status)}`);
+        if (source.status !== "active" || source.trust === "untrusted")
+          blockingReasons.push("source_not_trusted_active");
+        if (!credibleEvidence)
+          blockingReasons.push("credible_evidence_missing");
+        if (!claimContentIsIntact(this.store, claim2))
+          blockingReasons.push("content_reference_invalid");
+        if (claim2.valid_until && Date.parse(String(claim2.valid_until)) < now4)
+          blockingReasons.push("claim_expired");
+        const contradictions = this.store.list("knowledge_relation", 1e4, (relation) => relation.relation === "contradicts" && (relation.from_claim_id === claim2.id || relation.to_claim_id === claim2.id));
+        if (contradictions.length)
+          blockingReasons.push("contradiction_requires_adjudication");
+        if (replay)
+          return {
+            review: priorReview,
+            claim: claim2,
+            promoted: false,
+            idempotent: true,
+            status: blockingReasons.length ? "revalidation_required" : "already_reviewed",
+            current_valid: !blockingReasons.length,
+            blocking_reasons: blockingReasons
+          };
+        const identity2 = {
+          claim_id: claim2.id,
+          claim_version: claim2.version,
+          claim_identity_digest: claim2.identity_digest ?? null,
+          source_id: source.id,
+          source_digest: sourceDigest,
+          host_kind: hostKind,
+          host_run_key: hostRunKey,
+          model_ref: modelRef,
+          rubric_id: rubricId,
+          packet_digest: packetDigest,
+          decision,
+          reason_code: reasonCode,
+          blocking_reasons: blockingReasons
+        };
+        const reviewId = `knowledge_host_review_${String(claim2.id)}_${digest22(identity2).slice(-16)}`;
+        const existing = this.store.find("knowledge_host_review", reviewId);
+        const review = existing ?? this.store.create("knowledge_host_review", reviewId, {
+          ...identity2,
+          identity_digest: digest22(identity2),
+          reviewed_at: new Date(now4).toISOString(),
+          automated: true,
+          host_attested: true,
+          packet_attested: packetDigest !== null,
+          content_free: true,
+          validation_status: packetDigest === null ? "revalidation_required" : "packet_bound"
+        });
+        if (decision !== "supported" || blockingReasons.length || claim2.status === "reviewed") {
+          return {
+            review,
+            claim: claim2,
+            promoted: false,
+            idempotent: existing !== null,
+            status: claim2.status === "reviewed" ? "already_reviewed" : blockingReasons.length ? "needs_evidence" : decision,
+            blocking_reasons: blockingReasons
+          };
+        }
+        const evidenceId = `evidence_${reviewId}`;
+        const evidence2 = this.store.find("evidence", evidenceId) ?? this.store.create("evidence", evidenceId, {
+          source_type: "host_model_review",
+          confidence: "bounded",
+          claim: "A Host-managed model reviewed an exact source-backed Knowledge Claim.",
+          locator: `host-review:${hostKind}:${hostRunKey}`,
+          observed_at: new Date(now4).toISOString(),
+          metadata: { evidence_role: "review_attestation", review_id: review.id, source_id: source.id, source_digest: sourceDigest, host_kind: hostKind, host_run_key: hostRunKey, model_ref: modelRef, rubric_id: rubricId, reason_code: reasonCode }
+        });
+        const supportedClaim = this.store.save("knowledge_claim", String(claim2.id), {
+          ...payload(claim2),
+          status: "candidate",
+          review: {
+            reviewer: `host:${hostKind}`,
+            review_id: review.id,
+            attestation_evidence_id: evidence2.id,
+            host_run_key: hostRunKey,
+            model_ref: modelRef,
+            rubric_id: rubricId,
+            source_digest: sourceDigest,
+            packet_digest: packetDigest,
+            reason_code: reasonCode,
+            reviewed_at: new Date(now4).toISOString(),
+            automated: true,
+            host_attested: true,
+            source_supported: true,
+            evaluation_status: "pending_independent_effectiveness"
+          }
+        });
+        updateKnowledgeScenarioClaim(this.knowledgeDirectory(String(supportedClaim.scope), supportedClaim), supportedClaim, "candidate");
+        return {
+          review,
+          evidence: evidence2,
+          claim: supportedClaim,
+          promoted: false,
+          idempotent: existing !== null,
+          status: "awaiting_independent_evaluation",
+          blocking_reasons: ["independent_effectiveness_evaluation_required"]
+        };
+      }
+      assess(args = {}) {
+        if (args.scope_kind === void 0 || args.scope_id === void 0)
+          throw new Error("scope_kind and scope_id are required");
+        const selectedScope = { kind: text(args.scope_kind, "scope_kind"), id: text(args.scope_id, "scope_id") };
+        const claimIds = args.claim_ids === void 0 ? this.store.list("knowledge_claim", 1e4, (claim2) => this.claimMatchesScope(claim2, selectedScope)).map((claim2) => String(claim2.id)) : (() => {
+          if (!Array.isArray(args.claim_ids) || !args.claim_ids.length)
+            throw new Error("claim_ids must be a non-empty array");
+          const ids6 = [...new Set(args.claim_ids.map((id25) => text(id25, "claim_ids")))].sort();
+          const claims = ids6.map((id25) => this.store.get("knowledge_claim", id25));
+          if (claims.some((claim2) => !this.claimMatchesScope(claim2, selectedScope)))
+            throw new Error("claim_ids must belong to the requested Knowledge scope");
+          return ids6;
+        })();
+        const now4 = args.now === void 0 ? Date.now() : Date.parse(text(args.now, "now"));
+        if (!Number.isFinite(now4))
+          throw new Error("now must be an ISO timestamp");
+        const policy = this.policy();
+        const autoPromote = args.auto_promote === void 0 ? policy.automatic : args.auto_promote === true;
+        const assessments = claimIds.map((claimId) => this.assessOne(claimId, now4, autoPromote, policy));
+        const summary2 = assessments.reduce((counts, item) => {
+          const verdict = String(item.verdict);
+          counts[verdict] = (counts[verdict] ?? 0) + 1;
+          return counts;
+        }, {});
+        return { assessments, summary: summary2, auto_promote: autoPromote, policy, reviewer: "automated-promotion-policy", scope: selectedScope };
+      }
+      claimMatchesScope(claim2, expected) {
+        if (typeof claim2.scope !== "string")
+          return false;
+        try {
+          const actual = scopeFromKey(claim2.scope);
+          return actual.kind === expected.kind && actual.id === expected.id;
+        } catch {
+          return false;
+        }
+      }
+      knowledgeDirectory(scope7, claim2) {
+        const reference4 = claim2?.content_ref;
+        return knowledgeDirectoryForScope2(this.store, scope7, {
+          ...typeof reference4?.path === "string" ? { reference_path: reference4.path } : {}
+        });
+      }
+      assessOne(claimId, now4, autoPromote, policy) {
+        const claim2 = this.store.get("knowledge_claim", claimId);
+        const reasons = [];
+        let independentSupportCount = 0;
+        let supportRefs = [];
+        let verdict;
+        const priorRunId = claim2.review?.effectiveness_run_id;
+        const priorRun = claim2.status === "reviewed" && typeof priorRunId === "string" ? this.store.find("knowledge_evaluation_run", priorRunId) : void 0;
+        if (claim2.status === "reviewed" && knowledgeClaimPromotionProofVerified(this.store, claim2))
+          verdict = "already_reviewed";
+        else if (claim2.status === "reviewed" && !knowledgeTaskEffectEvidenceVerified(this.store, priorRun ?? void 0)) {
+          verdict = "revalidation_required";
+          reasons.push("independent_effectiveness_evaluation_required");
+        } else if (claim2.status === "reviewed") {
+          const quarantined = this.store.save("knowledge_claim", String(claim2.id), {
+            ...payload(claim2),
+            status: "candidate",
+            promotion_revalidation_required: true,
+            review: { ...claim2.review ?? {}, qualification_status: "legacy_promotion_quarantined", revalidation_required: true }
+          });
+          updateKnowledgeScenarioClaim(this.knowledgeDirectory(String(quarantined.scope), quarantined), quarantined, "candidate");
+          return this.assessOne(claimId, now4, autoPromote, policy);
+        } else if (claim2.status !== "candidate") {
+          verdict = "rejected";
+          reasons.push(`claim_status_${String(claim2.status)}`);
+        } else {
+          if (normalizeKnowledgeSourceLineage(claim2.source_lineage).some((item) => item.origin === "historical_replay")) {
+            reasons.push("historical_replay_requires_separately_sourced_live_candidate");
+          }
+          const sourceId = typeof claim2.source_id === "string" ? claim2.source_id : null;
+          const source = sourceId ? this.store.find("knowledge_source", sourceId) : null;
+          const evidenceIds2 = Array.isArray(claim2.evidence_ids) ? claim2.evidence_ids.map(String) : [];
+          const credibleEvidence = evidenceIds2.filter((id25) => {
+            const evidence2 = this.store.find("evidence", id25);
+            return evidence2 && evidence2.record_origin !== "caller_asserted" && evidence2.metadata?.provenance !== "codex_session_program_verification" && ["bounded", "confirmed"].includes(String(evidence2.confidence));
+          });
+          if (String(claim2.scope).startsWith("legacy:"))
+            reasons.push("legacy_scope_requires_live_revalidation");
+          if (claim2.promotion_revalidation_required === true)
+            reasons.push("independent_promotion_revalidation_required");
+          if (!sourceId)
+            reasons.push("source_missing");
+          else if (!source)
+            reasons.push("source_not_registered");
+          else if (source.status !== "active" || source.trust === "untrusted")
+            reasons.push("source_not_trusted_active");
+          if (scopeFromKey(String(claim2.scope)).kind === "global") {
+            const sourceScope = source?.scope && typeof source.scope === "object" && !Array.isArray(source.scope) ? source.scope : null;
+            if (!source || sourceScope?.kind !== "global" || sourceScope.id !== "global")
+              reasons.push("global_source_scope_required");
+            if (source?.trust !== "verified")
+              reasons.push("global_source_must_be_verified");
+            const trustedIdentity = trustedOrganizationSourceDigests(process.env.CRAFT_TRUSTED_KNOWLEDGE_SOURCES).get(String(source?.id));
+            if (source && trustedIdentity !== source.identity_digest) {
+              reasons.push("global_source_not_in_trusted_allowlist");
+            }
+          }
+          if (!credibleEvidence.length)
+            reasons.push("credible_evidence_missing");
+          const effectivenessRun2 = this.independentEffectivenessRun(claim2);
+          if (!effectivenessRun2)
+            reasons.push("independent_effectiveness_evaluation_required");
+          const supports = this.supports(claim2);
+          const supportKeys = /* @__PURE__ */ new Set();
+          const independentSupport = supports.filter((support) => {
+            const evidence2 = this.store.find("evidence", String(support.evidence_id));
+            if (!evidence2 || evidence2.record_origin === "caller_asserted" || evidence2.metadata?.provenance === "codex_session_program_verification" || !["bounded", "confirmed"].includes(String(evidence2.confidence)) || CONFIDENCE_ORDER[String(evidence2.confidence)] < CONFIDENCE_ORDER[policy.minimum_confidence])
+              return false;
+            const evidenceSource = typeof evidence2.source_id === "string" ? this.store.find("knowledge_source", evidence2.source_id) : null;
+            if (typeof evidence2.source_id === "string") {
+              if (!evidenceSource || evidenceSource.status !== "active" || evidenceSource.trust === "untrusted")
+                return false;
+            }
+            const metadata3 = evidence2.metadata && typeof evidence2.metadata === "object" && !Array.isArray(evidence2.metadata) ? evidence2.metadata : {};
+            const sessionId = typeof metadata3.source_session_id === "string" && metadata3.source_session_id.trim() ? metadata3.source_session_id.trim() : null;
+            const key5 = evidenceSource ? `source:${evidenceSource.id}` : sessionId ? `session:${sessionId}` : null;
+            if (!key5)
+              return false;
+            if (supportKeys.has(key5))
+              return false;
+            supportKeys.add(key5);
+            return true;
+          });
+          independentSupportCount = independentSupport.length;
+          supportRefs = independentSupport.map((support) => {
+            const evidence2 = this.store.get("evidence", String(support.evidence_id));
+            return { support_id: support.id, support_version: support.version, evidence_id: evidence2.id, evidence_version: evidence2.version };
+          });
+          if (independentSupport.length < policy.minimum_independent_support)
+            reasons.push("independent_support_below_threshold");
+          if (!claimContentIsIntact(this.store, claim2))
+            reasons.push("content_reference_invalid");
+          if (claim2.valid_until && Date.parse(String(claim2.valid_until)) < now4)
+            reasons.push("claim_expired");
+          const contradicts = this.store.list("knowledge_relation", 1e4, (relation) => relation.relation === "contradicts" && (relation.from_claim_id === claim2.id || relation.to_claim_id === claim2.id));
+          if (contradicts.length)
+            reasons.push("contradiction_requires_adjudication");
+          verdict = reasons.length ? "revalidation_required" : "eligible";
+        }
+        const effectivenessRun = claim2.status === "candidate" ? this.independentEffectivenessRun(claim2) : null;
+        const identity2 = {
+          claim_id: claim2.id,
+          claim_version: claim2.version,
+          claim_status: claim2.status,
+          claim_identity_digest: claim2.identity_digest ?? null,
+          effectiveness_run_id: effectivenessRun?.id ?? null,
+          verdict,
+          reasons,
+          policy_id: policy.id,
+          policy_revision: policy.revision,
+          required_independent_support: policy.minimum_independent_support,
+          minimum_confidence: policy.minimum_confidence,
+          support_refs: supportRefs
+        };
+        const reviewId = `knowledge_auto_review_${String(claim2.id)}_${digest22(identity2).slice(-16)}`;
+        const existing = this.store.find("knowledge_auto_review", reviewId);
+        const review = existing ?? this.store.create("knowledge_auto_review", reviewId, { ...identity2, identity_digest: digest22(identity2), automated: true, reviewed_at: new Date(now4).toISOString() });
+        let reviewedClaim = null;
+        if (autoPromote && policy.automatic && verdict === "eligible") {
+          reviewedClaim = this.store.save("knowledge_claim", String(claim2.id), { ...payload(claim2), status: "reviewed", review: { reviewer: "automated-promotion-policy", source_digest: this.store.get("knowledge_source", String(claim2.source_id)).content_digest, effectiveness_run_id: effectivenessRun.id, promotion_review_id: review.id, promotion_claim_version: Number(claim2.version) + 1, reason_digest: digest22({ review_id: review.id, verdict, policy_id: policy.id, policy_revision: policy.revision, effectiveness_run_id: effectivenessRun.id }), reviewed_at: new Date(now4).toISOString(), automated: true, policy_id: policy.id, policy_revision: policy.revision } });
+          updateKnowledgeScenarioClaim(this.knowledgeDirectory(String(reviewedClaim.scope), reviewedClaim), reviewedClaim, "reviewed");
+        }
+        return { claim_id: claim2.id, claim_version: claim2.version, verdict, reasons, review, claim: reviewedClaim ?? claim2, promoted: reviewedClaim !== null, independent_support: independentSupportCount, required_independent_support: policy.minimum_independent_support, idempotent: existing !== null };
+      }
+      policy() {
+        const stored = this.store.find("knowledge_promotion_policy", DEFAULT_POLICY_ID);
+        if (stored)
+          return stored;
+        const identity2 = { automatic: true, minimum_independent_support: 2, minimum_confidence: "bounded" };
+        return { id: DEFAULT_POLICY_ID, policy_id: DEFAULT_POLICY_ID, revision: 1, ...identity2, identity_digest: digest22(identity2), defaulted: true };
+      }
+      supports(claim2) {
+        return this.store.list("knowledge_claim_support", 1e4, (item) => item.claim_id === claim2.id);
+      }
+      /** A candidate needs an independent held-out retrieval evaluation of this exact revision. */
+      independentEffectivenessRun(claim2) {
+        const runs = this.store.list("knowledge_evaluation_run", 1e4, (run2) => run2.mode === "candidate_shadow" && run2.status === "eligible").sort((left, right) => String(right.created_at ?? "").localeCompare(String(left.created_at ?? "")));
+        for (const run2 of runs) {
+          if (!knowledgeTaskEffectEvidenceVerified(this.store, run2))
+            continue;
+          const candidateRefs = Array.isArray(run2.candidate_claim_refs) ? run2.candidate_claim_refs : [];
+          const candidateRef = candidateRefs.find((item) => item.claim_id === claim2.id);
+          const source = typeof claim2.source_id === "string" ? this.store.find("knowledge_source", claim2.source_id) : null;
+          if (!knowledgeEvaluationSourceMatches(run2, claim2, source) || !candidateRef || candidateRef.claim_version !== claim2.version || candidateRef.identity_digest !== (claim2.identity_digest ?? null) || candidateRef.content_digest !== (claim2.content_digest ?? null))
+            continue;
+          const caseRefs = Array.isArray(run2.case_refs) ? run2.case_refs : [];
+          const caseIds = Array.isArray(run2.case_ids) ? run2.case_ids.map(String) : [];
+          if (!caseRefs.length || caseRefs.length !== caseIds.length || candidateRefs.length === 0 || run2.metrics?.provenance_eligible !== true)
+            continue;
+          let sawPositiveLabel = false;
+          let valid = true;
+          for (const caseRef of caseRefs) {
+            if (typeof caseRef.case_id !== "string" || !caseIds.includes(caseRef.case_id)) {
+              valid = false;
+              break;
+            }
+            const item = this.store.find("knowledge_evaluation_case", caseRef.case_id, void 0, false);
+            if (!item || item.version !== caseRef.case_version || item.identity_digest !== caseRef.identity_digest) {
+              valid = false;
+              break;
+            }
+            if (Array.isArray(item.expected_claim_ids) && item.expected_claim_ids.includes(claim2.id))
+              sawPositiveLabel = true;
+            const evidence2 = knowledgeEvaluationEvidence(this.store, item);
+            if (!assessKnowledgeEvaluationProvenance(item, evidence2.sourceEvidence, evidence2.claimEvidence, knowledgeEvaluationAdjudicationVerified(this.store, item)).evaluation_eligible) {
+              valid = false;
+              break;
+            }
+          }
+          if (valid && sawPositiveLabel)
+            return run2;
+        }
+        return null;
+      }
+    };
+  }
+});
+
 // node_modules/.pnpm/@craft+capability-knowledge@0.20.11/node_modules/@craft/capability-knowledge/dist/knowledge-workbench.js
 function limit2(value) {
   const result2 = value === void 0 ? 50 : Number(value);
@@ -69784,12 +69598,12 @@ var init_knowledge_workbench = __esm({
 
 // node_modules/.pnpm/@craft+capability-knowledge@0.20.11/node_modules/@craft/capability-knowledge/dist/local-candidate-import.js
 function digest23(value) {
-  return `sha256:${(0, import_node_crypto148.createHash)("sha256").update(value).digest("hex")}`;
+  return `sha256:${(0, import_node_crypto147.createHash)("sha256").update(value).digest("hex")}`;
 }
-var import_node_crypto148, import_promises24, import_node_path72, LocalCandidateImportKernel;
+var import_node_crypto147, import_promises24, import_node_path72, LocalCandidateImportKernel;
 var init_local_candidate_import = __esm({
   "node_modules/.pnpm/@craft+capability-knowledge@0.20.11/node_modules/@craft/capability-knowledge/dist/local-candidate-import.js"() {
-    import_node_crypto148 = require("node:crypto");
+    import_node_crypto147 = require("node:crypto");
     import_promises24 = require("node:fs/promises");
     import_node_path72 = require("node:path");
     init_store();
@@ -69812,7 +69626,7 @@ var init_local_candidate_import = __esm({
         if (!pathRelative || pathRelative.split(/[\\/]+/).includes("..") || pathRelative.includes(":") || !pathRelative.endsWith(".md"))
           throw new Error("Local package import path must be a descendant Markdown file");
         const content = String(packageRecord.content);
-        const importId = String(args.import_id ?? `wiki_candidate_local_import_${(0, import_node_crypto148.randomUUID)().replaceAll("-", "")}`);
+        const importId = String(args.import_id ?? `wiki_candidate_local_import_${(0, import_node_crypto147.randomUUID)().replaceAll("-", "")}`);
         const identity2 = { package_id: packageRecord.id, package_version: packageRecord.version, target_root: root, relative_path: pathRelative, content_digest: digest23(content), reviewer: text(args.reviewer, "reviewer") };
         const existing = this.store.find("wiki_candidate_local_import", importId);
         if (existing) {
@@ -69856,10 +69670,10 @@ var init_ownership2 = __esm({
 
 // node_modules/.pnpm/@craft+capability-knowledge@0.20.11/node_modules/@craft/capability-knowledge/dist/project-knowledge.js
 function digest24(value) {
-  return `sha256:${(0, import_node_crypto149.createHash)("sha256").update(String(value)).digest("hex")}`;
+  return `sha256:${(0, import_node_crypto148.createHash)("sha256").update(String(value)).digest("hex")}`;
 }
 function recordDigest4(value) {
-  return `sha256:${(0, import_node_crypto149.createHash)("sha256").update(JSON.stringify(value)).digest("hex")}`;
+  return `sha256:${(0, import_node_crypto148.createHash)("sha256").update(JSON.stringify(value)).digest("hex")}`;
 }
 function safeChild(root, path2) {
   const target2 = (0, import_node_path73.resolve)(root, path2);
@@ -69871,10 +69685,10 @@ function noSecret4(value) {
   if (/(?:api[_-]?key|password|secret|token)\s*[:=]\s*[^\s]{8,}/i.test(value))
     throw new Error("Project Knowledge content appears to contain a secret");
 }
-var import_node_crypto149, import_node_fs56, import_node_path73, ProjectKnowledgeKernel;
+var import_node_crypto148, import_node_fs56, import_node_path73, ProjectKnowledgeKernel;
 var init_project_knowledge = __esm({
   "node_modules/.pnpm/@craft+capability-knowledge@0.20.11/node_modules/@craft/capability-knowledge/dist/project-knowledge.js"() {
-    import_node_crypto149 = require("node:crypto");
+    import_node_crypto148 = require("node:crypto");
     import_node_fs56 = require("node:fs");
     import_node_path73 = require("node:path");
     init_store();
@@ -69978,7 +69792,7 @@ var init_project_knowledge = __esm({
 
 // node_modules/.pnpm/@craft+capability-knowledge@0.20.11/node_modules/@craft/capability-knowledge/dist/wiki-candidate-governance.js
 function id14(prefix) {
-  return `${prefix}_${(0, import_node_crypto150.randomUUID)().replaceAll("-", "")}`;
+  return `${prefix}_${(0, import_node_crypto149.randomUUID)().replaceAll("-", "")}`;
 }
 function integer26(value, name, minimum = 1) {
   const result2 = Number(value);
@@ -70012,10 +69826,10 @@ function assertNoSecret4(value, name) {
     throw new Error(`${name} must not contain sensitive assignments`);
   return value;
 }
-var import_node_crypto150, SKILL_TARGETS, WORKFLOW_TARGETS, WikiCandidateGovernanceKernel;
+var import_node_crypto149, SKILL_TARGETS, WORKFLOW_TARGETS, WikiCandidateGovernanceKernel;
 var init_wiki_candidate_governance = __esm({
   "node_modules/.pnpm/@craft+capability-knowledge@0.20.11/node_modules/@craft/capability-knowledge/dist/wiki-candidate-governance.js"() {
-    import_node_crypto150 = require("node:crypto");
+    import_node_crypto149 = require("node:crypto");
     init_store();
     init_validation();
     init_digest();
@@ -70232,11 +70046,197 @@ var init_memory_signals_kernel = __esm({
   }
 });
 
+// node_modules/.pnpm/@craft+capability-memory@0.20.12/node_modules/@craft/capability-memory/dist/memory-consolidation.js
+function searchScope(value) {
+  if (value === void 0)
+    return { scope: null, skipped: false };
+  if (value === null)
+    return { scope: null, skipped: true };
+  if (typeof value === "string")
+    return value.trim() ? { scope: value.trim(), skipped: false } : { scope: null, skipped: true };
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const record6 = value;
+    const kind5 = record6.kind ?? record6.scope_kind;
+    const id25 = record6.id ?? record6.scope_id;
+    if (typeof kind5 !== "string" || typeof id25 !== "string" || !kind5.trim() || !id25.trim())
+      return { scope: null, skipped: true };
+    return { scope: `${kind5.trim()}:${id25.trim()}`, skipped: false };
+  }
+  throw new Error("scope must be a string or scope object");
+}
+function storedScopeKey(value) {
+  if (typeof value === "string")
+    return value;
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return null;
+  const record6 = value;
+  if (typeof record6.kind !== "string" || typeof record6.id !== "string")
+    return null;
+  return record6.kind === record6.id ? record6.kind : `${record6.kind}:${record6.id}`;
+}
+var import_node_crypto150, SECRET20, MemoryConsolidationKernel;
+var init_memory_consolidation = __esm({
+  "node_modules/.pnpm/@craft+capability-memory@0.20.12/node_modules/@craft/capability-memory/dist/memory-consolidation.js"() {
+    import_node_crypto150 = require("node:crypto");
+    init_store();
+    init_validation();
+    init_digest();
+    init_memory_project_fence();
+    SECRET20 = /(?:api[_-]?key|authorization|cookie|password|passwd|secret|token)\s*[:=]\s*[^\s]{6,}/iu;
+    MemoryConsolidationKernel = class {
+      store;
+      constructor(store) {
+        this.store = store;
+      }
+      body(record6) {
+        if (typeof record6.content === "string")
+          return record6.content;
+        const ref7 = record6.content_ref;
+        if (!ref7 || typeof ref7 !== "object" || Array.isArray(ref7))
+          return "";
+        try {
+          return this.store.contentStore.readCompatSync(ref7).body;
+        } catch {
+          return "";
+        }
+      }
+      remember(args) {
+        return withMemoryProjectFence(this.store, args.scope ?? "task", () => this.rememberFenced(args));
+      }
+      rememberFenced(args) {
+        const memoryId = String(args.memory_id ?? `memory_${(0, import_node_crypto150.randomUUID)().replaceAll("-", "")}`);
+        const scope7 = text(args.scope ?? "task", "scope");
+        const content = text(args.content, "content");
+        const source = text(args.source ?? "work", "source");
+        if (SECRET20.test(content) || SECRET20.test(source))
+          throw new Error("Memory content and source must not contain credentials or secrets");
+        const existing = this.store.find("episodic_memory", memoryId);
+        const identityDigest = digestJson({ scope: scope7, content, source, task_id: args.task_id ?? null });
+        if (existing) {
+          if (existing.identity_digest !== identityDigest)
+            throw new Error("Memory idempotency conflict");
+          return { memory: existing, idempotent: true };
+        }
+        const contentRef2 = this.store.contentStore.writeSync({
+          kind: "memory",
+          record_id: memoryId,
+          version: 1,
+          scope: scope7,
+          status: "active",
+          sensitivity: "internal",
+          source_id: source,
+          body: content
+        });
+        return { memory: this.store.create("episodic_memory", memoryId, {
+          scope: scope7,
+          source,
+          task_id: args.task_id ?? null,
+          content_ref: contentRef2,
+          content_digest: contentRef2.digest,
+          identity_digest: identityDigest,
+          consolidated: false,
+          confidence: Number(args.confidence ?? 0.5)
+        }), idempotent: false };
+      }
+      consolidate(args) {
+        const ids6 = Array.isArray(args.memory_ids) ? args.memory_ids.map((item) => text(item, "memory_ids")) : [];
+        if (!ids6.length)
+          return this.consolidateFenced(args);
+        const memories = ids6.map((id25) => this.store.get("episodic_memory", id25));
+        const scope7 = searchScope(args.scope ?? memories[0].scope ?? "task").scope;
+        const normalize2 = (id25) => id25?.replace(/^project:/u, "");
+        const projectId3 = memoryProjectId(scope7);
+        if (!projectId3 || memories.some((item) => normalize2(memoryProjectId(item.scope)) !== normalize2(projectId3)))
+          return this.consolidateFenced(args);
+        return withMemoryProjectFence(this.store, scope7, () => {
+          if (memories.some((memory) => {
+            const current2 = this.store.get("episodic_memory", String(memory.id));
+            return normalize2(memoryProjectId(current2.scope)) !== normalize2(projectId3) || current2.version !== memory.version;
+          }))
+            throw new Error("Memory project scope or version changed during write; retry");
+          return this.consolidateFenced(args);
+        });
+      }
+      consolidateFenced(args) {
+        const memoryIds = Array.isArray(args.memory_ids) ? args.memory_ids.map((item) => text(item, "memory_ids")) : [];
+        if (!memoryIds.length)
+          throw new Error("memory_ids must contain at least one id");
+        const memories = memoryIds.map((memoryId) => this.store.get("episodic_memory", memoryId));
+        const scopeResult = searchScope(args.scope ?? memories[0].scope ?? "task");
+        if (scopeResult.skipped || !scopeResult.scope)
+          throw new Error("scope must identify one Memory partition");
+        const scope7 = scopeResult.scope;
+        const content = text(args.content ?? memories.map((memory) => this.body(memory)).filter(Boolean).join("\n"), "content");
+        if (SECRET20.test(content))
+          throw new Error("Semantic memory content must not contain credentials or secrets");
+        const semanticId = String(args.semantic_id ?? `semantic_memory_${(0, import_node_crypto150.randomUUID)().replaceAll("-", "")}`);
+        const identityDigest = digestJson({ scope: scope7, content, memory_ids: memoryIds });
+        const existing = this.store.find("semantic_memory", semanticId);
+        if (existing) {
+          if (existing.identity_digest !== identityDigest)
+            throw new Error("Semantic memory idempotency conflict");
+          return { memory: existing, idempotent: true };
+        }
+        for (const memory of memories)
+          this.store.save("episodic_memory", String(memory.id), { ...payload(memory), consolidated: true, consolidated_into: semanticId });
+        const contentRef2 = this.store.contentStore.writeSync({
+          kind: "memory",
+          record_id: semanticId,
+          version: 1,
+          scope: scope7,
+          status: "active",
+          sensitivity: "internal",
+          source_id: "consolidation",
+          body: content
+        });
+        return { memory: this.store.create("semantic_memory", semanticId, {
+          scope: scope7,
+          memory_ids: memoryIds,
+          content_ref: contentRef2,
+          content_digest: contentRef2.digest,
+          identity_digest: identityDigest,
+          confidence: Number(args.confidence ?? 0.8),
+          status: "active"
+        }), idempotent: false };
+      }
+      resolve(args) {
+        const memory = this.store.get("semantic_memory", text(args.semantic_id, "semantic_id"));
+        return withMemoryRecordFence(this.store, "semantic_memory", String(memory.id), memory.scope, memory.version, () => this.resolveFenced(args));
+      }
+      resolveFenced(args) {
+        const semantic = this.store.get("semantic_memory", text(args.semantic_id, "semantic_id"));
+        const status2 = text(args.status, "status");
+        if (!(/* @__PURE__ */ new Set(["active", "superseded", "rejected"])).has(status2))
+          throw new Error("Unsupported semantic memory status");
+        return { memory: this.store.save("semantic_memory", String(semantic.id), { ...payload(semantic), status: status2, resolution: text(args.resolution ?? status2, "resolution") }), idempotent: false };
+      }
+      search(args) {
+        const query = text(args.query, "query").toLowerCase();
+        const resolvedScope = searchScope(args.scope);
+        if (resolvedScope.skipped) {
+          return { query, scope: null, results: [], skipped: true, reason: "scope_unavailable" };
+        }
+        const scope7 = resolvedScope.scope;
+        const memories = this.store.list("semantic_memory", 1e4, (item) => {
+          if (item.status !== "active" || scope7 === null)
+            return item.status === "active";
+          const stored = storedScopeKey(item.scope);
+          const separator = scope7.indexOf(":");
+          const legacyPartitionKey = separator > 0 ? `${scope7.slice(0, separator)}:${scope7}` : null;
+          return stored === scope7 || stored === legacyPartitionKey || ["user", "task", "workspace"].includes(scope7) && (stored?.startsWith(`${scope7}:`) ?? false) || scope7 === "user" && (stored === "global" || stored === "global:global");
+        });
+        const results = memories.filter((item) => this.body(item).toLowerCase().includes(query)).map((item) => ({ ...item, content: this.body(item) }));
+        return { query, results };
+      }
+    };
+  }
+});
+
 // node_modules/.pnpm/@craft+capability-memory@0.20.12/node_modules/@craft/capability-memory/dist/ownership.js
 var MEMORY_FAMILIES, MEMORY_CONTEXT_SOURCE, KNOWLEDGE_BOOTSTRAP, SHARED_CONTEXT2, MEMORY_OWNS, MEMORY_COMPONENT_SOURCE, MEMORY_COMPONENT;
 var init_ownership3 = __esm({
   "node_modules/.pnpm/@craft+capability-memory@0.20.12/node_modules/@craft/capability-memory/dist/ownership.js"() {
-    MEMORY_FAMILIES = "craft_memory_(?:ledger_(?:remember|get|list|transition|compat_bind)|decay_get|hybrid_scores|usage_record|capture_propose|capture_observed_fact|promotion_preview|candidate_(?:propose|review)|policy_(?:get|save)|ledger_remember_approved|conflict_(?:list|resolve)|expiry_sweep|session_finalize|governance)\\b";
+    MEMORY_FAMILIES = "craft_memory_(?:ledger_(?:remember|get|list|transition|compat_bind)|recall|decay_get|hybrid_scores|usage_record|capture_propose|capture_observed_fact|promotion_preview|candidate_(?:propose|review)|policy_(?:get|save)|ledger_remember_approved|conflict_(?:list|resolve)|expiry_sweep|session_finalize|governance)\\b";
     MEMORY_CONTEXT_SOURCE = "craft_memory";
     KNOWLEDGE_BOOTSTRAP = "craft_(?:knowledge_source_|knowledge_bootstrap_install|knowledge_memory_install_builtins)";
     SHARED_CONTEXT2 = "craft_(?:context_resolution|decision_context_gate|retrieval_adapter)";
@@ -79899,7 +79899,10 @@ var init_capability5 = __esm({
 
 // core/capability-catalog.ts
 function ownerOfTool(toolName) {
-  return CRAFT_CAPABILITIES.find((capability) => capability.owns.test(toolName))?.name;
+  return CRAFT_CAPABILITIES.find((capability) => {
+    capability.owns.lastIndex = 0;
+    return capability.owns.test(toolName);
+  })?.name;
 }
 var CRAFT_CAPABILITIES;
 var init_capability_catalog = __esm({
@@ -82173,7 +82176,6 @@ var init_service_foundation = __esm({
     init_task_benchmark();
     init_state_workspace();
     init_verified_work_loop();
-    init_knowledge_auto_review();
     init_decision_context_gate();
     init_eval_campaign();
     init_capability_connector();
@@ -82195,7 +82197,6 @@ var init_service_foundation = __esm({
     init_a2a_delegation();
     init_autonomous_runtime();
     init_capability_lifecycle();
-    init_memory_consolidation();
     init_remote_interop();
     init_platform_operations();
     init_usage();
@@ -82646,7 +82647,7 @@ var init_service_foundation = __esm({
         this.taskBenchmarks = new TaskBenchmarkKernel(store, this.deliveryEvaluation);
         this.stateWorkspace = new StateWorkspaceKernel(store);
         this.verifiedWorkLoops = new VerifiedWorkLoopKernel(store);
-        this.knowledgeAutoReviewKernel = new KnowledgeAutoReviewKernel(store);
+        this.knowledgeAutoReviewKernel = capabilities.registry.require(KNOWLEDGE_KERNELS.autoReview);
         this.evalCampaigns = new EvalCampaignKernel(store, this.taskBenchmarks);
         this.projectKnowledge = capabilities.registry.require(KNOWLEDGE_KERNELS.projectKnowledge);
         this.capabilityConnectors = new CapabilityConnectorKernel(store);
@@ -82727,7 +82728,7 @@ var init_service_foundation = __esm({
         this.capabilityLifecycle = new CapabilityLifecycleKernel(store);
         this.capabilityDefaults = loadSettingsSync(store.paths).capabilities;
         if (this.capabilityDefaults.autoInstall && (!contextSources || contextSources.owner === "runtime")) this.installCapabilityDefaults();
-        this.memoryConsolidation = new MemoryConsolidationKernel(store);
+        this.memoryConsolidation = capabilities.registry.require(MEMORY_KERNELS.consolidation);
         this.traceReviews = new TraceReviewKernel(store);
         this.memoryMaintenance = new MemoryMaintenanceKernel(store);
         this.maintenanceScheduler = new MaintenanceScheduler(store, this.memoryMaintenance, (args) => this.memoryGovernance.expirySweep(args));
@@ -105266,7 +105267,7 @@ function scenarioReport(scenario, runId, results, selectedStepIds) {
 async function runScenario(scenario, options) {
   const selectedCases = scenarioCases(scenario, { resumeAfter: options.resumeAfter }).map((item) => ({
     ...item,
-    ...(item.checks ?? []).length === 0 ? { checks: [{ id: `step_exit_${item.id.slice(scenario.scenario_id.length + 1)}`, kind: "exit_code", equals: 0 }] } : {}
+    ...item.checks.length === 0 ? { checks: [{ id: `step_exit_${item.id.slice(scenario.scenario_id.length + 1)}`, kind: "exit_code", equals: 0 }] } : {}
   }));
   const selectedStepIds = selectedCases.map((item) => item.id.slice(scenario.scenario_id.length + 1));
   const output = (0, import_node_path108.resolve)(options.output);
@@ -105665,7 +105666,7 @@ var init_package = __esm({
   "node_modules/.pnpm/craft-eval@0.8.0/node_modules/craft-eval/package.json"() {
     package_default = {
       name: "craft-eval",
-      version: "0.8.0",
+      version: "0.24.0",
       description: "Evidence-backed evaluation for software, agents and skills",
       type: "module",
       bin: {
@@ -105678,17 +105679,9 @@ var init_package = __esm({
           types: "./dist/src/index.d.ts",
           import: "./dist/src/index.js"
         },
-        "./suite": {
-          types: "./dist/src/suite.d.ts",
-          import: "./dist/src/suite.js"
-        },
         "./compare-run-reports": {
           types: "./dist/src/compare-run-reports.d.ts",
           import: "./dist/src/compare-run-reports.js"
-        },
-        "./paired-value-runs": {
-          types: "./dist/src/paired-value-runs.d.ts",
-          import: "./dist/src/paired-value-runs.js"
         },
         "./model": {
           types: "./dist/src/model.d.ts",
@@ -105714,7 +105707,63 @@ var init_package = __esm({
           types: "./dist/src/digest.d.ts",
           import: "./dist/src/digest.js"
         },
-        "./package.json": "./package.json"
+        "./package.json": "./package.json",
+        "./eval-suite": {
+          types: "./dist/src/eval-suite.d.ts",
+          import: "./dist/src/eval-suite.js"
+        },
+        "./cases": {
+          types: "./dist/src/cases.d.ts",
+          import: "./dist/src/cases.js"
+        },
+        "./verification-sensor": {
+          types: "./dist/src/verification-sensor.d.ts",
+          import: "./dist/src/verification-sensor.js"
+        },
+        "./governance-pinning": {
+          types: "./dist/src/governance-pinning.d.ts",
+          import: "./dist/src/governance-pinning.js"
+        },
+        "./context-retrieval-capture": {
+          types: "./dist/src/context-retrieval-capture.d.ts",
+          import: "./dist/src/context-retrieval-capture.js"
+        },
+        "./compaction": {
+          types: "./dist/src/compaction.d.ts",
+          import: "./dist/src/compaction.js"
+        },
+        "./token-budget": {
+          types: "./dist/src/token-budget.d.ts",
+          import: "./dist/src/token-budget.js"
+        },
+        "./validation": {
+          types: "./dist/src/validation.d.ts",
+          import: "./dist/src/validation.js"
+        },
+        "./settings": {
+          types: "./dist/src/settings.d.ts",
+          import: "./dist/src/settings.js"
+        },
+        "./model-gateway": {
+          types: "./dist/src/model-gateway.d.ts",
+          import: "./dist/src/model-gateway.js"
+        },
+        "./model-egress-security": {
+          types: "./dist/src/model-egress-security.d.ts",
+          import: "./dist/src/model-egress-security.js"
+        },
+        "./redaction-port": {
+          types: "./dist/src/redaction-port.d.ts",
+          import: "./dist/src/redaction-port.js"
+        },
+        "./subject-adapter": {
+          types: "./dist/src/subject-adapter.d.ts",
+          import: "./dist/src/subject-adapter.js"
+        },
+        "./conformance": {
+          types: "./dist/src/conformance.d.ts",
+          import: "./dist/src/conformance.js"
+        }
       },
       files: [
         "dist/src",
@@ -105725,14 +105774,14 @@ var init_package = __esm({
       },
       scripts: {
         clean: `node -e "require('node:fs').rmSync('dist',{recursive:true,force:true})"`,
-        build: "tsc -p tsconfig.json",
+        build: `node -e "require('node:fs').rmSync('dist',{recursive:true,force:true})" && tsc -p tsconfig.json`,
         prepublishOnly: "npm test",
         test: "npm run build && node --test dist/tests/*.test.js && npm run test:build-suite && npm run test:coverage:context-audit && npm run test:coverage:web-research",
         "test:build-suite": "node --experimental-strip-types --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-functions=100 --test-coverage-branches=100 --test-coverage-include=examples/real-world/craft-eval/build-suite.mjs tests/build-suite.test.ts",
-        "test:coverage:web-research": "node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-functions=100 --test-coverage-branches=100 --test-coverage-include=dist/tests/craft-web-research-fixtures.test.js dist/tests/craft-web-research-fixtures.test.js",
+        "test:coverage:web-research": "node --experimental-strip-types scripts/ci/web-research-coverage.ts",
         "test:coverage:context-audit": "node --test --test-isolation=none --experimental-test-coverage --test-coverage-lines=100 --test-coverage-functions=100 --test-coverage-branches=100 --test-coverage-include=dist/src/context-audit.js dist/tests/context-audit.test.js",
         "test:coverage": "npm run test:build-suite && npm run test:coverage:context-audit && npm run test:coverage:web-research",
-        "test:e2e": "node ../.tools/verify-craft-coverage.mjs",
+        "test:e2e": "node --experimental-strip-types scripts/ci/check-e2e-tool.ts && node ../.tools/verify-craft-coverage.mjs",
         prepack: "npm run clean && npm run build"
       },
       license: "MIT",
@@ -105741,14 +105790,8 @@ var init_package = __esm({
         typescript: "7.0.2"
       },
       dependencies: {
-        "craft-common-base": "0.20.6",
-        "craft-common-ontology": "0.20.7",
-        "craft-common-store-local": "0.21.3",
-        "@craft/capability-datasec": "0.2.2",
-        "@craft/capability-experience": "0.21.2",
-        "@craft/capability-knowledge": "0.20.11",
-        "@craft/capability-memory": "0.20.12",
-        "craft-common-log": "0.20.14"
+        "craft-common-base": "0.24.0",
+        "craft-common-store-local": "0.24.0"
       },
       repository: {
         type: "git",

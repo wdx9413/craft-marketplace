@@ -8,7 +8,14 @@ import { isGeneratedCacheEntry, MARKETPLACE_OWNED_PATHS, ownedPathsFor } from ".
 
 function fileDigest(path) { return createHash("sha256").update(readFileSync(path)).digest("hex"); }
 
-function treeDigest(root, selectedPaths) {
+/**
+ * The digest of a component's published bytes.
+ *
+ * Exported so the release check can compare `release.json`'s recorded
+ * `payload_digest` against the payload itself with the same algorithm that
+ * wrote it; two copies of this rule would drift and one of them would be wrong.
+ */
+export function treeDigest(root, selectedPaths) {
   const files = [];
   const walk = (directory, prefix = "") => {
     for (const name of readdirSync(directory).filter(name => !isGeneratedCacheEntry(name)).sort()) {
