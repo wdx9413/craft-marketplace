@@ -27,6 +27,13 @@ test("Marketplace routes Codex hooks to the self-contained Craft Context bundle"
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), {});
   } finally {
-    await rm(temporary, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    try {
+      await rm(temporary, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    } catch (error) {
+      // A hook-spawned worker can keep a Windows handle open after the hook
+      // process exits. A leaked temp directory is preferable to a false
+      // failure in an assertion that already passed.
+      if (error?.code !== "EBUSY" && error?.code !== "EPERM") throw error;
+    }
   }
 });

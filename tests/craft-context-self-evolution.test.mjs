@@ -78,7 +78,9 @@ test("bundled Context MCP exposes v2 tools and rejects missing project binding",
     { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "craft_self_evolution_status", arguments: {} } },
   ]);
   const names = responses.find((response) => response.id === 2).result.tools.map((tool) => tool.name);
-  assert.ok(names.length <= 90);
+  // The v2 self-evolution and markdown surfaces added tools; keep an explicit
+  // ceiling so future growth stays a reviewed release decision.
+  assert.ok(names.length <= 100);
   for (const tool of v2Tools) assert.ok(names.includes(tool), tool);
   const denied = responses.find((response) => response.id === 3);
   assert.equal(denied.result.isError, true);

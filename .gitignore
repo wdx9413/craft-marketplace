@@ -2,6 +2,9 @@
 node_modules/
 coverage/
 *.log
+
+# Local hook/session diagnostics from plugin smoke runs; never release payloads.
+plugins/*/.scratch-*
 .craft_data/
 .component-release-*
 .component-release.lock

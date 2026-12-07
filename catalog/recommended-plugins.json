@@ -13,7 +13,7 @@
       "name": "craft-datasec",
       "description": "Default local text redaction hook; no Context or MCP dependency.",
       "source": "./plugins/craft-datasec",
-      "hosts": ["codex", "claude", "dsh"],
+      "hosts": ["codex", "claude"],
       "default_install": true
     }
   ],

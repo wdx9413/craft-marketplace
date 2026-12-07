@@ -18,6 +18,18 @@
       "description": "本地文本脱敏：独立的同步 hook，无 Context 或 MCP 依赖。",
       "source": "./plugins/craft-datasec",
       "category": "development"
+    },
+    {
+      "name": "craft-usage",
+      "description": "Read-only token usage for Claude Code and Codex: per-model overview, craft-context plugin cost, and instruction-file injections",
+      "source": "./plugins/craft-usage",
+      "category": "development"
+    },
+    {
+      "name": "craft-super-code",
+      "description": "Lightweight, guarded tiered development flow: classify, grill, model, spec, tickets, tdd, review, audit, loop, orchestrate, retro, learn.",
+      "source": "./plugins/craft-super-code",
+      "category": "development"
     }
   ]
 }
