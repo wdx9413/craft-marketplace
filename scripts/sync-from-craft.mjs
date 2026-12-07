@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { sourceProvenance } from "./source-provenance.mjs";
 import { isGeneratedCacheEntry, MARKETPLACE_OWNED_PATHS, ownedPathsFor } from "./component-contract.mjs";
+import { treeDigest } from "./sync-component.mjs";
 
 /**
  * Syncs this marketplace's plugin payloads from the craft source repository.
@@ -199,7 +200,19 @@ function relativeNamesOf(root) {
   }).sort();
 }
 
-const verifyMarketplace = () => {
+/**
+ * Verify the marketplace against the source.
+ *
+ * `candidate` lets the caller verify a release record that has not been written
+ * yet: a failed `--apply` must not leave a half-updated `release.json` behind,
+ * because the next `--check` would then blame the payloads for a record that
+ * was never meant to land.
+ */
+/** The digest of a component's published bytes, computed the way it was written. */
+const componentPayloadDigest = (component) =>
+  treeDigest(join(marketplaceRoot, "plugins", component), ownedPathsFor(component));
+
+const verifyMarketplace = (candidate) => {
   const drift = [];
   const manifestDrift = [];
   for (const component of sourceComponents) {
@@ -223,7 +236,7 @@ const verifyMarketplace = () => {
   const published = readdirSync(join(marketplaceRoot, "plugins"), { withFileTypes: true })
     .filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
   if (JSON.stringify(published) !== JSON.stringify(sourceComponents)) throw new Error("marketplace product set differs from distribution contract");
-  const release = JSON.parse(readFileSync(join(marketplaceRoot, "release.json"), "utf8"));
+  const release = candidate ?? JSON.parse(readFileSync(join(marketplaceRoot, "release.json"), "utf8"));
   const revision = sourceRevision();
   if (!/^\d+\.\d+\.\d+$/u.test(String(release.version))
     || JSON.stringify(release.components) !== JSON.stringify(sourceComponents)
@@ -233,6 +246,19 @@ const verifyMarketplace = () => {
     || release.source_tree_digest !== revision.source_tree_digest
     || release.source_note !== revision.source_note) throw new Error("release.json differs from the source distribution contract");
   if (JSON.stringify(release.component_source_commits) !== JSON.stringify(componentSourceCommits())) throw new Error("release.json component source commit is stale");
+  // The payload digest is the published promise that these bytes are the ones
+  // the release record describes. Nothing else compares it, so a stale digest
+  // would make the record a claim rather than a fact.
+  for (const component of sourceComponents) {
+    const recorded = release.component_releases?.[component]?.payload_digest;
+    if (typeof recorded !== "string" || !recorded.startsWith("sha256:")) {
+      throw new Error(`release.json component_releases.${component}.payload_digest is missing`);
+    }
+    const actual = componentPayloadDigest(component);
+    if (actual !== recorded) {
+      throw new Error(`release.json component_releases.${component}.payload_digest does not match the published payload`);
+    }
+  }
   if (readmeVersionLine() !== `- Craft version：\`${contract.version}\``) throw new Error("README.md Craft version differs from the source distribution contract");
   for (const manifestPath of [".agents/plugins/marketplace.json"]) {
     const manifest = JSON.parse(readFileSync(join(marketplaceRoot, manifestPath), "utf8"));
@@ -387,9 +413,11 @@ try {
   report.push(`kept     release.json source_commit (git unavailable: ${message})`);
 }
 
-writeFileSync(releasePath, `${JSON.stringify(release, null, 2)}\n`, "utf8");
+// Verify before writing: a failed apply must not leave a half-updated record
+// that the next check would blame on the payloads.
 report.push(`updated  release.json components -> ${expected.join(", ")}`);
-verifyMarketplace();
+verifyMarketplace(release);
+writeFileSync(releasePath, `${JSON.stringify(release, null, 2)}\n`, "utf8");
 
 for (const line of report) console.log(`OK   ${line}`);
 console.log(`Synced ${expected.length} component(s) from ${sourceRoot}; ${checked} file(s) checked for emptiness and U+FFFD.`);
