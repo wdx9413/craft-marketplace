@@ -1,0 +1,12 @@
+#!/bin/sh
+# Pre-push gate: a marketplace carries plugin payloads, not archives of itself.
+#
+# Install it once per checkout with:
+#   git config core.hooksPath .githooks
+#
+# The check refuses a push that would add an archive or an oversized build
+# output, and reports the weight of the Git history. It never rewrites
+# history and never force-pushes: that stays an explicit human decision made
+# through scripts/clean-history.mjs.
+set -e
+exec node scripts/pre-push-check.mjs "$@"
