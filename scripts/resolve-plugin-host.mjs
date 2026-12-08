@@ -31,11 +31,16 @@ export function resolvePluginHost(plugin, { root = process.cwd(), priority = loa
     && localSource === null
     && !/^(?:https?:|git\+|npm:)/iu.test(source);
   const explicitlyNotPackaged = plugin.source_status === "not_packaged";
+  // A catalog entry with no `source` names a plugin from another marketplace.
+  // It has no payload here, so reporting `available: true` would tell a Host
+  // to install a manifest that this repository does not carry.
+  const externalOnly = !source && !explicitlyNotPackaged && declared.length > 0;
   const candidates = [];
   for (const host of priority.hosts) {
     const manifestPath = priority.manifest_paths?.[host];
     if (!manifestPath) continue;
-    const available = declared.includes(host)
+    const available = !externalOnly
+      && declared.includes(host)
       && !explicitlyNotPackaged
       && (localSource ? existsSync(join(localSource, manifestPath)) : !unresolvedSourceReference);
     candidates.push({ host, manifest_path: manifestPath, available, install_command: priority.install_commands?.[host] ?? null });
@@ -45,7 +50,8 @@ export function resolvePluginHost(plugin, { root = process.cwd(), priority = loa
     name,
     selected_host: selected?.host ?? null,
     install_command: selected?.install_command?.replace("<name>", name) ?? null,
-    resolution: selected ? "single_manifest" : "no_available_host",
+    resolution: externalOnly ? "external_only" : selected ? "single_manifest" : "no_available_host",
+    external: externalOnly,
     candidates,
   };
 }
