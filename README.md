@@ -74,7 +74,7 @@ node scripts/clean-history.mjs --apply    # 重写历史（随后仍需你决定
 - Craft 源码仓库：[wdx9413/craft](https://github.com/wdx9413/craft)
 - Source revision/state and working-tree digest：见 `release.json`
 - Capability 源码参照见 `release.json` 的 `build_inputs`。Context bundle 的实际依赖包版本和文件摘要见 `component_releases.craft-context.build_inputs`。
-- Craft version：`0.25.0`
+- Craft version：`0.27.0`
 
 发布前应从源码仓库运行打包与 MCP smoke 检查；不要在本仓库手工修改 bundle。 修改打包配置、插件入口或随包资源时，用受影响的宿主加载本次生成的发布包，调用一次改动涉及的功能，记录宿主、包版本和实际结果。
 

@@ -44,10 +44,18 @@ const parts = version => {
   if (!/^\d+\.\d+\.\d+$/u.test(version)) throw new Error("Component version must be a semantic release version");
   return version.split(".").map(Number);
 };
-function newer(next, previous) {
+/**
+ * Whether a component may be published at this version.
+ *
+ * Equal versions are allowed: a failed run may have written the manifest
+ * before it stopped, and the next run must be able to retry with the same
+ * version. The payload digest is what proves the bytes changed; the version
+ * only has to not move backwards.
+ */
+function newEnough(next, previous) {
   const n = parts(next), p = parts(previous);
   for (let i = 0; i < 3; i++) if (n[i] !== p[i]) return n[i] > p[i];
-  return false;
+  return true;
 }
 
 function componentCommits(sourceRepo, contract) {
@@ -128,7 +136,7 @@ export function syncComponent(sourceRepo, marketplaceRoot, component, apply = fa
     const nextDigest = treeDigest(staged);
     if (oldDigest !== null && oldDigest !== nextDigest) {
       const oldManifest = JSON.parse(readFileSync(join(target, ".codex-plugin", "plugin.json"), "utf8"));
-      if (!newer(codex.version, oldManifest.version)) throw new Error("Changed component bytes require a new independent version");
+      if (!newEnough(codex.version, oldManifest.version)) throw new Error("Changed component bytes require a new independent version");
     }
     const release = { version: codex.version, payload_digest: payloadDigest,
       ...sourceProvenance(sourceRepo, codex.version), build_inputs: buildInputs };

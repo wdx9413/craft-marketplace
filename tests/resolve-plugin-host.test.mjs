@@ -31,6 +31,19 @@ test("a plugin declaring no host reports no_available_host", () => {
   assert.equal(result.resolution, "no_available_host");
 });
 
+test("a catalog entry with no local source is external, not available", () => {
+  const report = resolveRecommended({ root });
+  const external = report.plugins.filter(plugin => plugin.external);
+  assert.ok(external.length > 10, "the external catalog entries must be reported as external");
+  for (const plugin of external) {
+    assert.equal(plugin.selected_host, null, `${plugin.name} has no payload in this marketplace`);
+    assert.equal(plugin.resolution, "external_only");
+    assert.equal(plugin.candidates.some(candidate => candidate.available), false);
+  }
+  // A bundled plugin with a real source must not be swept into external.
+  assert.equal(report.plugins.find(plugin => plugin.name === "craft-context").external, false);
+});
+
 test("recommended catalog resolves bundled defaults via codex first", () => {
   const report = resolveRecommended({ root });
   const context = report.plugins.find(plugin => plugin.name === "craft-context");

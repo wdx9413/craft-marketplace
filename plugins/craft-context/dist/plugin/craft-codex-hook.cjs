@@ -29853,7 +29853,7 @@ var CRAFT_RELEASE_VERSION;
 var init_version = __esm({
   "core/version.ts"() {
     "use strict";
-    CRAFT_RELEASE_VERSION = "0.25.0";
+    CRAFT_RELEASE_VERSION = "0.27.0";
   }
 });
 
