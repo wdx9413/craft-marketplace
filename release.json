@@ -2,9 +2,9 @@
   "marketplace": "craft-marketplace",
   "version": "0.27.0",
   "source_repository": "https://github.com/wdx9413/craft.git",
-  "source_commit": "a48aba30e1cc28e647721b339fd36b872089dd33",
-  "source_state": "dirty",
-  "source_note": "v0.27.0 payloads were synchronized from a dirty working tree based on a48aba30e1cc28e647721b339fd36b872089dd33; Git-visible source snapshot sha256:1d702846693400d592fc049f54bf1d75b1d503612eb404aaa578a1fc7ef1a1bd. source_commit identifies HEAD, not dirty source contents; this snapshot does not attest the build process.",
+  "source_commit": "26b50e729c734069b6b542aeb9a39ea4b376e54b",
+  "source_state": "committed",
+  "source_note": "v0.27.0 payloads were synchronized from a clean checkout of 26b50e729c734069b6b542aeb9a39ea4b376e54b; Git-visible source snapshot sha256:1d702846693400d592fc049f54bf1d75b1d503612eb404aaa578a1fc7ef1a1bd. source_commit identifies HEAD, not dirty source contents; this snapshot does not attest the build process.",
   "components": [
     "craft-context",
     "craft-datasec",
@@ -20,10 +20,10 @@
   "claude_marketplace": ".claude-plugin/marketplace.json",
   "source_tree_digest": "sha256:1d702846693400d592fc049f54bf1d75b1d503612eb404aaa578a1fc7ef1a1bd",
   "component_source_commits": {
-    "craft-context": "a48aba30e1cc28e647721b339fd36b872089dd33",
-    "craft-datasec": "a48aba30e1cc28e647721b339fd36b872089dd33",
-    "craft-super-code": "a48aba30e1cc28e647721b339fd36b872089dd33",
-    "craft-usage": "a48aba30e1cc28e647721b339fd36b872089dd33"
+    "craft-context": "26b50e729c734069b6b542aeb9a39ea4b376e54b",
+    "craft-datasec": "26b50e729c734069b6b542aeb9a39ea4b376e54b",
+    "craft-super-code": "26b50e729c734069b6b542aeb9a39ea4b376e54b",
+    "craft-usage": "26b50e729c734069b6b542aeb9a39ea4b376e54b"
   },
   "build_inputs": [
     {
