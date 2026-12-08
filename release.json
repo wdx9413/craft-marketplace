@@ -2,9 +2,9 @@
   "marketplace": "craft-marketplace",
   "version": "0.27.0",
   "source_repository": "https://github.com/wdx9413/craft.git",
-  "source_commit": "26b50e729c734069b6b542aeb9a39ea4b376e54b",
+  "source_commit": "93ccc0f9b84fe8950b87d8f19268b5f4a5435e35",
   "source_state": "committed",
-  "source_note": "v0.27.0 payloads were synchronized from a clean checkout of 26b50e729c734069b6b542aeb9a39ea4b376e54b; Git-visible source snapshot sha256:1d702846693400d592fc049f54bf1d75b1d503612eb404aaa578a1fc7ef1a1bd. source_commit identifies HEAD, not dirty source contents; this snapshot does not attest the build process.",
+  "source_note": "v0.27.0 payloads were synchronized from a clean checkout of 93ccc0f9b84fe8950b87d8f19268b5f4a5435e35; Git-visible source snapshot sha256:523a527803c6e112b95c9a200be0fa3b5cd4c1a4cae298589fcd3f0c72f96ded. source_commit identifies HEAD, not dirty source contents; this snapshot does not attest the build process.",
   "components": [
     "craft-context",
     "craft-datasec",
@@ -18,7 +18,7 @@
     "craft-usage"
   ],
   "claude_marketplace": ".claude-plugin/marketplace.json",
-  "source_tree_digest": "sha256:1d702846693400d592fc049f54bf1d75b1d503612eb404aaa578a1fc7ef1a1bd",
+  "source_tree_digest": "sha256:523a527803c6e112b95c9a200be0fa3b5cd4c1a4cae298589fcd3f0c72f96ded",
   "component_source_commits": {
     "craft-context": "26b50e729c734069b6b542aeb9a39ea4b376e54b",
     "craft-datasec": "26b50e729c734069b6b542aeb9a39ea4b376e54b",
