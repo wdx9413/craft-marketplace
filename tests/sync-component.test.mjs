@@ -63,8 +63,18 @@ test("one component publishes without changing other component bytes or catalog 
   writeFileSync(join(f.source,"plugins","craft-context","dist","hook.mjs"),"changed again");
   const buildFile=join(f.source,"plugins","craft-context","dist","build-inputs.json"),build=JSON.parse(readFileSync(buildFile,"utf8"));
   build.artifacts[0].digest=`sha256:${createHash("sha256").update("changed again").digest("hex")}`;writeFileSync(buildFile,JSON.stringify(build));
+  // Equal versions are a permitted retry: a failed run may have written the
+  // manifest before it stopped, so the payload digest proves what changed.
+  assert.equal(syncComponent(f.source,f.market,"craft-context",true).changed,true);
+  assert.equal(readFileSync(join(f.market,"plugins","craft-context","dist","hook.mjs"),"utf8"),"changed again");
+  // A changed payload may not move the component version backwards.
+  const contractPath=join(f.source,"distribution-contract.json"),contract=JSON.parse(readFileSync(contractPath,"utf8"));
+  contract.products.find(item=>item.name==="craft-context").version="1.0.0";writeFileSync(contractPath,JSON.stringify(contract));
+  for(const host of ["codex","claude"]){const path=join(f.source,"plugins","craft-context",`.${host}-plugin`,"plugin.json"),manifest=JSON.parse(readFileSync(path,"utf8"));manifest.version="1.0.0";writeFileSync(path,JSON.stringify(manifest));}
+  build.version="1.0.0";build.artifacts[0].digest=`sha256:${createHash("sha256").update("older bytes").digest("hex")}`;writeFileSync(buildFile,JSON.stringify(build));
+  writeFileSync(join(f.source,"plugins","craft-context","dist","hook.mjs"),"older bytes");
   assert.throws(()=>syncComponent(f.source,f.market,"craft-context",true),/new independent version/u);
-  assert.equal(readFileSync(join(f.market,"plugins","craft-context","dist","hook.mjs"),"utf8"),"new context");
+  assert.equal(readFileSync(join(f.market,"plugins","craft-context","dist","hook.mjs"),"utf8"),"changed again");
   assert.throws(()=>syncComponent(f.source,f.market,"craft-foreign"),/exported/u);
   if (SYMLINKS) {
     symlinkSync("hook.mjs",join(f.source,"plugins","craft-context","dist","linked.mjs"));

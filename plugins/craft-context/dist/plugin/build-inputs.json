@@ -8,8 +8,32 @@
   "artifacts": [
     {
       "file": "craft-codex-hook.cjs",
-      "digest": "sha256:d8d14592767d6444c250bc4883f39e666f965c65d90ae5965eeca255130e4d0f",
+      "digest": "sha256:dbfd420a45cf70318b5489da2716d0242c47a88cdc486ff5ce1a13c2f61aec9d",
       "inputs": [
+        {
+          "package": "@craft/capability-usage",
+          "version": "0.27.0",
+          "file": "dist/aggregate.js",
+          "digest": "sha256:425110c3885a4adcc25a3e5d11f5decef090a5668a0aeda222fdaa9970a2b020"
+        },
+        {
+          "package": "@craft/capability-usage",
+          "version": "0.27.0",
+          "file": "dist/index.js",
+          "digest": "sha256:fb70f00848f8b998a332b09f91cb8cea03ec4064b24629b3b170ab0da463c65c"
+        },
+        {
+          "package": "@craft/capability-usage",
+          "version": "0.27.0",
+          "file": "dist/report.js",
+          "digest": "sha256:0b50b25fd1dda450248187f1c8df16a7a631e03b3ed1e33a8871a955c60ef8a0"
+        },
+        {
+          "package": "@craft/capability-usage",
+          "version": "0.27.0",
+          "file": "dist/transcripts.js",
+          "digest": "sha256:6ae7fdb2eca3a0224dffe6cacd630e61a519a4568caf963f0f3fea97abc966c5"
+        },
         {
           "package": "craft",
           "version": "0.27.0",
@@ -80,7 +104,7 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/application/actions/action-handlers.ts",
-          "digest": "sha256:86d7d379c68d439830d840926866e165951e928c5a04a3d55b8d72c69a323a6f"
+          "digest": "sha256:6a0d01a602d75ac11c2f5fe1fb2de083c8be991463181e288b10de90381e843d"
         },
         {
           "package": "craft",
@@ -99,6 +123,12 @@
           "version": "0.27.0",
           "file": "core/application/actions/work-handlers.ts",
           "digest": "sha256:ef64cb9bf6eb01fb192c88853890c5712521c1c28d5d11e36d0715fe8b40e693"
+        },
+        {
+          "package": "craft",
+          "version": "0.27.0",
+          "file": "core/application/actions/workflow-graph-handlers.ts",
+          "digest": "sha256:f7ab089907132233def0cde2752473cde955220d0a1773acb3ff8ef72473ff19"
         },
         {
           "package": "craft",
@@ -289,14 +319,14 @@
         {
           "package": "craft",
           "version": "0.27.0",
-          "file": "core/application/use-cases/codebase-failure.ts",
-          "digest": "sha256:039d1a3ac7db8155fccbcf8927e04294ab6b5afd7cdd770124c567918951843a"
+          "file": "core/application/use-cases/codebase-usage.ts",
+          "digest": "sha256:07e2a6186c6e25ef9748dc21f4d28c914447b346c981d553feea652e8787df14"
         },
         {
           "package": "craft",
           "version": "0.27.0",
           "file": "core/application/use-cases/codebase.ts",
-          "digest": "sha256:c2185d944fc6aa7d43556a0cd9ff3517021505e7a7dc7b74b6ac74445b969d01"
+          "digest": "sha256:532cb4618f3dfdc4e2204720b8121e1a6f980e2bf72f0ea2d37191e75955ff60"
         },
         {
           "package": "craft",
@@ -398,7 +428,7 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/application/use-cases/repository-context.ts",
-          "digest": "sha256:b8487ca99507edc9e54cd50195f53a5835f116664babdf670f4f61324a5adf36"
+          "digest": "sha256:d53261573e5749a04d1685fd49de99aea4818a6a4f1e40202e240f7e271d215c"
         },
         {
           "package": "craft",
@@ -758,7 +788,7 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/context-response-projection.ts",
-          "digest": "sha256:d31e11976d52ed53a26b40488dd9319e87c63c9145687abfbcba544844f61f0f"
+          "digest": "sha256:9e28e132c8e63ac82b94ec2f5fe2008626e45c1c6eed2501be18df816218cbcd"
         },
         {
           "package": "craft",
@@ -1406,13 +1436,13 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/interfaces/mcp/runtime.ts",
-          "digest": "sha256:fde301e5f3cd6dfbaca5b37917724751430dfcfd9d4271e2a9379c0209cb6200"
+          "digest": "sha256:9c0c91d76134e151f8528c5b333078db03a07896fb70770364f7fe942e5166fc"
         },
         {
           "package": "craft",
           "version": "0.27.0",
           "file": "core/interfaces/mcp/surface-registry.ts",
-          "digest": "sha256:514a4519822301c96fca92e4c93a65faa668d50c0070854b8acb147b86565787"
+          "digest": "sha256:d531f5861f3406860d8b4f63a9ba535e14f3b33e61d0856cc94f6b563aadc99e"
         },
         {
           "package": "craft",
@@ -1628,7 +1658,7 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/mcp/context-tools.ts",
-          "digest": "sha256:c1f420efcef5be96f6643191bbccdb9482da9367d1ec3d80c62dafcde89a82b4"
+          "digest": "sha256:e70fbc53eaeebe200c9cfe958337d5a0e82c030e9e95a6f972244ed665727571"
         },
         {
           "package": "craft",
@@ -1640,13 +1670,19 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/mcp/tool-catalog.ts",
-          "digest": "sha256:38ba8f14b096400c9c9acd707a2ada84775f42c7137c1d338b4d0e3cdd3c47bb"
+          "digest": "sha256:66bead17547040adbe9007f74c77514c220416f3260cd57e58ea682d4f92432c"
         },
         {
           "package": "craft",
           "version": "0.27.0",
           "file": "core/mcp/tool-schema.ts",
-          "digest": "sha256:b4e26160a9b9349c73fbf7992ed6cfc2270edbb42821c34f808c24ea3ca3e3ab"
+          "digest": "sha256:5ab3d5edb337e2b6439d96644af20fe8d955875436bdfe7ece945cd93669dd84"
+        },
+        {
+          "package": "craft",
+          "version": "0.27.0",
+          "file": "core/mcp/workflow-graph-tools.ts",
+          "digest": "sha256:666315eccf1fb5c11a1bed154681c2c23941fa341698f0e45e22c24f1929dab1"
         },
         {
           "package": "craft",
@@ -1904,7 +1940,7 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/project-experience-directory.ts",
-          "digest": "sha256:fe872fd6e3357ed8d06b6dba005f0bde79c4396d3daf2f4d9fbca1681d7bc49f"
+          "digest": "sha256:263de3f5a8ed5b50cf221cddcd3fcadbd9642df2ffd5c263643318b6886ab34e"
         },
         {
           "package": "craft",
@@ -1922,13 +1958,13 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/project-knowledge-content.ts",
-          "digest": "sha256:008f009b053f4ba20b4354e27d468097a06a1917767c2ad4d2d4b30a4b178fbe"
+          "digest": "sha256:3d79312acc051b66344617f6d03db7c87e5a99db893ba5a76c26dc888e94bc83"
         },
         {
           "package": "craft",
           "version": "0.27.0",
           "file": "core/project-memory-content.ts",
-          "digest": "sha256:ea0a19743ad9f0926f720d5a9d9c312d73d231983927101334fac528b925c25f"
+          "digest": "sha256:2313780cf4d43988048eb34b47b6baedbc35556efc7d009e35cdf35b1b8c980d"
         },
         {
           "package": "craft",
@@ -2581,6 +2617,12 @@
         {
           "package": "craft",
           "version": "0.27.0",
+          "file": "core/workflow-graph-runtime.ts",
+          "digest": "sha256:eb44aba7c9c53ce08a0054205e84323683247a5d795bf007a24c235ee34127c1"
+        },
+        {
+          "package": "craft",
+          "version": "0.27.0",
           "file": "core/workflow-registry.ts",
           "digest": "sha256:8ad5b7f436a445a025c5897f3d14bb35bfd70c6153eaead862d767b7b06776f7"
         },
@@ -2864,7 +2906,7 @@
           "package": "@craft/capability-context",
           "version": "0.21.2",
           "file": "dist/ownership.js",
-          "digest": "sha256:8222cb54b44337372efc6568c9d05961a34ff38d8a0ab259543464dc6d17255a"
+          "digest": "sha256:dcdaa71cbc145c70ad5b5dd0a1226ee70df70d0879efdea29eb876ddecaa579b"
         },
         {
           "package": "@craft/capability-context",
@@ -3962,13 +4004,19 @@
           "package": "craft-common-base",
           "version": "0.20.6",
           "file": "dist/scope-policy.js",
-          "digest": "sha256:b0b33736628128e5de53e78b35089b994d3418012a67c90090a90fb4b6b90c39"
+          "digest": "sha256:187e8be20c9715f65055ef9871c5a0e9af92e8d02fcfcf9b03dc032fb3f40b7f"
         },
         {
           "package": "craft-common-base",
           "version": "0.20.6",
           "file": "dist/validation.js",
           "digest": "sha256:50731e6bfcea7a687ff2fd0e6945f9a924af82bf8720cab589ec66da3c5b0025"
+        },
+        {
+          "package": "craft-common-base",
+          "version": "0.20.6",
+          "file": "dist/workflow-graph.js",
+          "digest": "sha256:dfcbb5f5399e2a1aff5e0f664e6729f8f3b3b574998ef70408737f1904978542"
         },
         {
           "package": "craft-common-base",
@@ -5454,8 +5502,32 @@
     },
     {
       "file": "craft-experience-learning-worker.js",
-      "digest": "sha256:a06c37c8f39c326a55bc6e6ba517abafc3ce0b4b164370b2ae08e12274d366c8",
+      "digest": "sha256:d933fe9a50df832649e2afa48ef389a6276f354160a42ec3a91b8b9187f4f572",
       "inputs": [
+        {
+          "package": "@craft/capability-usage",
+          "version": "0.27.0",
+          "file": "dist/aggregate.js",
+          "digest": "sha256:425110c3885a4adcc25a3e5d11f5decef090a5668a0aeda222fdaa9970a2b020"
+        },
+        {
+          "package": "@craft/capability-usage",
+          "version": "0.27.0",
+          "file": "dist/index.js",
+          "digest": "sha256:fb70f00848f8b998a332b09f91cb8cea03ec4064b24629b3b170ab0da463c65c"
+        },
+        {
+          "package": "@craft/capability-usage",
+          "version": "0.27.0",
+          "file": "dist/report.js",
+          "digest": "sha256:0b50b25fd1dda450248187f1c8df16a7a631e03b3ed1e33a8871a955c60ef8a0"
+        },
+        {
+          "package": "@craft/capability-usage",
+          "version": "0.27.0",
+          "file": "dist/transcripts.js",
+          "digest": "sha256:6ae7fdb2eca3a0224dffe6cacd630e61a519a4568caf963f0f3fea97abc966c5"
+        },
         {
           "package": "craft",
           "version": "0.27.0",
@@ -5520,7 +5592,7 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/application/actions/action-handlers.ts",
-          "digest": "sha256:86d7d379c68d439830d840926866e165951e928c5a04a3d55b8d72c69a323a6f"
+          "digest": "sha256:6a0d01a602d75ac11c2f5fe1fb2de083c8be991463181e288b10de90381e843d"
         },
         {
           "package": "craft",
@@ -5539,6 +5611,12 @@
           "version": "0.27.0",
           "file": "core/application/actions/work-handlers.ts",
           "digest": "sha256:ef64cb9bf6eb01fb192c88853890c5712521c1c28d5d11e36d0715fe8b40e693"
+        },
+        {
+          "package": "craft",
+          "version": "0.27.0",
+          "file": "core/application/actions/workflow-graph-handlers.ts",
+          "digest": "sha256:f7ab089907132233def0cde2752473cde955220d0a1773acb3ff8ef72473ff19"
         },
         {
           "package": "craft",
@@ -5729,14 +5807,14 @@
         {
           "package": "craft",
           "version": "0.27.0",
-          "file": "core/application/use-cases/codebase-failure.ts",
-          "digest": "sha256:039d1a3ac7db8155fccbcf8927e04294ab6b5afd7cdd770124c567918951843a"
+          "file": "core/application/use-cases/codebase-usage.ts",
+          "digest": "sha256:07e2a6186c6e25ef9748dc21f4d28c914447b346c981d553feea652e8787df14"
         },
         {
           "package": "craft",
           "version": "0.27.0",
           "file": "core/application/use-cases/codebase.ts",
-          "digest": "sha256:c2185d944fc6aa7d43556a0cd9ff3517021505e7a7dc7b74b6ac74445b969d01"
+          "digest": "sha256:532cb4618f3dfdc4e2204720b8121e1a6f980e2bf72f0ea2d37191e75955ff60"
         },
         {
           "package": "craft",
@@ -5838,7 +5916,7 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/application/use-cases/repository-context.ts",
-          "digest": "sha256:b8487ca99507edc9e54cd50195f53a5835f116664babdf670f4f61324a5adf36"
+          "digest": "sha256:d53261573e5749a04d1685fd49de99aea4818a6a4f1e40202e240f7e271d215c"
         },
         {
           "package": "craft",
@@ -6192,7 +6270,7 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/context-response-projection.ts",
-          "digest": "sha256:d31e11976d52ed53a26b40488dd9319e87c63c9145687abfbcba544844f61f0f"
+          "digest": "sha256:9e28e132c8e63ac82b94ec2f5fe2008626e45c1c6eed2501be18df816218cbcd"
         },
         {
           "package": "craft",
@@ -6792,13 +6870,13 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/interfaces/mcp/runtime.ts",
-          "digest": "sha256:fde301e5f3cd6dfbaca5b37917724751430dfcfd9d4271e2a9379c0209cb6200"
+          "digest": "sha256:9c0c91d76134e151f8528c5b333078db03a07896fb70770364f7fe942e5166fc"
         },
         {
           "package": "craft",
           "version": "0.27.0",
           "file": "core/interfaces/mcp/surface-registry.ts",
-          "digest": "sha256:514a4519822301c96fca92e4c93a65faa668d50c0070854b8acb147b86565787"
+          "digest": "sha256:d531f5861f3406860d8b4f63a9ba535e14f3b33e61d0856cc94f6b563aadc99e"
         },
         {
           "package": "craft",
@@ -6996,7 +7074,7 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/mcp/context-tools.ts",
-          "digest": "sha256:c1f420efcef5be96f6643191bbccdb9482da9367d1ec3d80c62dafcde89a82b4"
+          "digest": "sha256:e70fbc53eaeebe200c9cfe958337d5a0e82c030e9e95a6f972244ed665727571"
         },
         {
           "package": "craft",
@@ -7008,13 +7086,19 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/mcp/tool-catalog.ts",
-          "digest": "sha256:38ba8f14b096400c9c9acd707a2ada84775f42c7137c1d338b4d0e3cdd3c47bb"
+          "digest": "sha256:66bead17547040adbe9007f74c77514c220416f3260cd57e58ea682d4f92432c"
         },
         {
           "package": "craft",
           "version": "0.27.0",
           "file": "core/mcp/tool-schema.ts",
-          "digest": "sha256:b4e26160a9b9349c73fbf7992ed6cfc2270edbb42821c34f808c24ea3ca3e3ab"
+          "digest": "sha256:5ab3d5edb337e2b6439d96644af20fe8d955875436bdfe7ece945cd93669dd84"
+        },
+        {
+          "package": "craft",
+          "version": "0.27.0",
+          "file": "core/mcp/workflow-graph-tools.ts",
+          "digest": "sha256:666315eccf1fb5c11a1bed154681c2c23941fa341698f0e45e22c24f1929dab1"
         },
         {
           "package": "craft",
@@ -7272,7 +7356,7 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/project-experience-directory.ts",
-          "digest": "sha256:fe872fd6e3357ed8d06b6dba005f0bde79c4396d3daf2f4d9fbca1681d7bc49f"
+          "digest": "sha256:263de3f5a8ed5b50cf221cddcd3fcadbd9642df2ffd5c263643318b6886ab34e"
         },
         {
           "package": "craft",
@@ -7290,13 +7374,13 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/project-knowledge-content.ts",
-          "digest": "sha256:008f009b053f4ba20b4354e27d468097a06a1917767c2ad4d2d4b30a4b178fbe"
+          "digest": "sha256:3d79312acc051b66344617f6d03db7c87e5a99db893ba5a76c26dc888e94bc83"
         },
         {
           "package": "craft",
           "version": "0.27.0",
           "file": "core/project-memory-content.ts",
-          "digest": "sha256:ea0a19743ad9f0926f720d5a9d9c312d73d231983927101334fac528b925c25f"
+          "digest": "sha256:2313780cf4d43988048eb34b47b6baedbc35556efc7d009e35cdf35b1b8c980d"
         },
         {
           "package": "craft",
@@ -7943,6 +8027,12 @@
         {
           "package": "craft",
           "version": "0.27.0",
+          "file": "core/workflow-graph-runtime.ts",
+          "digest": "sha256:eb44aba7c9c53ce08a0054205e84323683247a5d795bf007a24c235ee34127c1"
+        },
+        {
+          "package": "craft",
+          "version": "0.27.0",
           "file": "core/workflow-registry.ts",
           "digest": "sha256:8ad5b7f436a445a025c5897f3d14bb35bfd70c6153eaead862d767b7b06776f7"
         },
@@ -8364,7 +8454,7 @@
           "package": "@craft/capability-context",
           "version": "0.21.2",
           "file": "dist/ownership.js",
-          "digest": "sha256:8222cb54b44337372efc6568c9d05961a34ff38d8a0ab259543464dc6d17255a"
+          "digest": "sha256:dcdaa71cbc145c70ad5b5dd0a1226ee70df70d0879efdea29eb876ddecaa579b"
         },
         {
           "package": "@craft/capability-context",
@@ -9462,13 +9552,19 @@
           "package": "craft-common-base",
           "version": "0.20.6",
           "file": "dist/scope-policy.js",
-          "digest": "sha256:b0b33736628128e5de53e78b35089b994d3418012a67c90090a90fb4b6b90c39"
+          "digest": "sha256:187e8be20c9715f65055ef9871c5a0e9af92e8d02fcfcf9b03dc032fb3f40b7f"
         },
         {
           "package": "craft-common-base",
           "version": "0.20.6",
           "file": "dist/validation.js",
           "digest": "sha256:50731e6bfcea7a687ff2fd0e6945f9a924af82bf8720cab589ec66da3c5b0025"
+        },
+        {
+          "package": "craft-common-base",
+          "version": "0.20.6",
+          "file": "dist/workflow-graph.js",
+          "digest": "sha256:dfcbb5f5399e2a1aff5e0f664e6729f8f3b3b574998ef70408737f1904978542"
         },
         {
           "package": "craft-common-base",
@@ -10954,8 +11050,32 @@
     },
     {
       "file": "craft-mcp.cjs",
-      "digest": "sha256:fb91acc5d3501b5eb0f3b98ee89b4e63422d5920bc5384d43320427afe351daf",
+      "digest": "sha256:9fc3c549873c55519b9195e6994634ffdb1bcbd4067298899f16cf03eca8295e",
       "inputs": [
+        {
+          "package": "@craft/capability-usage",
+          "version": "0.27.0",
+          "file": "dist/aggregate.js",
+          "digest": "sha256:425110c3885a4adcc25a3e5d11f5decef090a5668a0aeda222fdaa9970a2b020"
+        },
+        {
+          "package": "@craft/capability-usage",
+          "version": "0.27.0",
+          "file": "dist/index.js",
+          "digest": "sha256:fb70f00848f8b998a332b09f91cb8cea03ec4064b24629b3b170ab0da463c65c"
+        },
+        {
+          "package": "@craft/capability-usage",
+          "version": "0.27.0",
+          "file": "dist/report.js",
+          "digest": "sha256:0b50b25fd1dda450248187f1c8df16a7a631e03b3ed1e33a8871a955c60ef8a0"
+        },
+        {
+          "package": "@craft/capability-usage",
+          "version": "0.27.0",
+          "file": "dist/transcripts.js",
+          "digest": "sha256:6ae7fdb2eca3a0224dffe6cacd630e61a519a4568caf963f0f3fea97abc966c5"
+        },
         {
           "package": "craft",
           "version": "0.27.0",
@@ -11026,7 +11146,7 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/application/actions/action-handlers.ts",
-          "digest": "sha256:86d7d379c68d439830d840926866e165951e928c5a04a3d55b8d72c69a323a6f"
+          "digest": "sha256:6a0d01a602d75ac11c2f5fe1fb2de083c8be991463181e288b10de90381e843d"
         },
         {
           "package": "craft",
@@ -11045,6 +11165,12 @@
           "version": "0.27.0",
           "file": "core/application/actions/work-handlers.ts",
           "digest": "sha256:ef64cb9bf6eb01fb192c88853890c5712521c1c28d5d11e36d0715fe8b40e693"
+        },
+        {
+          "package": "craft",
+          "version": "0.27.0",
+          "file": "core/application/actions/workflow-graph-handlers.ts",
+          "digest": "sha256:f7ab089907132233def0cde2752473cde955220d0a1773acb3ff8ef72473ff19"
         },
         {
           "package": "craft",
@@ -11253,14 +11379,14 @@
         {
           "package": "craft",
           "version": "0.27.0",
-          "file": "core/application/use-cases/codebase-failure.ts",
-          "digest": "sha256:039d1a3ac7db8155fccbcf8927e04294ab6b5afd7cdd770124c567918951843a"
+          "file": "core/application/use-cases/codebase-usage.ts",
+          "digest": "sha256:07e2a6186c6e25ef9748dc21f4d28c914447b346c981d553feea652e8787df14"
         },
         {
           "package": "craft",
           "version": "0.27.0",
           "file": "core/application/use-cases/codebase.ts",
-          "digest": "sha256:c2185d944fc6aa7d43556a0cd9ff3517021505e7a7dc7b74b6ac74445b969d01"
+          "digest": "sha256:532cb4618f3dfdc4e2204720b8121e1a6f980e2bf72f0ea2d37191e75955ff60"
         },
         {
           "package": "craft",
@@ -11362,7 +11488,7 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/application/use-cases/repository-context.ts",
-          "digest": "sha256:b8487ca99507edc9e54cd50195f53a5835f116664babdf670f4f61324a5adf36"
+          "digest": "sha256:d53261573e5749a04d1685fd49de99aea4818a6a4f1e40202e240f7e271d215c"
         },
         {
           "package": "craft",
@@ -11716,7 +11842,7 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/context-response-projection.ts",
-          "digest": "sha256:d31e11976d52ed53a26b40488dd9319e87c63c9145687abfbcba544844f61f0f"
+          "digest": "sha256:9e28e132c8e63ac82b94ec2f5fe2008626e45c1c6eed2501be18df816218cbcd"
         },
         {
           "package": "craft",
@@ -12310,13 +12436,13 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/interfaces/mcp/runtime.ts",
-          "digest": "sha256:fde301e5f3cd6dfbaca5b37917724751430dfcfd9d4271e2a9379c0209cb6200"
+          "digest": "sha256:9c0c91d76134e151f8528c5b333078db03a07896fb70770364f7fe942e5166fc"
         },
         {
           "package": "craft",
           "version": "0.27.0",
           "file": "core/interfaces/mcp/surface-registry.ts",
-          "digest": "sha256:514a4519822301c96fca92e4c93a65faa668d50c0070854b8acb147b86565787"
+          "digest": "sha256:d531f5861f3406860d8b4f63a9ba535e14f3b33e61d0856cc94f6b563aadc99e"
         },
         {
           "package": "craft",
@@ -12526,7 +12652,7 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/mcp/context-tools.ts",
-          "digest": "sha256:c1f420efcef5be96f6643191bbccdb9482da9367d1ec3d80c62dafcde89a82b4"
+          "digest": "sha256:e70fbc53eaeebe200c9cfe958337d5a0e82c030e9e95a6f972244ed665727571"
         },
         {
           "package": "craft",
@@ -12538,13 +12664,19 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/mcp/tool-catalog.ts",
-          "digest": "sha256:38ba8f14b096400c9c9acd707a2ada84775f42c7137c1d338b4d0e3cdd3c47bb"
+          "digest": "sha256:66bead17547040adbe9007f74c77514c220416f3260cd57e58ea682d4f92432c"
         },
         {
           "package": "craft",
           "version": "0.27.0",
           "file": "core/mcp/tool-schema.ts",
-          "digest": "sha256:b4e26160a9b9349c73fbf7992ed6cfc2270edbb42821c34f808c24ea3ca3e3ab"
+          "digest": "sha256:5ab3d5edb337e2b6439d96644af20fe8d955875436bdfe7ece945cd93669dd84"
+        },
+        {
+          "package": "craft",
+          "version": "0.27.0",
+          "file": "core/mcp/workflow-graph-tools.ts",
+          "digest": "sha256:666315eccf1fb5c11a1bed154681c2c23941fa341698f0e45e22c24f1929dab1"
         },
         {
           "package": "craft",
@@ -12802,7 +12934,7 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/project-experience-directory.ts",
-          "digest": "sha256:fe872fd6e3357ed8d06b6dba005f0bde79c4396d3daf2f4d9fbca1681d7bc49f"
+          "digest": "sha256:263de3f5a8ed5b50cf221cddcd3fcadbd9642df2ffd5c263643318b6886ab34e"
         },
         {
           "package": "craft",
@@ -12820,13 +12952,13 @@
           "package": "craft",
           "version": "0.27.0",
           "file": "core/project-knowledge-content.ts",
-          "digest": "sha256:008f009b053f4ba20b4354e27d468097a06a1917767c2ad4d2d4b30a4b178fbe"
+          "digest": "sha256:3d79312acc051b66344617f6d03db7c87e5a99db893ba5a76c26dc888e94bc83"
         },
         {
           "package": "craft",
           "version": "0.27.0",
           "file": "core/project-memory-content.ts",
-          "digest": "sha256:ea0a19743ad9f0926f720d5a9d9c312d73d231983927101334fac528b925c25f"
+          "digest": "sha256:2313780cf4d43988048eb34b47b6baedbc35556efc7d009e35cdf35b1b8c980d"
         },
         {
           "package": "craft",
@@ -13473,6 +13605,12 @@
         {
           "package": "craft",
           "version": "0.27.0",
+          "file": "core/workflow-graph-runtime.ts",
+          "digest": "sha256:eb44aba7c9c53ce08a0054205e84323683247a5d795bf007a24c235ee34127c1"
+        },
+        {
+          "package": "craft",
+          "version": "0.27.0",
           "file": "core/workflow-registry.ts",
           "digest": "sha256:8ad5b7f436a445a025c5897f3d14bb35bfd70c6153eaead862d767b7b06776f7"
         },
@@ -13756,7 +13894,7 @@
           "package": "@craft/capability-context",
           "version": "0.21.2",
           "file": "dist/ownership.js",
-          "digest": "sha256:8222cb54b44337372efc6568c9d05961a34ff38d8a0ab259543464dc6d17255a"
+          "digest": "sha256:dcdaa71cbc145c70ad5b5dd0a1226ee70df70d0879efdea29eb876ddecaa579b"
         },
         {
           "package": "@craft/capability-context",
@@ -14854,13 +14992,19 @@
           "package": "craft-common-base",
           "version": "0.20.6",
           "file": "dist/scope-policy.js",
-          "digest": "sha256:b0b33736628128e5de53e78b35089b994d3418012a67c90090a90fb4b6b90c39"
+          "digest": "sha256:187e8be20c9715f65055ef9871c5a0e9af92e8d02fcfcf9b03dc032fb3f40b7f"
         },
         {
           "package": "craft-common-base",
           "version": "0.20.6",
           "file": "dist/validation.js",
           "digest": "sha256:50731e6bfcea7a687ff2fd0e6945f9a924af82bf8720cab589ec66da3c5b0025"
+        },
+        {
+          "package": "craft-common-base",
+          "version": "0.20.6",
+          "file": "dist/workflow-graph.js",
+          "digest": "sha256:dfcbb5f5399e2a1aff5e0f664e6729f8f3b3b574998ef70408737f1904978542"
         },
         {
           "package": "craft-common-base",
@@ -16406,7 +16550,7 @@
           "package": "craft-common-base",
           "version": "0.20.6",
           "file": "dist/scope-policy.js",
-          "digest": "sha256:b0b33736628128e5de53e78b35089b994d3418012a67c90090a90fb4b6b90c39"
+          "digest": "sha256:187e8be20c9715f65055ef9871c5a0e9af92e8d02fcfcf9b03dc032fb3f40b7f"
         },
         {
           "package": "craft-common-base",

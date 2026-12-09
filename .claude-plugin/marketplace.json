@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "craft-context",
-      "description": "Complete Knowledge, Memory, Experience, and Codebase tools in one Craft entry point",
+      "description": "Complete Knowledge, Memory, Experience, and Notes tools in one Craft entry point",
       "source": "./plugins/craft-context",
       "category": "development"
     },
@@ -29,6 +29,12 @@
       "name": "craft-super-code",
       "description": "Lightweight, guarded tiered development flow: classify, grill, model, spec, tickets, tdd, review, audit, loop, orchestrate, retro, learn.",
       "source": "./plugins/craft-super-code",
+      "category": "development"
+    },
+    {
+      "name": "craft-codebase",
+      "description": "craft-codebase governed context and repository tools",
+      "source": "./plugins/craft-codebase",
       "category": "development"
     }
   ]
