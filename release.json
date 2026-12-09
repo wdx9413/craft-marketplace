@@ -2,9 +2,9 @@
   "marketplace": "craft-marketplace",
   "version": "0.27.0",
   "source_repository": "https://github.com/wdx9413/craft.git",
-  "source_commit": "df823cc79d9a12d87c14bd65e678101cacd64ab7",
+  "source_commit": "55a142cbe0fc7060f8c7219ca9f9c6a7d39f7b77",
   "source_state": "committed",
-  "source_note": "v0.27.0 payloads were synchronized from a clean checkout of df823cc79d9a12d87c14bd65e678101cacd64ab7; Git-visible source snapshot sha256:234f2143316d1d0b43909c9ce06b17faab2f48a88fe90719f2c04ce1019d7ce7. source_commit identifies HEAD, not dirty source contents; this snapshot does not attest the build process.",
+  "source_note": "v0.27.0 payloads were synchronized from a clean checkout of 55a142cbe0fc7060f8c7219ca9f9c6a7d39f7b77; Git-visible source snapshot sha256:8fe4eff03a538644e670b658c49181ec8ef0d0722260fb21c1a3362b7cc9fc5b. source_commit identifies HEAD, not dirty source contents; this snapshot does not attest the build process.",
   "components": [
     "craft-codebase",
     "craft-context",
@@ -20,10 +20,10 @@
     "craft-usage"
   ],
   "claude_marketplace": ".claude-plugin/marketplace.json",
-  "source_tree_digest": "sha256:234f2143316d1d0b43909c9ce06b17faab2f48a88fe90719f2c04ce1019d7ce7",
+  "source_tree_digest": "sha256:8fe4eff03a538644e670b658c49181ec8ef0d0722260fb21c1a3362b7cc9fc5b",
   "component_source_commits": {
     "craft-codebase": "df823cc79d9a12d87c14bd65e678101cacd64ab7",
-    "craft-context": "df823cc79d9a12d87c14bd65e678101cacd64ab7",
+    "craft-context": "55a142cbe0fc7060f8c7219ca9f9c6a7d39f7b77",
     "craft-datasec": "26b50e729c734069b6b542aeb9a39ea4b376e54b",
     "craft-super-code": "df823cc79d9a12d87c14bd65e678101cacd64ab7",
     "craft-usage": "df823cc79d9a12d87c14bd65e678101cacd64ab7"
@@ -44,7 +44,7 @@
   "component_releases": {
     "craft-context": {
       "version": "0.27.0",
-      "payload_digest": "sha256:7f9f4bf9226de1e283a5474ca52ecf0cff9199cd281aa8107b6495665ecef52d",
+      "payload_digest": "sha256:bf54a44fb5a2b6938953726f7bb9d795159305c8cc2aec7c3f400ae3b3f62359",
       "source_commit": "34e469e5f6613c73a205f81045e04560fde40d2c",
       "source_state": "committed",
       "source_tree_digest": "sha256:89d6907ae02c08e9bc524980fe51a00b8a151d15956b7ad6f3dd36380f7349e7",
