@@ -1,6 +1,6 @@
 // Source-owned paths copied from Craft and marketplace-owned files preserved on top.
 const BASE_COMPONENT_OWNED_PATHS = [
-  "plugin.json", "mcp.json", "dist", "hooks", "assets", ".mcp.json", ".codex-plugin", ".claude-plugin", "README.md", "scripts",
+  "plugin.json", "mcp.json", "mcp_config.json", "dist", "hooks", "assets", ".mcp.json", ".codex-plugin", ".claude-plugin", "README.md", "scripts",
 ];
 export const COMPONENT_OWNED_PATHS = Object.freeze(BASE_COMPONENT_OWNED_PATHS);
 
