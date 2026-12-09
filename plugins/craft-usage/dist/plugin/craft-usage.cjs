@@ -17062,6 +17062,7 @@ var import_promises = require("node:fs/promises");
 var import_node_os = require("node:os");
 var import_node_path = require("node:path");
 var CRAFT_CONTEXT = "craft-context";
+var CRAFT_CODEBASE = "craft-codebase";
 function resolveHostLogRoots(env = process.env) {
   const claudeBase = env.CLAUDE_CONFIG_DIR || (0, import_node_path.join)((0, import_node_os.homedir)(), ".claude");
   const codexBase = env.CODEX_HOME || (0, import_node_path.join)((0, import_node_os.homedir)(), ".codex");
@@ -17119,6 +17120,9 @@ function parseJsonLine(line) {
 function isCraftContextServer(server) {
   return server === CRAFT_CONTEXT || server.startsWith(`plugin:${CRAFT_CONTEXT}:`) || server.includes(CRAFT_CONTEXT);
 }
+function isCraftCodebaseServer(server) {
+  return server === CRAFT_CODEBASE || server.startsWith(`plugin:${CRAFT_CODEBASE}:`);
+}
 function contentChars(content) {
   if (typeof content === "string")
     return content.length;
@@ -17169,22 +17173,34 @@ function parseClaudeLine(line) {
       return void 0;
     const plugin = asString(obj.attributionPlugin);
     const craftToolCallIds = [];
+    const craftCodebaseToolCallIds = [];
     if (Array.isArray(message.content)) {
       for (const block of message.content) {
         if (!isRecord(block) || block.type !== "tool_use")
           continue;
         const name = asString(block.name) ?? "";
         const callId = asString(block.id);
-        if (callId && name.includes(CRAFT_CONTEXT))
+        if (!callId)
+          continue;
+        if (name.includes(CRAFT_CONTEXT))
           craftToolCallIds.push(callId);
+        if (name.startsWith(`mcp__plugin_${CRAFT_CODEBASE}_${CRAFT_CODEBASE}__`))
+          craftCodebaseToolCallIds.push(callId);
       }
     }
+    const craftBuckets = [];
+    if (craftToolCallIds.length > 0)
+      craftBuckets.push(CRAFT_CONTEXT);
+    if (craftCodebaseToolCallIds.length > 0)
+      craftBuckets.push(CRAFT_CODEBASE);
     const result = {
       id,
       at: at2,
       model: normalizeModel(model),
       usage,
-      craftToolCallIds
+      craftToolCallIds,
+      craftCodebaseToolCallIds,
+      craftBuckets
     };
     if (plugin)
       result.plugin = plugin;
@@ -17295,6 +17311,8 @@ function parseCodexLines(lines) {
   const usage = [];
   const instructions = [];
   const craftTurns = /* @__PURE__ */ new Set();
+  const craftContextTurns = /* @__PURE__ */ new Set();
+  const craftCodebaseTurns = /* @__PURE__ */ new Set();
   let currentTurn = "";
   for (const obj of records) {
     if (obj.type === "turn_context" && isRecord(obj.payload)) {
@@ -17330,17 +17348,27 @@ function parseCodexLines(lines) {
         turnId,
         model: rawModel === void 0 ? "(unknown)" : normalizeModel(rawModel),
         usage: usageRaw,
-        craftTurn: false
+        craftTurn: false,
+        craftCodebaseTurn: false,
+        craftBuckets: []
       });
       continue;
     }
     if (obj.type === "event_msg" && isRecord(obj.payload) && obj.payload.type === "item_completed") {
       const item = isRecord(obj.payload.item) ? obj.payload.item : {};
-      if (item.type !== "McpToolCall" || !isCraftContextServer(asString(item.server) ?? ""))
+      const server = asString(item.server) ?? "";
+      const contextCall = isCraftContextServer(server);
+      const codebaseCall = isCraftCodebaseServer(server);
+      if (item.type !== "McpToolCall" || !contextCall && !codebaseCall)
         continue;
       const turnId = asString(obj.payload.turn_id) ?? currentTurn;
-      if (turnId.length > 0)
+      if (turnId.length > 0) {
         craftTurns.add(turnId);
+        if (contextCall)
+          craftContextTurns.add(turnId);
+        if (codebaseCall)
+          craftCodebaseTurns.add(turnId);
+      }
       const result = isRecord(item.result) ? item.result : {};
       const text = Array.isArray(result.content) ? result.content.map((part) => isRecord(part) && typeof part.text === "string" ? part.text : "").join("\n") : "";
       const at = asString(obj.timestamp);
@@ -17348,7 +17376,7 @@ function parseCodexLines(lines) {
         instructions.push({
           host: "codex",
           at,
-          path: "(craft-context tool_result)",
+          path: codebaseCall ? "(craft-codebase tool_result)" : "(craft-context tool_result)",
           kind: "ToolResult",
           chars: text.length
         });
@@ -17362,8 +17390,13 @@ function parseCodexLines(lines) {
       const name = asString(payload.name) ?? "";
       if (name.startsWith("craft_")) {
         const turnId = turnIdOf(payload) ?? currentTurn;
-        if (turnId.length > 0)
+        if (turnId.length > 0) {
           craftTurns.add(turnId);
+          if (name.startsWith("craft_codebase_"))
+            craftCodebaseTurns.add(turnId);
+          else
+            craftContextTurns.add(turnId);
+        }
       }
       continue;
     }
@@ -17402,7 +17435,24 @@ function parseCodexLines(lines) {
       }
     }
   }
-  return { usage: usage.map((block) => ({ ...block, craftTurn: craftTurns.has(block.turnId) })), instructions };
+  return {
+    usage: usage.map((block) => {
+      const hasContext = craftContextTurns.has(block.turnId);
+      const hasCodebase = craftCodebaseTurns.has(block.turnId);
+      const craftBuckets = [];
+      if (hasContext)
+        craftBuckets.push(CRAFT_CONTEXT);
+      if (hasCodebase)
+        craftBuckets.push(CRAFT_CODEBASE);
+      return {
+        ...block,
+        craftTurn: craftTurns.has(block.turnId),
+        craftCodebaseTurn: hasCodebase,
+        craftBuckets
+      };
+    }),
+    instructions
+  };
 }
 async function collectJsonlFiles(root, unavailable, host) {
   const found = [];
@@ -17464,6 +17514,7 @@ async function readHostLogs(roots, range) {
   const claudeInstructions = [];
   const claudeToolResults = [];
   const craftToolIds = /* @__PURE__ */ new Set();
+  const craftCodebaseToolIds = /* @__PURE__ */ new Set();
   for (const root of roots.claude) {
     for (const path of await collectJsonlFiles(root, unavailable, "claude")) {
       const lines = await readLines(path, unavailable, "claude");
@@ -17473,6 +17524,8 @@ async function readHostLogs(roots, range) {
       for (const block of parsed.usage) {
         for (const callId of block.craftToolCallIds)
           craftToolIds.add(callId);
+        for (const callId of block.craftCodebaseToolCallIds)
+          craftCodebaseToolIds.add(callId);
         if (inRange(block.at, fromMs, toMs))
           claudeUsage2.push(block);
       }
@@ -17488,7 +17541,15 @@ async function readHostLogs(roots, range) {
     }
   }
   for (const result of claudeToolResults) {
-    if (craftToolIds.has(result.toolUseId) && inRange(result.at, fromMs, toMs)) {
+    if (craftCodebaseToolIds.has(result.toolUseId) && inRange(result.at, fromMs, toMs)) {
+      claudeContext.push({
+        host: "claude",
+        at: result.at,
+        kind: "tool_result",
+        chars: result.chars,
+        plugin: CRAFT_CODEBASE
+      });
+    } else if (craftToolIds.has(result.toolUseId) && inRange(result.at, fromMs, toMs)) {
       claudeContext.push({ host: "claude", at: result.at, kind: "tool_result", chars: result.chars });
     }
   }
@@ -17518,6 +17579,12 @@ async function readHostLogs(roots, range) {
 
 // ../craft-capability/craft-usage/dist/aggregate.js
 var CRAFT_CONTEXT2 = "craft-context";
+var CRAFT_CODEBASE2 = "craft-codebase";
+function attributedTo(record2, identity) {
+  if (record2.plugins)
+    return record2.plugins.includes(identity);
+  return record2.plugin === identity;
+}
 var METRIC_KEYS = [
   "input_tokens",
   "output_tokens",
@@ -17559,6 +17626,12 @@ function dedupeClaude(blocks) {
       if (block.at < first.at)
         first = block;
     const plugin = group.find((block) => block.plugin)?.plugin;
+    const buckets = /* @__PURE__ */ new Set();
+    for (const block of group)
+      for (const bucket of block.craftBuckets ?? [])
+        buckets.add(bucket);
+    if (buckets.size === 0 && plugin)
+      buckets.add(plugin);
     const record2 = {
       host: "claude",
       id,
@@ -17568,6 +17641,8 @@ function dedupeClaude(blocks) {
     };
     if (plugin)
       record2.plugin = plugin;
+    if (buckets.size > 0)
+      record2.plugins = [...buckets];
     records.push(record2);
   }
   return records;
@@ -17586,8 +17661,20 @@ function dedupeCodex(blocks) {
       model: block.model,
       usage: block.usage
     };
-    if (block.craftTurn)
+    const typedBuckets = block.craftBuckets ?? [];
+    const buckets = new Set(typedBuckets);
+    if (buckets.size === 0) {
+      if (block.craftCodebaseTurn)
+        buckets.add(CRAFT_CODEBASE2);
+      if (block.craftTurn)
+        buckets.add(CRAFT_CONTEXT2);
+    }
+    if (buckets.size > 0)
+      record2.plugins = [...buckets];
+    if (buckets.has(CRAFT_CONTEXT2))
       record2.plugin = CRAFT_CONTEXT2;
+    else if (buckets.has(CRAFT_CODEBASE2))
+      record2.plugin = CRAFT_CODEBASE2;
     records.push(record2);
   }
   return records;
@@ -17615,7 +17702,16 @@ function aggregateOverview(records, options) {
 function aggregateCraftContext(records, options) {
   const rows = [];
   for (const record2 of records) {
-    if (record2.plugin !== CRAFT_CONTEXT2)
+    if (!attributedTo(record2, CRAFT_CONTEXT2))
+      continue;
+    addToTokenRow(rows, bucketKey(record2.at, options.tzOffsetMinutes, options.granularity), record2.model, record2.usage);
+  }
+  return rows;
+}
+function aggregateCraftCodebase(records, options) {
+  const rows = [];
+  for (const record2 of records) {
+    if (!attributedTo(record2, CRAFT_CODEBASE2))
       continue;
     addToTokenRow(rows, bucketKey(record2.at, options.tzOffsetMinutes, options.granularity), record2.model, record2.usage);
   }
@@ -17624,6 +17720,26 @@ function aggregateCraftContext(records, options) {
 function aggregateContextCost(events, options) {
   const rows = [];
   for (const event of events) {
+    if (event.plugin === CRAFT_CODEBASE2)
+      continue;
+    const bucket = bucketKey(event.at, options.tzOffsetMinutes, options.granularity);
+    const tokens = Math.ceil(event.chars / options.charsPerToken);
+    const existing = rows.find((row) => row.bucket === bucket && row.kind === event.kind && row.host === event.host);
+    if (existing) {
+      existing.count += 1;
+      existing.chars += event.chars;
+      existing.tokens += tokens;
+    } else {
+      rows.push({ bucket, kind: event.kind, host: event.host, count: 1, chars: event.chars, tokens });
+    }
+  }
+  return rows;
+}
+function aggregateCodebaseCost(events, options) {
+  const rows = [];
+  for (const event of events) {
+    if (event.plugin !== CRAFT_CODEBASE2)
+      continue;
     const bucket = bucketKey(event.at, options.tzOffsetMinutes, options.granularity);
     const tokens = Math.ceil(event.chars / options.charsPerToken);
     const existing = rows.find((row) => row.bucket === bucket && row.kind === event.kind && row.host === event.host);
@@ -17739,6 +17855,16 @@ function buildUsageReport(input) {
       hourly: {
         by_model: aggregateCraftContext(records, hourOptions),
         by_cost: aggregateContextCost(contextCosts, hourOptions)
+      }
+    },
+    craft_codebase: {
+      daily: {
+        by_model: aggregateCraftCodebase(records, dayOptions),
+        by_cost: aggregateCodebaseCost(contextCosts, dayOptions)
+      },
+      hourly: {
+        by_model: aggregateCraftCodebase(records, hourOptions),
+        by_cost: aggregateCodebaseCost(contextCosts, hourOptions)
       }
     },
     instructions: {

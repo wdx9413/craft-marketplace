@@ -6,7 +6,7 @@
 
 | Codex 能力 | craft-context 集成方式 | 对应产物 |
  |---|---|---|
- | 文件树 | 文件编辑/写入事件通过 `PostToolUse` Hook 触发 Craft Context 解析，把变更的文件作为 codebase 索引快照 | `hooks/codex-hooks.json` (`PostToolUse` matcher) |
+ | 文件树 | 文件编辑/写入事件通过 `PostToolUse` Hook 记录为内容无关的编辑信号；Craft Context 不再建立 Codebase 索引，索引由独立 `craft-codebase` 插件负责 | `hooks/codex-hooks.json` (`PostToolUse` matcher) |
  | 聊天界面 | 每个用户 prompt 通过 `UserPromptSubmit` Hook 自动 resolve Knowledge/Memory/Experience，把 context receipt 注入上下文 | `hooks/codex-hooks.json` (`UserPromptSubmit`) |
  | 命令面板 | Codex 原生命令可调用 craft-context MCP 工具面（`craft-mcp.cjs`），执行知识检索、记忆写入、经验 Procedure 调用 | `.codex-plugin/plugin.json` (`mcpServers`) |
  | 模型选择 | 插件不绑定特定模型，由 Codex 模型路由决定；craft-context 只消费上下文 receipt，不替换模型 | `craft-codex-hook.cjs` (`--member context`) |
@@ -24,4 +24,4 @@
 
 ## 权限边界
 
-所有集成动作受 `craft-capability/capability/craft-context/permission-boundary.ts` 约束：读写限于工作区与 `.craft_data/`，不写远端、不持久化凭据、Codebase 为只读、默认不授予执行权。
+所有集成动作受 `craft-capability/capability/craft-context/permission-boundary.ts` 约束：读写限于工作区与 `.craft_data/`，不写远端、不持久化凭据、默认不授予执行权；Codebase 索引由独立插件提供。

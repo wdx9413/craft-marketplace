@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { sourceProvenance } from "../scripts/source-provenance.mjs";
+import { treeDigest } from "../scripts/sync-component.mjs";
+import { ownedPathsFor } from "../scripts/component-contract.mjs";
 
 test("source provenance binds tracked and untracked bytes rather than pretending dirty source is HEAD", () => {
   const root = mkdtempSync(join(tmpdir(), "craft-source-provenance-"));
@@ -64,7 +66,12 @@ test("sync --check rejects an untracked source addition and a forged source-tree
     put(join(market, ".claude-plugin", "marketplace.json"), { version: "0.12.37", plugins: [{ name: product.name, description: "fixture", source: `./plugins/${product.name}`, category: "productivity" }] });
     const sourceCommit = execFileSync("git", ["-C", source, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
     const readme = join(market, "README.md"); writeFileSync(readme, "- Craft version：`0.12.37`\n");
-    const writeRelease = (override = {}) => put(join(market, "release.json"), { version: "0.12.37", components: [product.name], claude_components: [product.name], component_source_commits: { [product.name]: sourceCommit }, ...sourceProvenance(source, "0.12.37"), ...override });
+    // The release record promises the published payload digest; compute it from
+    // the tree the record describes rather than inventing a placeholder.
+    const componentReleases = (digest) => ({ component_releases: { [product.name]: { version: "0.12.37", payload_digest: digest } } });
+    const marketplacePayloadDigest = () => treeDigest(join(market, "plugins", product.name), ownedPathsFor(product.name));
+    const sourcePayloadDigest = () => treeDigest(join(source, "plugins", product.name), ownedPathsFor(product.name));
+    const writeRelease = (override = {}) => put(join(market, "release.json"), { version: "0.12.37", components: [product.name], claude_components: [product.name], component_source_commits: { [product.name]: sourceCommit }, ...sourceProvenance(source, "0.12.37"), ...componentReleases(marketplacePayloadDigest()), ...override });
     const check = () => execFileSync(process.execPath, [resolve(import.meta.dirname, "../scripts/sync-from-craft.mjs"), join(source, "plugins"), "--check"], { cwd: market, stdio: "pipe", encoding: "utf8" });
     writeRelease(); assert.match(check(), /no files changed/);
     writeRelease({ version: "0.12.38" }); assert.match(check(), /no files changed/);
@@ -88,6 +95,9 @@ test("sync --check rejects an untracked source addition and a forged source-tree
     assert.throws(check, /marketplace payload drift: plugins\/craft-memory\/plugin.json/);
     rmSync(join(source, "plugins", product.name, "plugin.json"), { recursive: true, force: true });
     const notes = join(market, "plugins", product.name, "notes.txt"); writeFileSync(notes, "market-owned notes\n");
+    // The apply copies the source-owned payload and removes the stale portable
+    // manifest, so pre-record the digest the post-sync tree will have.
+    writeRelease(componentReleases(sourcePayloadDigest()));
     execFileSync(process.execPath, [resolve(import.meta.dirname, "../scripts/sync-from-craft.mjs"), join(source, "plugins"), "--apply"], { cwd: market, stdio: "pipe" });
     assert.equal(existsSync(obsolete), true, "marketplace-owned Skills are preserved when the source does not track them"); assert.equal(readFileSync(notes, "utf8"), "market-owned notes\n"); assert.match(check(), /no files changed/);
     assert.equal(existsSync(stalePortable), false);

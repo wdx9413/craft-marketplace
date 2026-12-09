@@ -14,6 +14,7 @@ export const COMPONENT_OWNED_PATHS = Object.freeze(BASE_COMPONENT_OWNED_PATHS);
  */
 export const COMPONENT_OWNED_OVERRIDES = Object.freeze({
   "craft-usage": Object.freeze([...BASE_COMPONENT_OWNED_PATHS, "skills"]),
+  "craft-codebase": Object.freeze([...BASE_COMPONENT_OWNED_PATHS, "skills"]),
   "craft-super-code": Object.freeze([
     ...BASE_COMPONENT_OWNED_PATHS, "skills", "commands", "agents", "references", "evals", "craft-eval",
   ]),

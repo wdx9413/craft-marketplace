@@ -27,16 +27,7 @@ Copy-Item -Path "$PluginRoot\dist\plugin\*" -Destination "$CodexPluginRoot\dist\
 if (!(Test-Path -Path "$CodexPluginRoot\dist\plugin\craft-mcp.cjs")) { throw "Bundled Craft Context MCP is missing" }
 if (!(Test-Path -Path "$CodexPluginRoot\dist\plugin\craft-codex-hook.cjs")) { throw "Bundled Craft Context Hook is missing" }
 
-# 5. Write project-level .craft-codebase.json template into the current workspace if absent.
-$workspaceConfig = Join-Path -Path (Get-Location) -ChildPath '.craft-codebase.json'
-if (!(Test-Path -Path $workspaceConfig)) {
-  Set-Content -Path $workspaceConfig -Value '{"exclude_paths":["generated","private"]}' -Encoding UTF8
-  Write-Host "Wrote .craft-codebase.json to workspace" -ForegroundColor Green
-} else {
-  Write-Host ".craft-codebase.json already exists; left unchanged" -ForegroundColor Gray
-}
-
-# 6. Verify installation.
+# 5. Verify installation.
 $pluginJson = Join-Path -Path $CodexPluginRoot -ChildPath '.codex-plugin\plugin.json'
 if (!(Test-Path -Path $pluginJson)) {
   throw "Installation verification failed: $pluginJson not present"
