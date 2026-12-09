@@ -44,7 +44,7 @@
   "component_releases": {
     "craft-context": {
       "version": "0.27.0",
-      "payload_digest": "sha256:bf54a44fb5a2b6938953726f7bb9d795159305c8cc2aec7c3f400ae3b3f62359",
+      "payload_digest": "sha256:7f9f4bf9226de1e283a5474ca52ecf0cff9199cd281aa8107b6495665ecef52d",
       "source_commit": "34e469e5f6613c73a205f81045e04560fde40d2c",
       "source_state": "committed",
       "source_tree_digest": "sha256:89d6907ae02c08e9bc524980fe51a00b8a151d15956b7ad6f3dd36380f7349e7",
@@ -16760,7 +16760,7 @@
     },
     "craft-usage": {
       "version": "0.27.0",
-      "payload_digest": "sha256:9b1432fa6f64ca596af311e000d4cbe1146a2d13f29b5e0fd4f0bb8ccf78f765",
+      "payload_digest": "sha256:1aaf56c9a6436863b5cffe57f1a755a880d4b776deb20a36ace2251b71f81b69",
       "source_commit": "45206e2837a12470c4af8df9fa9c544674ad3892",
       "source_state": "committed",
       "source_tree_digest": "sha256:8c6444c2e59e8810fdceaac2e69b2cf0c7a143a61176b1261c9052d22ee24901",
@@ -17919,7 +17919,7 @@
     },
     "craft-codebase": {
       "version": "0.27.0",
-      "payload_digest": "sha256:758a4ab0bd37bb8282bba53ba909e958698b17a87986c890436e9d2ebb3dcb0b",
+      "payload_digest": "sha256:fee96d10ab54cbb922963a46262a5f335fab85a3b3fd255d721ebb98c5af7b70",
       "source_commit": "45206e2837a12470c4af8df9fa9c544674ad3892",
       "source_state": "committed",
       "source_tree_digest": "sha256:8c6444c2e59e8810fdceaac2e69b2cf0c7a143a61176b1261c9052d22ee24901",
