@@ -390,6 +390,19 @@ release.claude_components = expected.filter((name) => existsSync(join(marketplac
 release.component_source_commits = componentSourceCommits();
 report.push(`updated  release.json component source commits -> ${expected.map((name) => `${name}@${release.component_source_commits[name].slice(0, 12)}`).join(", ")}`);
 
+// The payload digest is the published promise that these bytes are the ones
+// the release record describes. A sync that copied new payload bytes must
+// recompute the digest from the freshly published tree, otherwise the
+// fail-closed check below compares the new bytes against a stale digest and
+// refuses the release.
+for (const component of expected) {
+  const entry = release.component_releases?.[component] ?? {};
+  const actual = componentPayloadDigest(component);
+  entry.payload_digest = actual;
+  release.component_releases = { ...release.component_releases, [component]: entry };
+  report.push(`updated  release.json component_releases.${component}.payload_digest -> ${actual}`);
+}
+
 /**
  * The checkout these payloads were synchronized from (not a build attestation).
  *

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, symlinkSync, unlinkSync, cpSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -107,5 +108,37 @@ test("sync --check rejects an untracked source addition and a forged source-tree
     assert.equal(readFileSync(readme, "utf8"), "- Craft version：`0.12.37`\n");
     assert.equal(JSON.parse(readFileSync(join(market, "release.json"), "utf8")).component_source_commits[product.name], sourceCommit);
     assert.match(check(), /no files changed/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("sync --apply recomputes a stale component payload_digest before writing", () => {
+  const root = mkdtempSync(join(tmpdir(), "craft-sync-digest-"));
+  const source = join(root, "source"); const market = join(root, "market");
+  const put = (path, value) => { mkdirSync(resolve(path, ".."), { recursive: true }); writeFileSync(path, `${JSON.stringify(value)}\n`); };
+  try {
+    mkdirSync(source); mkdirSync(market);
+    const git = (...args) => execFileSync("git", ["-C", source, ...args], { stdio: "pipe" });
+    git("init", "--quiet"); git("config", "user.name", "Fixture"); git("config", "user.email", "f*@example.invalid");
+    const product = { name: "craft-memory", category: "Productivity" };
+    put(join(source, "distribution-contract.json"), { version: "0.12.37", products: [product] });
+    const plugin = join(source, "plugins", product.name);
+    put(join(plugin, ".claude-plugin", "plugin.json"), { name: product.name, version: "0.12.37", description: "fixture" });
+    put(join(plugin, "dist", "hook.mjs"), "new hook bytes\n");
+    put(join(plugin, "dist", "build-inputs.json"), { schema: "craft.component-build-inputs.v1", component: product.name, version: "0.12.37", artifacts: [{ file: "hook.mjs", digest: "sha256:" + createHash("sha256").update("new hook bytes\n").digest("hex") }] });
+    git("add", "."); git("commit", "--quiet", "-m", "fixture baseline");
+    cpSync(plugin, join(market, "plugins", product.name), { recursive: true });
+    put(join(market, ".agents", "plugins", "marketplace.json"), { version: "0.12.37", plugins: [{ name: product.name, source: { source: "local", path: `./plugins/${product.name}` }, policy: { installation: "AVAILABLE", authentication: "ON_INSTALL" }, category: product.category }] });
+    put(join(market, ".claude-plugin", "marketplace.json"), { version: "0.12.37", plugins: [{ name: product.name, description: "fixture", source: `./plugins/${product.name}`, category: "productivity" }] });
+    const sourceCommit = execFileSync("git", ["-C", source, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    const readme = join(market, "README.md"); writeFileSync(readme, "- Craft version：`0.12.37`\n");
+    const apply = () => execFileSync(process.execPath, [resolve(import.meta.dirname, "../scripts/sync-from-craft.mjs"), join(source, "plugins"), "--apply"], { cwd: market, stdio: "pipe", encoding: "utf8" });
+    // release.json records a digest for an *older* payload. The apply must copy
+    // the new bytes and recompute the digest itself, not refuse the release.
+    put(join(market, "release.json"), { version: "0.12.37", components: [product.name], claude_components: [product.name], component_source_commits: { [product.name]: sourceCommit }, ...sourceProvenance(source, "0.12.37"), component_releases: { [product.name]: { version: "0.12.37", payload_digest: "sha256:" + "0".repeat(64) } } });
+    apply();
+    const after = JSON.parse(readFileSync(join(market, "release.json"), "utf8"));
+    const actual = treeDigest(join(market, "plugins", product.name), ownedPathsFor(product.name));
+    assert.equal(after.component_releases[product.name].payload_digest, actual);
+    assert.notEqual(after.component_releases[product.name].payload_digest, "sha256:" + "0".repeat(64));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
