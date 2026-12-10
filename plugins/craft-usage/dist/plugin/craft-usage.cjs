@@ -17063,6 +17063,7 @@ var import_node_os = require("node:os");
 var import_node_path = require("node:path");
 var CRAFT_CONTEXT = "craft-context";
 var CRAFT_CODEBASE = "craft-codebase";
+var CRAFT_SUPER_CODE = "craft-super-code";
 function resolveHostLogRoots(env = process.env) {
   const claudeBase = env.CLAUDE_CONFIG_DIR || (0, import_node_path.join)((0, import_node_os.homedir)(), ".claude");
   const codexBase = env.CODEX_HOME || (0, import_node_path.join)((0, import_node_os.homedir)(), ".codex");
@@ -17172,6 +17173,7 @@ function parseClaudeLine(line) {
     if (!id || !at2)
       return void 0;
     const plugin = asString(obj.attributionPlugin);
+    const attributionSkill = asString(obj.attributionSkill);
     const craftToolCallIds = [];
     const craftCodebaseToolCallIds = [];
     if (Array.isArray(message.content)) {
@@ -17193,6 +17195,8 @@ function parseClaudeLine(line) {
       craftBuckets.push(CRAFT_CONTEXT);
     if (craftCodebaseToolCallIds.length > 0)
       craftBuckets.push(CRAFT_CODEBASE);
+    if (plugin === CRAFT_SUPER_CODE || attributionSkill && attributionSkill.startsWith("craft-super-code"))
+      craftBuckets.push(CRAFT_SUPER_CODE);
     const result = {
       id,
       at: at2,
@@ -17580,6 +17584,7 @@ async function readHostLogs(roots, range) {
 // ../craft-capability/craft-usage/dist/aggregate.js
 var CRAFT_CONTEXT2 = "craft-context";
 var CRAFT_CODEBASE2 = "craft-codebase";
+var CRAFT_SUPER_CODE2 = "craft-super-code";
 function attributedTo(record2, identity) {
   if (record2.plugins)
     return record2.plugins.includes(identity);
@@ -17630,6 +17635,8 @@ function dedupeClaude(blocks) {
     for (const block of group)
       for (const bucket of block.craftBuckets ?? [])
         buckets.add(bucket);
+    if (plugin === CRAFT_CONTEXT2 || plugin === CRAFT_CODEBASE2 || plugin === CRAFT_SUPER_CODE2)
+      buckets.add(plugin);
     if (buckets.size === 0 && plugin)
       buckets.add(plugin);
     const record2 = {
@@ -17712,6 +17719,15 @@ function aggregateCraftCodebase(records, options) {
   const rows = [];
   for (const record2 of records) {
     if (!attributedTo(record2, CRAFT_CODEBASE2))
+      continue;
+    addToTokenRow(rows, bucketKey(record2.at, options.tzOffsetMinutes, options.granularity), record2.model, record2.usage);
+  }
+  return rows;
+}
+function aggregateCraftSuperCode(records, options) {
+  const rows = [];
+  for (const record2 of records) {
+    if (!attributedTo(record2, CRAFT_SUPER_CODE2))
       continue;
     addToTokenRow(rows, bucketKey(record2.at, options.tzOffsetMinutes, options.granularity), record2.model, record2.usage);
   }
@@ -17825,7 +17841,10 @@ function buildUsageReport(input) {
       host: "codex",
       at: instruction.at,
       kind: instruction.kind === "ToolResult" ? "tool_result" : "injection",
-      chars: instruction.chars
+      chars: instruction.chars,
+      // The parser marks craft-codebase MCP results with a synthetic path;
+      // keep those costs out of the legacy craft-context bucket.
+      ...instruction.path === "(craft-codebase tool_result)" ? { plugin: "craft-codebase" } : {}
     }))
   ].filter((event) => host === "both" || event.host === host);
   const instructions = [
@@ -17866,6 +17885,10 @@ function buildUsageReport(input) {
         by_model: aggregateCraftCodebase(records, hourOptions),
         by_cost: aggregateCodebaseCost(contextCosts, hourOptions)
       }
+    },
+    craft_super_code: {
+      daily: { by_model: aggregateCraftSuperCode(records, dayOptions), by_cost: [] },
+      hourly: { by_model: aggregateCraftSuperCode(records, hourOptions), by_cost: [] }
     },
     instructions: {
       daily: aggregateInstructions(instructions, dayOptions),

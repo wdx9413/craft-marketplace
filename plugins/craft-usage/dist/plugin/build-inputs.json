@@ -8,13 +8,13 @@
   "artifacts": [
     {
       "file": "craft-usage.cjs",
-      "digest": "sha256:e887d52da88185b2c1643d84eca38eb7b6c22650db8f05aa85dc214c4890d13f",
+      "digest": "sha256:cdada9c3cdd573d2f5e1dfd2de6d2872e4124fba95e03aada81c1ce5de58731d",
       "inputs": [
         {
           "package": "@craft/capability-usage",
           "version": "0.27.0",
           "file": "dist/aggregate.js",
-          "digest": "sha256:425110c3885a4adcc25a3e5d11f5decef090a5668a0aeda222fdaa9970a2b020"
+          "digest": "sha256:df78ecaccd383178df4674618c3601d3ead22fbb145b7030380cc8fd2216935b"
         },
         {
           "package": "@craft/capability-usage",
@@ -26,13 +26,13 @@
           "package": "@craft/capability-usage",
           "version": "0.27.0",
           "file": "dist/report.js",
-          "digest": "sha256:0b50b25fd1dda450248187f1c8df16a7a631e03b3ed1e33a8871a955c60ef8a0"
+          "digest": "sha256:c64938caf86dc481815bbf18aa453b6b0146c0d3707e05d54f1511cb1d4fb63f"
         },
         {
           "package": "@craft/capability-usage",
           "version": "0.27.0",
           "file": "dist/transcripts.js",
-          "digest": "sha256:6ae7fdb2eca3a0224dffe6cacd630e61a519a4568caf963f0f3fea97abc966c5"
+          "digest": "sha256:84f8f0b9a82e291fc0409a786f080bde32123607d029c611114ad31cd94df108"
         },
         {
           "package": "craft",
