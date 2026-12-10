@@ -33211,9 +33211,26 @@ function discoverContextTools(args) {
   );
   const selectedIntent = intent;
   const requestedLimit = args.limit;
-  const bounded5 = requestedLimit !== void 0;
-  const limit3 = bounded5 ? Number(requestedLimit) : Number.POSITIVE_INFINITY;
-  if (bounded5 && (!Number.isSafeInteger(limit3) || limit3 < 1 || limit3 > MAX_DISCOVERY_LIMIT)) throw new CraftOperationError(
+  if (args.include_all === true) {
+    const names4 = /* @__PURE__ */ new Set([...TASK_TOOLS.recall, ...TASK_TOOLS[selectedIntent]]);
+    const tools2 = ACTIVE_TOOLS.filter((tool2) => names4.has(tool2.name)).map((tool2) => {
+      const { resource, operation: operation2 } = parseToolName(tool2.name);
+      return { ...tool2, syscall_route: { tool: "craft_run", arguments: { resource, operation: operation2, args: {} } } };
+    });
+    return {
+      intent,
+      limit: tools2.length,
+      total_candidates: tools2.length,
+      omitted_count: 0,
+      tools: tools2,
+      schema_estimated_tokens: estimateTokens(JSON.stringify(tools2)),
+      exact: false,
+      changes_host_registration: false,
+      route_contract: "Call craft_run with the returned resource and operation; put operation arguments under args."
+    };
+  }
+  const limit3 = requestedLimit === void 0 ? 3 : Number(requestedLimit);
+  if (!Number.isSafeInteger(limit3) || limit3 < 1 || limit3 > MAX_DISCOVERY_LIMIT) throw new CraftOperationError(
     "INVALID_INPUT",
     "input_validation",
     "Context tool discovery limit is invalid",
@@ -33221,15 +33238,16 @@ function discoverContextTools(args) {
   );
   const names3 = /* @__PURE__ */ new Set([...TASK_TOOLS.recall, ...TASK_TOOLS[selectedIntent]]);
   const candidates = ACTIVE_TOOLS.filter((tool2) => names3.has(tool2.name));
-  const preferred = candidates.filter((tool2) => DISCOVERY_TOOL_NAMES.includes(tool2.name));
-  const ordered2 = bounded5 ? [...preferred, ...candidates.filter((tool2) => !preferred.includes(tool2))] : candidates;
+  const preferredNames = DISCOVERY_TOOL_NAMES[selectedIntent];
+  const preferred = candidates.filter((tool2) => preferredNames.includes(tool2.name));
+  const ordered2 = [...preferred, ...candidates.filter((tool2) => !preferred.includes(tool2))];
   const tools = ordered2.slice(0, limit3).map((tool2) => {
     const { resource, operation: operation2 } = parseToolName(tool2.name);
     return { ...tool2, syscall_route: { tool: "craft_run", arguments: { resource, operation: operation2, args: {} } } };
   });
   return {
     intent,
-    ...bounded5 ? { limit: limit3 } : {},
+    limit: limit3,
     total_candidates: candidates.length,
     omitted_count: candidates.length - tools.length,
     tools,
@@ -33249,7 +33267,13 @@ var init_context_tools = __esm({
     init_token_budget();
     init_tool_plane();
     init_evolution_tools();
-    DISCOVERY_TOOL_NAMES = ["craft_context_open", "craft_context_tools_discover", "craft_info"];
+    DISCOVERY_TOOL_NAMES = {
+      recall: ["craft_context_open", "craft_notes_context_resolve", "craft_context_resolution_resolve"],
+      knowledge: ["craft_knowledge_search", "craft_knowledge_claim_get", "craft_context_open"],
+      memory: ["craft_memory_recall", "craft_memory_ledger_get", "craft_context_open"],
+      experience: ["craft_experience_scenario_list", "craft_learning_cycle_finalize", "craft_context_open"],
+      evolution: ["craft_evolution_program_memory_get", "craft_evolution_program_memory_capture", "craft_context_open"]
+    };
     MAX_DISCOVERY_LIMIT = 5;
     TASK_TOOLS = {
       evolution: [...PROJECT_EVOLUTION_TOOLS],
@@ -110418,6 +110442,7 @@ function parseClaudeLine(line2) {
     if (!id26 || !at2)
       return void 0;
     const plugin = asString(obj2.attributionPlugin);
+    const attributionSkill = asString(obj2.attributionSkill);
     const craftToolCallIds = [];
     const craftCodebaseToolCallIds = [];
     if (Array.isArray(message.content)) {
@@ -110439,6 +110464,8 @@ function parseClaudeLine(line2) {
       craftBuckets.push(CRAFT_CONTEXT);
     if (craftCodebaseToolCallIds.length > 0)
       craftBuckets.push(CRAFT_CODEBASE);
+    if (plugin === CRAFT_SUPER_CODE || attributionSkill && attributionSkill.startsWith("craft-super-code"))
+      craftBuckets.push(CRAFT_SUPER_CODE);
     const result2 = {
       id: id26,
       at: at2,
@@ -110822,7 +110849,7 @@ async function readHostLogs(roots2, range) {
     unavailable
   };
 }
-var import_promises39, import_node_os13, import_node_path122, CRAFT_CONTEXT, CRAFT_CODEBASE;
+var import_promises39, import_node_os13, import_node_path122, CRAFT_CONTEXT, CRAFT_CODEBASE, CRAFT_SUPER_CODE;
 var init_transcripts = __esm({
   "../craft-capability/craft-usage/dist/transcripts.js"() {
     "use strict";
@@ -110831,6 +110858,7 @@ var init_transcripts = __esm({
     import_node_path122 = require("node:path");
     CRAFT_CONTEXT = "craft-context";
     CRAFT_CODEBASE = "craft-codebase";
+    CRAFT_SUPER_CODE = "craft-super-code";
   }
 });
 
@@ -110878,6 +110906,8 @@ function dedupeClaude(blocks) {
     for (const block of group)
       for (const bucket of block.craftBuckets ?? [])
         buckets.add(bucket);
+    if (plugin === CRAFT_CONTEXT2 || plugin === CRAFT_CODEBASE2 || plugin === CRAFT_SUPER_CODE2)
+      buckets.add(plugin);
     if (buckets.size === 0 && plugin)
       buckets.add(plugin);
     const record6 = {
@@ -110965,6 +110995,15 @@ function aggregateCraftCodebase(records2, options) {
   }
   return rows6;
 }
+function aggregateCraftSuperCode(records2, options) {
+  const rows6 = [];
+  for (const record6 of records2) {
+    if (!attributedTo(record6, CRAFT_SUPER_CODE2))
+      continue;
+    addToTokenRow(rows6, bucketKey(record6.at, options.tzOffsetMinutes, options.granularity), record6.model, record6.usage);
+  }
+  return rows6;
+}
 function aggregateContextCost(events, options) {
   const rows6 = [];
   for (const event of events) {
@@ -111018,12 +111057,13 @@ function aggregateInstructions(instructions, options) {
   }
   return rows6;
 }
-var CRAFT_CONTEXT2, CRAFT_CODEBASE2, METRIC_KEYS;
+var CRAFT_CONTEXT2, CRAFT_CODEBASE2, CRAFT_SUPER_CODE2, METRIC_KEYS;
 var init_aggregate = __esm({
   "../craft-capability/craft-usage/dist/aggregate.js"() {
     "use strict";
     CRAFT_CONTEXT2 = "craft-context";
     CRAFT_CODEBASE2 = "craft-codebase";
+    CRAFT_SUPER_CODE2 = "craft-super-code";
     METRIC_KEYS = [
       "input_tokens",
       "output_tokens",
@@ -111087,7 +111127,10 @@ function buildUsageReport(input2) {
       host: "codex",
       at: instruction.at,
       kind: instruction.kind === "ToolResult" ? "tool_result" : "injection",
-      chars: instruction.chars
+      chars: instruction.chars,
+      // The parser marks craft-codebase MCP results with a synthetic path;
+      // keep those costs out of the legacy craft-context bucket.
+      ...instruction.path === "(craft-codebase tool_result)" ? { plugin: "craft-codebase" } : {}
     }))
   ].filter((event) => host === "both" || event.host === host);
   const instructions = [
@@ -111128,6 +111171,10 @@ function buildUsageReport(input2) {
         by_model: aggregateCraftCodebase(records2, hourOptions),
         by_cost: aggregateCodebaseCost(contextCosts, hourOptions)
       }
+    },
+    craft_super_code: {
+      daily: { by_model: aggregateCraftSuperCode(records2, dayOptions), by_cost: [] },
+      hourly: { by_model: aggregateCraftSuperCode(records2, hourOptions), by_cost: [] }
     },
     instructions: {
       daily: aggregateInstructions(instructions, dayOptions),
