@@ -6,22 +6,22 @@ import { loadCatalog, resolvePluginHost, resolveRecommended } from "../scripts/r
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-test("host priority is codex > claude > dsh > pi", () => {
+test("host priority is codex > claude > antigravity > dsh > pi", () => {
   const { priority } = loadCatalog(root);
-  assert.deepEqual(priority.hosts, ["codex", "claude", "dsh", "pi"]);
+  assert.deepEqual(priority.hosts, ["codex", "claude", "antigravity", "dsh", "pi"]);
 });
 
 test("a multi-host plugin resolves to the first available host only", () => {
   const { priority } = loadCatalog(root);
   const result = resolvePluginHost(
-    { name: "dsh-plugin", source: "./plugins/craft-context", hosts: ["codex", "claude", "dsh"] },
+    { name: "dsh-plugin", source: "./plugins/craft-context", hosts: ["codex", "claude", "antigravity", "dsh"] },
     { root, priority },
   );
   assert.equal(result.selected_host, "codex");
   assert.equal(result.resolution, "single_manifest");
   assert.match(result.install_command, /codex plugin add dsh-plugin@craft-marketplace/);
-  assert.equal(result.candidates.length, 4);
-  assert.equal(result.candidates.filter(candidate => candidate.available).length, 2);
+  assert.equal(result.candidates.length, 5);
+  assert.equal(result.candidates.filter(candidate => candidate.available).length, 3);
 });
 
 test("a plugin declaring no host reports no_available_host", () => {

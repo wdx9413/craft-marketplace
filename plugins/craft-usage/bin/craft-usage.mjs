@@ -1,0 +1,964 @@
+#!/usr/bin/env node
+
+// craft-usage/cli.ts
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+// craft-usage/transcripts.ts
+import { readdir, readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+var CRAFT_CONTEXT = "craft-context";
+var CRAFT_CODEBASE = "craft-codebase";
+var CRAFT_SUPER_CODE = "craft-super-code";
+function resolveHostLogRoots(env = process.env) {
+  const claudeBase = env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+  const codexBase = env.CODEX_HOME || join(homedir(), ".codex");
+  return {
+    claude: [join(claudeBase, "projects")],
+    codex: [join(codexBase, "sessions")]
+  };
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function asString(value) {
+  return typeof value === "string" && value.length > 0 ? value : void 0;
+}
+function asNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : void 0;
+}
+function normalizeModel(model) {
+  const bracket = model.indexOf("[");
+  return bracket === -1 ? model : model.slice(0, bracket);
+}
+function claudeUsage(raw) {
+  if (!isRecord(raw)) return void 0;
+  const details = isRecord(raw.output_tokens_details) ? raw.output_tokens_details : {};
+  return {
+    input_tokens: asNumber(raw.input_tokens),
+    output_tokens: asNumber(raw.output_tokens),
+    cache_read_tokens: asNumber(raw.cache_read_input_tokens),
+    cache_write_tokens: asNumber(raw.cache_creation_input_tokens),
+    reasoning_tokens: asNumber(details.thinking_tokens)
+  };
+}
+function codexUsage(raw) {
+  if (!isRecord(raw)) return void 0;
+  return {
+    input_tokens: asNumber(raw.input_tokens),
+    output_tokens: asNumber(raw.output_tokens),
+    cache_read_tokens: asNumber(raw.cached_input_tokens),
+    cache_write_tokens: asNumber(raw.cache_write_input_tokens),
+    reasoning_tokens: asNumber(raw.reasoning_output_tokens)
+  };
+}
+function parseJsonLine(line) {
+  if (line.trim().length === 0) return void 0;
+  try {
+    const value = JSON.parse(line);
+    return isRecord(value) ? value : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function isCraftContextServer(server) {
+  return server === CRAFT_CONTEXT || server.startsWith(`plugin:${CRAFT_CONTEXT}:`) || server.includes(CRAFT_CONTEXT);
+}
+function isCraftCodebaseServer(server) {
+  return server === CRAFT_CODEBASE || server.startsWith(`plugin:${CRAFT_CODEBASE}:`);
+}
+function contentChars(content) {
+  if (typeof content === "string") return content.length;
+  if (!Array.isArray(content)) return 0;
+  let chars = 0;
+  for (const item of content) {
+    if (typeof item === "string") chars += item.length;
+    else if (isRecord(item)) {
+      if (typeof item.text === "string") chars += item.text.length;
+      else if (typeof item.content === "string") chars += item.content.length;
+    }
+  }
+  return chars;
+}
+function injectionFromCraftContext(attachment) {
+  if (!Array.isArray(attachment.content)) return false;
+  for (const item of attachment.content) {
+    if (typeof item !== "string") continue;
+    const source = /"source"\s*:\s*"([^"]+)"/.exec(item);
+    if (source) return source[1] === CRAFT_CONTEXT;
+    if (item.includes(CRAFT_CONTEXT)) return true;
+  }
+  return false;
+}
+function parseClaudeLine(line) {
+  const obj = parseJsonLine(line);
+  if (!obj) return void 0;
+  if (obj.type === "assistant") {
+    const message = isRecord(obj.message) ? obj.message : {};
+    const model = asString(message.model);
+    if (!model || model === "<synthetic>") return void 0;
+    const usage = claudeUsage(message.usage);
+    if (!usage) return void 0;
+    const id = asString(obj.requestRef) ?? asString(message.id) ?? asString(obj.uuid);
+    const at2 = asString(obj.timestamp);
+    if (!id || !at2) return void 0;
+    const plugin = asString(obj.attributionPlugin);
+    const attributionSkill = asString(obj.attributionSkill);
+    const craftToolCallIds = [];
+    const craftCodebaseToolCallIds = [];
+    if (Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (!isRecord(block) || block.type !== "tool_use") continue;
+        const name = asString(block.name) ?? "";
+        const callId = asString(block.id);
+        if (!callId) continue;
+        if (name.includes(CRAFT_CONTEXT)) craftToolCallIds.push(callId);
+        if (name.startsWith(`mcp__plugin_${CRAFT_CODEBASE}_${CRAFT_CODEBASE}__`)) craftCodebaseToolCallIds.push(callId);
+      }
+    }
+    const craftBuckets = [];
+    if (craftToolCallIds.length > 0) craftBuckets.push(CRAFT_CONTEXT);
+    if (craftCodebaseToolCallIds.length > 0) craftBuckets.push(CRAFT_CODEBASE);
+    if (plugin === CRAFT_SUPER_CODE || attributionSkill && attributionSkill.startsWith("craft-super-code")) craftBuckets.push(CRAFT_SUPER_CODE);
+    const result = {
+      id,
+      at: at2,
+      model: normalizeModel(model),
+      usage,
+      craftToolCallIds,
+      craftCodebaseToolCallIds,
+      craftBuckets
+    };
+    if (plugin) result.plugin = plugin;
+    return { kind: "usage", block: result };
+  }
+  if (obj.type === "user") {
+    const message = isRecord(obj.message) ? obj.message : {};
+    const at2 = asString(obj.timestamp);
+    if (!at2 || !Array.isArray(message.content)) return void 0;
+    const results = [];
+    for (const block of message.content) {
+      if (!isRecord(block) || block.type !== "tool_result") continue;
+      const toolUseId = asString(block.tool_use_id);
+      if (!toolUseId) continue;
+      results.push({ toolUseId, at: at2, chars: contentChars(block.content) });
+    }
+    return results.length > 0 ? { kind: "tool_results", results } : void 0;
+  }
+  if (obj.type !== "attachment" || !isRecord(obj.attachment)) return void 0;
+  const attachment = obj.attachment;
+  const at = asString(obj.timestamp);
+  if (!at) return void 0;
+  if (attachment.type === "hook_additional_context") {
+    if (!injectionFromCraftContext(attachment)) return void 0;
+    return { kind: "context", event: { host: "claude", at, kind: "injection", chars: contentChars(attachment.content) } };
+  }
+  if (attachment.type === "instructions" && Array.isArray(attachment.files)) {
+    const parsed = [];
+    for (const raw of attachment.files) {
+      if (!isRecord(raw)) continue;
+      const path2 = asString(raw.path);
+      if (!path2) continue;
+      parsed.push({
+        host: "claude",
+        at,
+        path: path2,
+        kind: asString(raw.type) ?? "Unknown",
+        chars: typeof raw.content === "string" ? raw.content.length : 0
+      });
+    }
+    if (parsed.length === 0) return void 0;
+    const rest = parsed.slice(1);
+    return rest.length > 0 ? { kind: "instructions", instructions: parsed[0], extra: rest } : { kind: "instructions", instructions: parsed[0] };
+  }
+  return void 0;
+}
+function parseClaudeLines(lines) {
+  const usage = [];
+  const contextCosts = [];
+  const toolResults = [];
+  const instructions = [];
+  for (const line of lines) {
+    const event = parseClaudeLine(line);
+    if (!event) continue;
+    if (event.kind === "usage") usage.push(event.block);
+    else if (event.kind === "context") contextCosts.push(event.event);
+    else if (event.kind === "tool_results") toolResults.push(...event.results);
+    else {
+      instructions.push(event.instructions);
+      for (const extra of event.extra ?? []) instructions.push(extra);
+    }
+  }
+  return { usage, contextCosts, toolResults, instructions };
+}
+function messageText(payload) {
+  if (!Array.isArray(payload.content)) return "";
+  const parts = [];
+  for (const item of payload.content) {
+    if (isRecord(item) && typeof item.text === "string") parts.push(item.text);
+  }
+  return parts.join("\n");
+}
+function turnIdOf(payload) {
+  const meta = isRecord(payload.internal_chat_message_metadata_passthrough) ? payload.internal_chat_message_metadata_passthrough : {};
+  return asString(meta.turn_id);
+}
+function parseCodexLines(lines) {
+  const records = [];
+  const turnModels = /* @__PURE__ */ new Map();
+  for (const line of lines) {
+    const obj = parseJsonLine(line);
+    if (!obj) continue;
+    records.push(obj);
+    if (obj.type === "turn_context" && isRecord(obj.payload)) {
+      const turnId = asString(obj.payload.turn_id);
+      const model = asString(obj.payload.model);
+      if (turnId && model) turnModels.set(turnId, model);
+    }
+  }
+  const usage = [];
+  const instructions = [];
+  const craftTurns = /* @__PURE__ */ new Set();
+  const craftContextTurns = /* @__PURE__ */ new Set();
+  const craftCodebaseTurns = /* @__PURE__ */ new Set();
+  let currentTurn = "";
+  for (const obj of records) {
+    if (obj.type === "turn_context" && isRecord(obj.payload)) {
+      currentTurn = asString(obj.payload.turn_id) ?? currentTurn;
+      continue;
+    }
+    if (obj.type === "session_meta" && isRecord(obj.payload)) {
+      const base = isRecord(obj.payload.base_instructions) ? obj.payload.base_instructions : {};
+      const text = typeof base.text === "string" ? base.text : "";
+      if (text.length > 0) {
+        instructions.push({
+          host: "codex",
+          at: asString(obj.timestamp) ?? "",
+          path: "(base_instructions)",
+          kind: "System",
+          chars: text.length
+        });
+      }
+      continue;
+    }
+    if (obj.type === "token_usage_record" && isRecord(obj.payload)) {
+      const payload2 = obj.payload;
+      const usageRaw = codexUsage(payload2.usage);
+      const id = asString(payload2.response_id);
+      const at = asString(obj.timestamp);
+      if (!usageRaw || !id || !at) continue;
+      const turnId = asString(payload2.turn_id) ?? currentTurn;
+      const rawModel = asString(payload2.model) ?? turnModels.get(turnId);
+      usage.push({
+        id,
+        at,
+        turnId,
+        model: rawModel === void 0 ? "(unknown)" : normalizeModel(rawModel),
+        usage: usageRaw,
+        craftTurn: false,
+        craftCodebaseTurn: false,
+        craftBuckets: []
+      });
+      continue;
+    }
+    if (obj.type === "event_msg" && isRecord(obj.payload) && obj.payload.type === "item_completed") {
+      const item = isRecord(obj.payload.item) ? obj.payload.item : {};
+      const server = asString(item.server) ?? "";
+      const contextCall = isCraftContextServer(server);
+      const codebaseCall = isCraftCodebaseServer(server);
+      if (item.type !== "McpToolCall" || !contextCall && !codebaseCall) continue;
+      const turnId = asString(obj.payload.turn_id) ?? currentTurn;
+      if (turnId.length > 0) {
+        craftTurns.add(turnId);
+        if (contextCall) craftContextTurns.add(turnId);
+        if (codebaseCall) craftCodebaseTurns.add(turnId);
+      }
+      const result = isRecord(item.result) ? item.result : {};
+      const text = Array.isArray(result.content) ? result.content.map((part) => isRecord(part) && typeof part.text === "string" ? part.text : "").join("\n") : "";
+      const at = asString(obj.timestamp);
+      if (text.length > 0 && at) {
+        instructions.push({
+          host: "codex",
+          at,
+          path: codebaseCall ? "(craft-codebase tool_result)" : "(craft-context tool_result)",
+          kind: "ToolResult",
+          chars: text.length
+        });
+      }
+      continue;
+    }
+    if (obj.type !== "response_item" || !isRecord(obj.payload)) continue;
+    const payload = obj.payload;
+    if (payload.type === "function_call" || payload.type === "custom_tool_call") {
+      const name = asString(payload.name) ?? "";
+      if (name.startsWith("craft_")) {
+        const turnId = turnIdOf(payload) ?? currentTurn;
+        if (turnId.length > 0) {
+          craftTurns.add(turnId);
+          if (name.startsWith("craft_codebase_")) craftCodebaseTurns.add(turnId);
+          else craftContextTurns.add(turnId);
+        }
+      }
+      continue;
+    }
+    if (payload.type === "message") {
+      const text = messageText(payload);
+      const at = asString(obj.timestamp) ?? "";
+      if (payload.role === "developer") {
+        if (text.includes("context_resolution_")) {
+          instructions.push({
+            host: "codex",
+            at,
+            path: "(craft-context receipt)",
+            kind: "Injection",
+            chars: text.length
+          });
+        }
+        if (text.includes("<skills_instructions>")) {
+          instructions.push({
+            host: "codex",
+            at,
+            path: "(skills_instructions)",
+            kind: "Skills",
+            chars: text.length
+          });
+        }
+      } else if (payload.role === "user" && text.startsWith("# AGENTS.md instructions")) {
+        const header = text.slice(0, text.indexOf("\n") === -1 ? text.length : text.indexOf("\n"));
+        const match = /^# AGENTS\.md instructions(?: for (.+))?$/.exec(header);
+        instructions.push({
+          host: "codex",
+          at,
+          path: match?.[1] ?? "(AGENTS.md)",
+          kind: "Project",
+          chars: text.length
+        });
+      }
+    }
+  }
+  return {
+    usage: usage.map((block) => {
+      const hasContext = craftContextTurns.has(block.turnId);
+      const hasCodebase = craftCodebaseTurns.has(block.turnId);
+      const craftBuckets = [];
+      if (hasContext) craftBuckets.push(CRAFT_CONTEXT);
+      if (hasCodebase) craftBuckets.push(CRAFT_CODEBASE);
+      return {
+        ...block,
+        craftTurn: craftTurns.has(block.turnId),
+        craftCodebaseTurn: hasCodebase,
+        craftBuckets
+      };
+    }),
+    instructions
+  };
+}
+async function collectJsonlFiles(root, unavailable, host) {
+  const found = [];
+  let entries;
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch (error) {
+    unavailable.push({ host, path: root, reason: `unreadable: ${error.message}` });
+    return found;
+  }
+  for (const entry of entries) {
+    const path2 = join(root, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name.endsWith(".jsonl")) {
+        found.push(path2);
+        continue;
+      }
+      found.push(...await collectJsonlFiles(path2, unavailable, host));
+    } else if (entry.name.endsWith(".jsonl")) {
+      found.push(path2);
+    } else if (entry.name.endsWith(".jsonl.zst")) {
+      unavailable.push({ host, path: path2, reason: "compressed rollout (.jsonl.zst) is not read" });
+    }
+  }
+  return found;
+}
+async function readLines(path2, unavailable, host) {
+  try {
+    return (await readFile(path2, "utf8")).split("\n");
+  } catch (error) {
+    unavailable.push({ host, path: path2, reason: `unreadable: ${error.message}` });
+    return void 0;
+  }
+}
+function rangeBound(value, field) {
+  if (value === void 0) return void 0;
+  const ms = Date.parse(value);
+  if (Number.isNaN(ms)) throw new RangeError(`usage range ${field} must be an ISO timestamp`);
+  return ms;
+}
+function inRange(at, fromMs, toMs) {
+  const ms = Date.parse(at);
+  if (Number.isNaN(ms)) return false;
+  if (fromMs !== void 0 && ms < fromMs) return false;
+  if (toMs !== void 0 && ms > toMs) return false;
+  return true;
+}
+async function readHostLogs(roots, range) {
+  const fromMs = rangeBound(range?.from, "from");
+  const toMs = rangeBound(range?.to, "to");
+  const unavailable = [];
+  const claudeUsage2 = [];
+  const claudeContext = [];
+  const claudeInstructions = [];
+  const claudeToolResults = [];
+  const craftToolIds = /* @__PURE__ */ new Set();
+  const craftCodebaseToolIds = /* @__PURE__ */ new Set();
+  for (const root of roots.claude) {
+    for (const path2 of await collectJsonlFiles(root, unavailable, "claude")) {
+      const lines = await readLines(path2, unavailable, "claude");
+      if (!lines) continue;
+      const parsed = parseClaudeLines(lines);
+      for (const block of parsed.usage) {
+        for (const callId of block.craftToolCallIds) craftToolIds.add(callId);
+        for (const callId of block.craftCodebaseToolCallIds) craftCodebaseToolIds.add(callId);
+        if (inRange(block.at, fromMs, toMs)) claudeUsage2.push(block);
+      }
+      for (const event of parsed.contextCosts) if (inRange(event.at, fromMs, toMs)) claudeContext.push(event);
+      for (const result of parsed.toolResults) claudeToolResults.push(result);
+      for (const instruction of parsed.instructions) {
+        if (inRange(instruction.at, fromMs, toMs)) claudeInstructions.push(instruction);
+      }
+    }
+  }
+  for (const result of claudeToolResults) {
+    if (craftCodebaseToolIds.has(result.toolUseId) && inRange(result.at, fromMs, toMs)) {
+      claudeContext.push({
+        host: "claude",
+        at: result.at,
+        kind: "tool_result",
+        chars: result.chars,
+        plugin: CRAFT_CODEBASE
+      });
+    } else if (craftToolIds.has(result.toolUseId) && inRange(result.at, fromMs, toMs)) {
+      claudeContext.push({ host: "claude", at: result.at, kind: "tool_result", chars: result.chars });
+    }
+  }
+  const codexUsage2 = [];
+  const codexInstructions = [];
+  for (const root of roots.codex) {
+    for (const path2 of await collectJsonlFiles(root, unavailable, "codex")) {
+      const lines = await readLines(path2, unavailable, "codex");
+      if (!lines) continue;
+      const parsed = parseCodexLines(lines);
+      for (const block of parsed.usage) if (inRange(block.at, fromMs, toMs)) codexUsage2.push(block);
+      for (const instruction of parsed.instructions) {
+        if (inRange(instruction.at, fromMs, toMs)) codexInstructions.push(instruction);
+      }
+    }
+  }
+  return {
+    claude: { usage: claudeUsage2, contextCosts: claudeContext, toolResults: claudeToolResults, instructions: claudeInstructions },
+    codex: { usage: codexUsage2, instructions: codexInstructions },
+    unavailable
+  };
+}
+
+// craft-usage/aggregate.ts
+var CRAFT_CONTEXT2 = "craft-context";
+var CRAFT_CODEBASE2 = "craft-codebase";
+var CRAFT_SUPER_CODE2 = "craft-super-code";
+function attributedTo(record, identity) {
+  if (record.plugins) return record.plugins.includes(identity);
+  return record.plugin === identity;
+}
+var METRIC_KEYS = [
+  "input_tokens",
+  "output_tokens",
+  "cache_read_tokens",
+  "cache_write_tokens",
+  "reasoning_tokens"
+];
+function emptyTotals() {
+  return {
+    input_tokens: null,
+    output_tokens: null,
+    cache_read_tokens: null,
+    cache_write_tokens: null,
+    reasoning_tokens: null
+  };
+}
+function addUsage(totals, usage) {
+  for (const key of METRIC_KEYS) {
+    const value = usage[key];
+    if (value === void 0) continue;
+    totals[key] = (totals[key] ?? 0) + value;
+  }
+  return totals;
+}
+function dedupeClaude(blocks) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const block of blocks) {
+    const group = groups.get(block.id);
+    if (group) group.push(block);
+    else groups.set(block.id, [block]);
+  }
+  const records = [];
+  for (const [id, group] of groups) {
+    let first = group[0];
+    for (const block of group) if (block.at < first.at) first = block;
+    const plugin = group.find((block) => block.plugin)?.plugin;
+    const buckets = /* @__PURE__ */ new Set();
+    for (const block of group) for (const bucket of block.craftBuckets ?? []) buckets.add(bucket);
+    if (plugin === CRAFT_CONTEXT2 || plugin === CRAFT_CODEBASE2 || plugin === CRAFT_SUPER_CODE2) buckets.add(plugin);
+    if (buckets.size === 0 && plugin) buckets.add(plugin);
+    const record = {
+      host: "claude",
+      id,
+      at: first.at,
+      model: first.model,
+      usage: first.usage
+    };
+    if (plugin) record.plugin = plugin;
+    if (buckets.size > 0) record.plugins = [...buckets];
+    records.push(record);
+  }
+  return records;
+}
+function dedupeCodex(blocks) {
+  const seen = /* @__PURE__ */ new Map();
+  for (const block of blocks) if (!seen.has(block.id)) seen.set(block.id, block);
+  const records = [];
+  for (const [id, block] of seen) {
+    const record = {
+      host: "codex",
+      id,
+      at: block.at,
+      model: block.model,
+      usage: block.usage
+    };
+    const typedBuckets = block.craftBuckets ?? [];
+    const buckets = new Set(typedBuckets);
+    if (buckets.size === 0) {
+      if (block.craftCodebaseTurn) buckets.add(CRAFT_CODEBASE2);
+      if (block.craftTurn) buckets.add(CRAFT_CONTEXT2);
+    }
+    if (buckets.size > 0) record.plugins = [...buckets];
+    if (buckets.has(CRAFT_CONTEXT2)) record.plugin = CRAFT_CONTEXT2;
+    else if (buckets.has(CRAFT_CODEBASE2)) record.plugin = CRAFT_CODEBASE2;
+    records.push(record);
+  }
+  return records;
+}
+function bucketKey(iso, tzOffsetMinutes, granularity) {
+  const local = new Date(Date.parse(iso) - tzOffsetMinutes * 6e4).toISOString();
+  return granularity === "day" ? local.slice(0, 10) : `${local.slice(0, 10)}T${local.slice(11, 13)}`;
+}
+function addToTokenRow(rows, bucket, model, usage) {
+  const existing = rows.find((row) => row.bucket === bucket && row.model === model);
+  if (existing) {
+    addUsage(existing.tokens, usage);
+    existing.requests += 1;
+    return;
+  }
+  rows.push({ bucket, model, requests: 1, tokens: addUsage(emptyTotals(), usage) });
+}
+function aggregateOverview(records, options) {
+  const rows = [];
+  for (const record of records) {
+    addToTokenRow(rows, bucketKey(record.at, options.tzOffsetMinutes, options.granularity), record.model, record.usage);
+  }
+  return rows;
+}
+function aggregateCraftContext(records, options) {
+  const rows = [];
+  for (const record of records) {
+    if (!attributedTo(record, CRAFT_CONTEXT2)) continue;
+    addToTokenRow(rows, bucketKey(record.at, options.tzOffsetMinutes, options.granularity), record.model, record.usage);
+  }
+  return rows;
+}
+function aggregateCraftCodebase(records, options) {
+  const rows = [];
+  for (const record of records) {
+    if (!attributedTo(record, CRAFT_CODEBASE2)) continue;
+    addToTokenRow(rows, bucketKey(record.at, options.tzOffsetMinutes, options.granularity), record.model, record.usage);
+  }
+  return rows;
+}
+function aggregateCraftSuperCode(records, options) {
+  const rows = [];
+  for (const record of records) {
+    if (!attributedTo(record, CRAFT_SUPER_CODE2)) continue;
+    addToTokenRow(rows, bucketKey(record.at, options.tzOffsetMinutes, options.granularity), record.model, record.usage);
+  }
+  return rows;
+}
+function aggregateContextCost(events, options) {
+  const rows = [];
+  for (const event of events) {
+    if (event.plugin === CRAFT_CODEBASE2) continue;
+    const bucket = bucketKey(event.at, options.tzOffsetMinutes, options.granularity);
+    const tokens = Math.ceil(event.chars / options.charsPerToken);
+    const existing = rows.find(
+      (row) => row.bucket === bucket && row.kind === event.kind && row.host === event.host
+    );
+    if (existing) {
+      existing.count += 1;
+      existing.chars += event.chars;
+      existing.tokens += tokens;
+    } else {
+      rows.push({ bucket, kind: event.kind, host: event.host, count: 1, chars: event.chars, tokens });
+    }
+  }
+  return rows;
+}
+function aggregateCodebaseCost(events, options) {
+  const rows = [];
+  for (const event of events) {
+    if (event.plugin !== CRAFT_CODEBASE2) continue;
+    const bucket = bucketKey(event.at, options.tzOffsetMinutes, options.granularity);
+    const tokens = Math.ceil(event.chars / options.charsPerToken);
+    const existing = rows.find(
+      (row) => row.bucket === bucket && row.kind === event.kind && row.host === event.host
+    );
+    if (existing) {
+      existing.count += 1;
+      existing.chars += event.chars;
+      existing.tokens += tokens;
+    } else {
+      rows.push({ bucket, kind: event.kind, host: event.host, count: 1, chars: event.chars, tokens });
+    }
+  }
+  return rows;
+}
+function aggregateInstructions(instructions, options) {
+  const rows = [];
+  for (const instruction of instructions) {
+    const bucket = bucketKey(instruction.at, options.tzOffsetMinutes, options.granularity);
+    const tokens = Math.ceil(instruction.chars / options.charsPerToken);
+    const existing = rows.find(
+      (row) => row.bucket === bucket && row.path === instruction.path && row.kind === instruction.kind
+    );
+    if (existing) {
+      const mutable = existing;
+      mutable.count += 1;
+      mutable.chars += instruction.chars;
+      mutable.tokens += tokens;
+    } else {
+      rows.push({ bucket, path: instruction.path, kind: instruction.kind, count: 1, chars: instruction.chars, tokens });
+    }
+  }
+  return rows;
+}
+
+// craft-usage/report.ts
+var USAGE_REPORT_SCHEMA = "craft.usage-host.v1";
+function recordsFromLogs(logs) {
+  return [...dedupeClaude(logs.claude.usage), ...dedupeCodex(logs.codex.usage)];
+}
+function coverageOf(records, tzOffsetMinutes) {
+  if (records.length === 0) return { from: null, to: null, requests: 0, days: 0 };
+  let from = records[0].at;
+  let to = records[0].at;
+  const days = /* @__PURE__ */ new Set();
+  for (const record of records) {
+    if (record.at < from) from = record.at;
+    if (record.at > to) to = record.at;
+    days.add(bucketKey(record.at, tzOffsetMinutes, "day"));
+  }
+  return { from, to, requests: records.length, days: days.size };
+}
+function missingMetrics(records) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const record of records) {
+    for (const metric of METRIC_KEYS) {
+      if (record.usage[metric] === void 0) {
+        const key = `${record.host}:${metric}`;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+  }
+  const missing = [];
+  for (const host of ["claude", "codex"]) {
+    for (const metric of METRIC_KEYS) {
+      const count = counts.get(`${host}:${metric}`);
+      if (count !== void 0) missing.push({ host, metric, records: count });
+    }
+  }
+  return missing;
+}
+function totalTokens(rows) {
+  const totals = emptyTotals();
+  for (const row of rows) {
+    for (const metric of METRIC_KEYS) {
+      const value = row.tokens[metric];
+      if (value === null) continue;
+      totals[metric] = (totals[metric] ?? 0) + value;
+    }
+  }
+  return totals;
+}
+function buildUsageReport(input) {
+  const tz = input.tzOffsetMinutes;
+  const charsPerToken = input.charsPerToken ?? 3.5;
+  const host = input.host ?? "both";
+  const allRecords = recordsFromLogs(input.logs);
+  const records = host === "both" ? allRecords : allRecords.filter((record) => record.host === host);
+  const contextCosts = [
+    ...input.logs.claude.contextCosts,
+    // Codex injection/tool-result events ride the instructions channel with
+    // kinds "Injection"/"ToolResult"; hoist them into craft_context here.
+    ...input.logs.codex.instructions.filter((instruction) => instruction.kind === "ToolResult" || instruction.kind === "Injection").map((instruction) => ({
+      host: "codex",
+      at: instruction.at,
+      kind: instruction.kind === "ToolResult" ? "tool_result" : "injection",
+      chars: instruction.chars,
+      // The parser marks craft-codebase MCP results with a synthetic path;
+      // keep those costs out of the legacy craft-context bucket.
+      ...instruction.path === "(craft-codebase tool_result)" ? { plugin: "craft-codebase" } : {}
+    }))
+  ].filter((event) => host === "both" || event.host === host);
+  const instructions = [
+    ...input.logs.claude.instructions,
+    ...input.logs.codex.instructions.filter((instruction) => instruction.kind !== "ToolResult" && instruction.kind !== "Injection")
+  ].filter((instruction) => host === "both" || instruction.host === host);
+  const dayOptions = { tzOffsetMinutes: tz, granularity: "day", charsPerToken };
+  const hourOptions = { tzOffsetMinutes: tz, granularity: "hour", charsPerToken };
+  const unavailableSources = [...input.logs.unavailable];
+  return {
+    schema: USAGE_REPORT_SCHEMA,
+    tz_offset_minutes: tz,
+    chars_per_token: charsPerToken,
+    coverage: {
+      claude: coverageOf(allRecords.filter((record) => record.host === "claude"), tz),
+      codex: coverageOf(allRecords.filter((record) => record.host === "codex"), tz)
+    },
+    overview: {
+      daily: aggregateOverview(records, dayOptions),
+      hourly: aggregateOverview(records, hourOptions)
+    },
+    craft_context: {
+      daily: {
+        by_model: aggregateCraftContext(records, dayOptions),
+        by_cost: aggregateContextCost(contextCosts, dayOptions)
+      },
+      hourly: {
+        by_model: aggregateCraftContext(records, hourOptions),
+        by_cost: aggregateContextCost(contextCosts, hourOptions)
+      }
+    },
+    craft_codebase: {
+      daily: {
+        by_model: aggregateCraftCodebase(records, dayOptions),
+        by_cost: aggregateCodebaseCost(contextCosts, dayOptions)
+      },
+      hourly: {
+        by_model: aggregateCraftCodebase(records, hourOptions),
+        by_cost: aggregateCodebaseCost(contextCosts, hourOptions)
+      }
+    },
+    craft_super_code: {
+      daily: { by_model: aggregateCraftSuperCode(records, dayOptions), by_cost: [] },
+      hourly: { by_model: aggregateCraftSuperCode(records, hourOptions), by_cost: [] }
+    },
+    instructions: {
+      daily: aggregateInstructions(instructions, dayOptions),
+      hourly: aggregateInstructions(instructions, hourOptions)
+    },
+    unavailable_metrics: missingMetrics(records),
+    unavailable_sources: unavailableSources
+  };
+}
+
+// craft-usage/antigravity-transcripts.ts
+import { readdir as readdir2, readFile as readFile2 } from "node:fs/promises";
+import { homedir as homedir2 } from "node:os";
+import { join as join2 } from "node:path";
+function resolveAntigravityLogRoots(env = process.env) {
+  const base = env.ANTIGRAVITY_DATA_DIR || join2(homedir2(), ".gemini", "antigravity-cli");
+  return [join2(base, "brain")];
+}
+function detectPluginBucket(text) {
+  if (/\bcraft-cb\b|craft_codebase|craft-codebase/iu.test(text)) return "craft-codebase";
+  if (/\bcraft-(?:verify|review)\b|craft-super-code|super-code/iu.test(text)) return "craft-super-code";
+  if (/\bcraft-ctx\b|craft_context|craft-context/iu.test(text)) return "craft-context";
+  return null;
+}
+function asNum(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : void 0;
+}
+function extractUsage(raw) {
+  const u = raw.usage && typeof raw.usage === "object" ? raw.usage : raw.usageMetadata;
+  if (!u || typeof u !== "object") return null;
+  const usage = {
+    ...asNum(u.input_tokens ?? u.promptTokenCount) !== void 0 ? { input_tokens: asNum(u.input_tokens ?? u.promptTokenCount) } : {},
+    ...asNum(u.output_tokens ?? u.candidatesTokenCount) !== void 0 ? { output_tokens: asNum(u.output_tokens ?? u.candidatesTokenCount) } : {},
+    ...asNum(u.cache_read_tokens ?? u.cachedContentTokenCount) !== void 0 ? { cache_read_tokens: asNum(u.cache_read_tokens ?? u.cachedContentTokenCount) } : {},
+    ...asNum(u.reasoning_tokens ?? u.thoughtsTokenCount) !== void 0 ? { reasoning_tokens: asNum(u.reasoning_tokens ?? u.thoughtsTokenCount) } : {}
+  };
+  return Object.keys(usage).length > 0 ? usage : null;
+}
+function parseAntigravityLines(lines) {
+  const usageById = /* @__PURE__ */ new Map();
+  const contextCosts = [];
+  const instructions = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i]?.trim();
+    if (!rawLine) continue;
+    let obj;
+    try {
+      const parsed = JSON.parse(rawLine);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      obj = parsed;
+    } catch {
+      continue;
+    }
+    const at = typeof obj.timestamp === "string" ? obj.timestamp : typeof obj.at === "string" ? obj.at : (/* @__PURE__ */ new Date(0)).toISOString();
+    const serialized = JSON.stringify(obj);
+    const bucket = detectPluginBucket(serialized);
+    if (obj.type === "instruction" && typeof obj.path === "string") {
+      const chars = asNum(obj.chars) ?? (typeof obj.content === "string" ? obj.content.length : 0);
+      instructions.push({
+        host: "antigravity",
+        at,
+        path: obj.path,
+        kind: typeof obj.kind === "string" ? obj.kind : "Skills",
+        chars
+      });
+      continue;
+    }
+    if ((obj.type === "tool_result" || obj.type === "command_result") && bucket) {
+      const output = typeof obj.output === "string" ? obj.output : typeof obj.content === "string" ? obj.content : "";
+      const chars = asNum(obj.chars) ?? output.length;
+      if (chars > 0) {
+        contextCosts.push({ host: "antigravity", at, kind: "tool_result", chars, plugin: bucket });
+      }
+      continue;
+    }
+    const usage = extractUsage(obj);
+    if (usage) {
+      const id = typeof obj.id === "string" ? obj.id : typeof obj.response_id === "string" ? obj.response_id : `agy-${i}`;
+      const model = typeof obj.model === "string" && obj.model.trim() ? obj.model.trim() : "(unknown)";
+      if (!usageById.has(id)) {
+        usageById.set(id, {
+          host: "antigravity",
+          id,
+          at,
+          model,
+          usage,
+          ...bucket ? { plugin: bucket, plugins: [bucket] } : {}
+        });
+      }
+    }
+  }
+  return {
+    usage: [...usageById.values()],
+    contextCosts,
+    instructions
+  };
+}
+async function readAntigravityLogs(roots) {
+  const allUsage = [];
+  const allCosts = [];
+  const allInstructions = [];
+  const unavailable = [];
+  for (const root of roots) {
+    let entries;
+    try {
+      entries = await readdir2(root);
+    } catch (error) {
+      unavailable.push({ host: "antigravity", path: root, reason: error instanceof Error ? error.message : String(error) });
+      continue;
+    }
+    for (const convId of entries) {
+      const logPath = join2(root, convId, ".system_generated", "logs", "transcript.jsonl");
+      try {
+        const content = await readFile2(logPath, "utf8");
+        const parsed = parseAntigravityLines(content.split(/\r?\n/u));
+        allUsage.push(...parsed.usage);
+        allCosts.push(...parsed.contextCosts);
+        allInstructions.push(...parsed.instructions);
+      } catch {
+      }
+    }
+  }
+  return {
+    parsed: { usage: allUsage, contextCosts: allCosts, instructions: allInstructions },
+    unavailable
+  };
+}
+
+// craft-usage/cli.ts
+async function runCraftUsage(argv, env = process.env) {
+  let days = 7;
+  let host = "all";
+  let json = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--help" || arg === "-h") {
+      return { exitCode: 0, output: "Usage: craft-usage [--days N] [--host all|claude|codex|antigravity] [--json]" };
+    } else if (arg === "--days") {
+      days = Math.max(1, Number(argv[++i] ?? 7));
+    } else if (arg === "--host") {
+      const h = argv[++i] ?? "all";
+      if (h !== "all" && h !== "claude" && h !== "codex" && h !== "antigravity") {
+        return { exitCode: 2, output: `craft-usage: invalid host ${h}` };
+      }
+      host = h;
+    } else if (arg === "--json") {
+      json = true;
+    } else if (arg === "summary") {
+      continue;
+    } else {
+      return { exitCode: 2, output: `craft-usage: unknown option ${arg}` };
+    }
+  }
+  const from = new Date(Date.now() - days * 864e5).toISOString();
+  const tzOffsetMinutes = -(/* @__PURE__ */ new Date()).getTimezoneOffset();
+  const roots = resolveHostLogRoots(env);
+  const logs = host === "antigravity" ? { claude: { usage: [], contextCosts: [], toolResults: [], instructions: [] }, codex: { usage: [], instructions: [] }, unavailable: [] } : await readHostLogs(roots, { from });
+  const agy = host === "claude" || host === "codex" ? { parsed: { usage: [], contextCosts: [], instructions: [] }, unavailable: [] } : await readAntigravityLogs(resolveAntigravityLogRoots(env));
+  const ccReport = buildUsageReport({
+    logs,
+    host: host === "claude" || host === "codex" ? host : "both",
+    tzOffsetMinutes
+  });
+  const agyUsage = agy.parsed.usage.filter((r) => r.at >= from);
+  const aggOpts = { tzOffsetMinutes, granularity: "day", charsPerToken: 3.5 };
+  const agyOverview = aggregateOverview(agyUsage, aggOpts);
+  const agyContext = aggregateCraftContext(agyUsage, aggOpts);
+  const agyCodebase = aggregateCraftCodebase(agyUsage, aggOpts);
+  const agySuperCode = aggregateCraftSuperCode(agyUsage, aggOpts);
+  const summary = {
+    days,
+    host,
+    claude_codex: {
+      total: totalTokens(ccReport.overview.daily),
+      craft_context: totalTokens(ccReport.craft_context.daily.by_model),
+      craft_codebase: totalTokens(ccReport.craft_codebase.daily.by_model),
+      craft_super_code: totalTokens(ccReport.craft_super_code.daily.by_model)
+    },
+    antigravity: {
+      responses: agyUsage.length,
+      total: totalTokens(agyOverview),
+      craft_context: totalTokens(agyContext),
+      craft_codebase: totalTokens(agyCodebase),
+      craft_super_code: totalTokens(agySuperCode)
+    }
+  };
+  if (json) return { exitCode: 0, output: JSON.stringify(summary, null, 2) };
+  const fmt = (t) => `in=${t.input_tokens ?? 0} out=${t.output_tokens ?? 0}`;
+  const lines = [
+    `craft-usage (${days}d, host=${host})`,
+    `claude+codex | total: ${fmt(summary.claude_codex.total)} | ctx: ${fmt(summary.claude_codex.craft_context)} | cb: ${fmt(summary.claude_codex.craft_codebase)} | sc: ${fmt(summary.claude_codex.craft_super_code)}`,
+    `antigravity  | responses=${summary.antigravity.responses} | total: ${fmt(summary.antigravity.total)} | ctx: ${fmt(summary.antigravity.craft_context)} | cb: ${fmt(summary.antigravity.craft_codebase)} | sc: ${fmt(summary.antigravity.craft_super_code)}`
+  ];
+  return { exitCode: 0, output: lines.join("\n") };
+}
+var invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invokedDirectly) {
+  const res = await runCraftUsage(process.argv.slice(2));
+  process.stdout.write(`${res.output}
+`);
+  process.exitCode = res.exitCode;
+}
+export {
+  runCraftUsage
+};

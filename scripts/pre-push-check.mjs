@@ -27,8 +27,9 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { checkMarketplaceTokenBudget, CORE_PLUGINS } from "./token-budget-check.mjs";
 
 const root = process.cwd();
 const git = (args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
@@ -185,6 +186,15 @@ try {
 } catch { /* count-objects is unavailable; the size note is then omitted */ }
 if (repoBytes > REPO_SIZE_BYTES) {
   notes.push(`repository carries ${(repoBytes / 1048576).toFixed(1)} MB of Git history; run scripts/clean-history.mjs to measure the repair`);
+}
+
+// 4. Enforce always-loaded token budget <= 2000 when the 3 core plugins are present.
+const pluginsRoot = join(root, "plugins");
+if (CORE_PLUGINS.every((name) => existsSync(join(pluginsRoot, name)))) {
+  const budget = checkMarketplaceTokenBudget(pluginsRoot);
+  if (!budget.ok) {
+    problems.push(`always-loaded token budget exceeded: ${budget.totalTokens}/${budget.maxTokens} tokens`);
+  }
 }
 
 if (problems.length) {

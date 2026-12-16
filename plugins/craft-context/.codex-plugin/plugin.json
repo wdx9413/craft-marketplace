@@ -1,37 +1,17 @@
 {
   "name": "craft-context",
-  "version": "0.28.0",
-  "description": "Complete Knowledge, Memory, Experience, and Notes tools in one Craft entry point",
+  "version": "0.29.0",
+  "description": "Zero-LLM local memory, knowledge, experience, and notes recall/upsert CLI (craft-ctx) with 4 write redlines, consistency check, and auto-stale decay.",
   "author": {
     "name": "wdx9413"
   },
-  "homepage": "https://github.com/wdx9413/craft",
-  "repository": "https://github.com/wdx9413/craft",
   "license": "MIT",
-  "keywords": [
-    "knowledge",
-    "memory",
-    "context",
-    "agent",
-    "mcp"
-  ],
   "skills": "./skills/",
-  "mcpServers": "./.mcp.json",
-  "interface": {
-    "displayName": "Craft Context",
-    "shortDescription": "One complete entry point for Craft Knowledge, Memory, and Experience.",
-    "longDescription": "Expose the full supported Knowledge, Memory, and Experience MCP tool surfaces through one plugin. Context resolution still produces bounded receipts. The plugin does not grant execution authority or silently import private chat history.",
-    "developerName": "wdx9413",
-    "category": "Productivity",
-    "brandColor": "#000000",
-    "composerIcon": "./assets/craft-icon.svg",
-    "logo": "./assets/craft-icon.svg",
-    "capabilities": [
-      "Complete Knowledge tools",
-      "Complete Memory tools",
-      "Complete Experience tools",
-      "Unified context resolution"
-    ]
-  },
+  "cli": [
+    {
+      "name": "craft-ctx",
+      "path": "./bin/craft-ctx.mjs"
+    }
+  ],
   "hooks": "./hooks/codex-hooks.json"
 }

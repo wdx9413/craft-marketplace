@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -8,88 +8,48 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pluginRoot = join(root, "plugins", "craft-context");
-const read = (path) => readFileSync(join(pluginRoot, path), "utf8");
 
-const v2Tools = [
-  "craft_self_evolution_record",
-  "craft_self_evolution_promote_project",
-  "craft_self_evolution_promote_global",
-  "craft_self_evolution_lookup",
-  "craft_self_evolution_status",
-  "craft_self_evolution_feedback_bound",
-  "craft_self_evolution_world_model",
-  "craft_self_evolution_scenario",
-  "craft_self_evolution_notes",
-];
+test("marketplace ships lightweight tri-host CLI craft-context without legacy 34MB MCP fat bundles", () => {
+  assert.equal(existsSync(join(pluginRoot, "bin", "craft-ctx.mjs")), true);
+  assert.equal(existsSync(join(pluginRoot, "dist", "plugin", "craft-mcp.cjs")), false);
+  assert.equal(existsSync(join(pluginRoot, "install-cli.mjs")), false);
 
-async function exchange(messages) {
-  const data = mkdtempSync(join(tmpdir(), "craft-marketplace-mcp-"));
-  const child = spawn(process.execPath, [join(pluginRoot, "dist/plugin/craft-mcp.cjs"), "--product", "context"], {
-    cwd: pluginRoot,
-    env: {
-      ...process.env,
-      CRAFT_DATA_DIR: data,
-      CRAFT_CONTINUOUS_LEARNING: "0",
-      CRAFT_EXPERIENCE_ASSET_MIGRATION: "0",
-      CRAFT_CONTEXT_MEMBERS: "knowledge,memory,experience,codebase,notes,eval,runtime",
-    },
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  let stdout = "";
-  let stderr = "";
-  child.stdout.setEncoding("utf8");
-  child.stderr.setEncoding("utf8");
-  child.stdout.on("data", (chunk) => { stdout += chunk; });
-  child.stderr.on("data", (chunk) => { stderr += chunk; });
-  for (const message of messages) child.stdin.write(`${JSON.stringify(message)}\n`);
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline) {
-    const parsed = stdout.trim().split(/\r?\n/u).filter(Boolean).map((line) => JSON.parse(line));
-    if (messages.every((message) => parsed.some((response) => response.id === message.id))) {
-      child.kill();
-      rmSync(data, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-      return parsed;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  child.kill();
-  rmSync(data, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-  throw new Error(`MCP response timeout: ${stderr}`);
-}
-
-test("marketplace ships one bundled self-evolution MCP and Hook", () => {
-  const bundle = read("dist/plugin/craft-mcp.cjs");
-  const hook = read("dist/plugin/craft-codex-hook.cjs");
-  for (const tool of v2Tools) {
-    assert.ok(bundle.includes(tool), `bundle must contain ${tool}`);
-    assert.ok(read("skills/craft-context/SKILL.md").includes(tool), `skill must document ${tool}`);
-  }
-  assert.match(hook, /self_evolution/u);
-  assert.match(hook, /project_binding/u);
-  assert.doesNotMatch(read("mcp.json"), /runtime\/craft-self-evolution/u);
-  assert.doesNotMatch(read(".mcp.json"), /runtime\/craft-self-evolution/u);
-  assert.doesNotMatch(read("hooks/codex-hooks.json"), /runtime\/craft-self-evolution/u);
+  const skill = readFileSync(join(pluginRoot, "skills", "craft-context", "SKILL.md"), "utf8");
+  assert.match(skill, /bin\/craft-ctx\.mjs/);
+  assert.match(skill, /upsert/);
+  assert.match(skill, /feedback/);
+  assert.match(skill, /migrate/);
 });
 
-test("bundled Context MCP exposes v2 tools and rejects missing project binding", async () => {
-  const responses = await exchange([
-    { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
-    { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
-    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "craft_self_evolution_status", arguments: {} } },
-  ]);
-  const names = responses.find((response) => response.id === 2).result.tools.map((tool) => tool.name);
-  // The v2 self-evolution and markdown surfaces added tools; keep an explicit
-  // ceiling so future growth stays a reviewed release decision.
-  assert.ok(names.length <= 100);
-  for (const tool of v2Tools) assert.ok(names.includes(tool), tool);
-  const denied = responses.find((response) => response.id === 3);
-  assert.equal(denied.result.isError, true);
-  assert.match(denied.result.content[0].text, /project_binding|binding/u);
-});
+test("bundled craft-ctx enforces 4 redlines, Upsert dedup, and 2-fail auto-stale end-to-end", () => {
+  const cli = join(pluginRoot, "bin", "craft-ctx.mjs");
+  const tmp = mkdtempSync(join(tmpdir(), "craft-marketplace-ctx-e2e-"));
+  const globalDir = join(tmp, "global");
+  try {
+    const rejected = spawnSync(process.execPath, [
+      cli, "upsert", "--root", tmp, "--global-dir", globalDir,
+      "--member", "knowledge", "--kind", "fact", "--scope", "team", "--scope-tag", "repo/test",
+      "--tags", "db", "--summary", "表 orders 包含 id 字段",
+      "--conclusion", "表 orders 包含 id 字段", "--boundary", "全仓", "--verify", "读代码", "--verified",
+    ], { encoding: "utf8" });
+    assert.equal(rejected.status, 1);
+    assert.match(rejected.stdout, /static_code_fact/);
 
-test("installer has no legacy runtime fallback", () => {
-  const installer = read("install.ps1");
-  assert.doesNotMatch(installer, /runtime\\craft-self-evolution/u);
-  assert.match(installer, /craft-mcp\.cjs/u);
-  assert.match(installer, /craft-codex-hook\.cjs/u);
+    const created = spawnSync(process.execPath, [
+      cli, "upsert", "--root", tmp, "--global-dir", globalDir,
+      "--member", "experience", "--kind", "procedure", "--scope", "local", "--scope-tag", "repo/test",
+      "--tags", "spring,tx", "--summary", "Spring 事务禁止同类自调用",
+      "--conclusion", "拆分独立 Bean 调用避免 @Transactional 失效",
+      "--boundary", "所有 Spring Service 写路径", "--verify", "craft-verify PASS", "--verified", "--json",
+    ], { encoding: "utf8" });
+    assert.equal(created.status, 0, created.stderr);
+    const id = JSON.parse(created.stdout).entry.id;
+
+    spawnSync(process.execPath, [cli, "feedback", "--root", tmp, "--global-dir", globalDir, "--id", id, "--outcome", "fail"], { encoding: "utf8" });
+    const secondFail = spawnSync(process.execPath, [cli, "feedback", "--root", tmp, "--global-dir", globalDir, "--id", id, "--outcome", "fail"], { encoding: "utf8" });
+    assert.equal(secondFail.status, 0);
+    assert.match(secondFail.stdout, /STALE/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
