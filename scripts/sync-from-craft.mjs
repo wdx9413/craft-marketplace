@@ -399,6 +399,10 @@ for (const component of expected) {
   const entry = release.component_releases?.[component] ?? {};
   const actual = componentPayloadDigest(component);
   entry.payload_digest = actual;
+  // The payload's own build-inputs.json is the authoritative record of what was
+  // compiled; a stale release copy would claim old package versions for new bytes.
+  const buildInputsPath = join(marketplaceRoot, "plugins", component, "dist", "plugin", "build-inputs.json");
+  if (existsSync(buildInputsPath)) entry.build_inputs = JSON.parse(readFileSync(buildInputsPath, "utf8"));
   release.component_releases = { ...release.component_releases, [component]: entry };
   report.push(`updated  release.json component_releases.${component}.payload_digest -> ${actual}`);
 }
