@@ -10,13 +10,6 @@
       "default_install": true
     },
     {
-      "name": "craft-codebase",
-      "description": "Standalone read-only codebase structure and impact analysis; install alongside Craft Context when a task needs repository indexing.",
-      "source": "./plugins/craft-codebase",
-      "hosts": ["codex", "claude"],
-      "default_install": false
-    },
-    {
       "name": "craft-datasec",
       "description": "Default local text redaction hook; no Context or MCP dependency.",
       "source": "./plugins/craft-datasec",

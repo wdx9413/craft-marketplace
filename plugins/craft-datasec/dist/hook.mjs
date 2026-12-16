@@ -5,7 +5,7 @@ import { homedir as homedir2 } from "node:os";
 import { fileURLToPath } from "node:url";
 import { resolve as resolve3, join as join5 } from "node:path";
 
-// node_modules/.pnpm/craft-common-store-local@0.21.3/node_modules/craft-common-store-local/dist/paths.js
+// node_modules/.pnpm/craft-common-store-local@0.28.0/node_modules/craft-common-store-local/dist/paths.js
 import { appendFileSync, closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -151,11 +151,11 @@ function beginHookRuntimeDiagnostic(args) {
   } };
 }
 
-// node_modules/.pnpm/@craft+capability-datasec@0.2.2/node_modules/@craft/capability-datasec/dist/hook.js
+// node_modules/.pnpm/@craft+capability-datasec@0.28.0/node_modules/@craft/capability-datasec/dist/hook.js
 import { mkdirSync as mkdirSync4, writeFileSync as writeFileSync3 } from "node:fs";
 import { extname, join as join4 } from "node:path";
 
-// node_modules/.pnpm/@craft+capability-datasec@0.2.2/node_modules/@craft/capability-datasec/dist/rules.js
+// node_modules/.pnpm/@craft+capability-datasec@0.28.0/node_modules/@craft/capability-datasec/dist/rules.js
 var TOKEN_PREFIX = `${"CRAFT"}_${"DATASEC"}_`;
 var EMAIL_LOCAL_MAX = 64;
 var MAX_SCAN_CHARS = 8 * 1024 * 1024;
@@ -264,7 +264,7 @@ var Sanitizer = class {
   }
 };
 
-// node_modules/.pnpm/@craft+capability-datasec@0.2.2/node_modules/@craft/capability-datasec/dist/vault.js
+// node_modules/.pnpm/@craft+capability-datasec@0.28.0/node_modules/@craft/capability-datasec/dist/vault.js
 import { createCipheriv, createDecipheriv, createHash as createHash2, createHmac, randomBytes } from "node:crypto";
 import { constants as constants2, closeSync as closeSync3, existsSync as existsSync2, fstatSync as fstatSync2, fsyncSync as fsyncSync2, linkSync as linkSync2, lstatSync as lstatSync3, mkdirSync as mkdirSync3, openSync as openSync3, readFileSync as readFileSync2, readdirSync, rmSync, statSync as statSync2, writeFileSync as writeFileSync2, writeSync as writeSync2 } from "node:fs";
 import { basename as basename2, join as join3 } from "node:path";
@@ -706,7 +706,7 @@ var TokenVault = class {
   }
 };
 
-// node_modules/.pnpm/@craft+capability-datasec@0.2.2/node_modules/@craft/capability-datasec/dist/hook.js
+// node_modules/.pnpm/@craft+capability-datasec@0.28.0/node_modules/@craft/capability-datasec/dist/hook.js
 var MODES = ["silent", "notify", "ask"];
 var FAILURE = "craft-datasec\uFF1A\u672C\u5730\u8131\u654F\u5931\u8D25\uFF0C\u5185\u5BB9\u5DF2\u9690\u85CF\u3002\u8BF7\u68C0\u67E5\u672C\u5730\u89C4\u5219\u548C\u79C1\u6709\u6620\u5C04\u76EE\u5F55\u3002";
 var BINARY = /\.(?:xls[xmb]?|xlt[xm]|pdf|png|jpe?g|gif|webp|bmp|svg|ico|zip|gz|tar|7z|docx?|pptx?|mp[34]|wav)$/i;
@@ -849,7 +849,7 @@ function blankResult(value) {
 import { constants as constants3, closeSync as closeSync4, fstatSync as fstatSync3, lstatSync as lstatSync4, openSync as openSync4, readFileSync as readFileSync3 } from "node:fs";
 import { isAbsolute } from "node:path";
 
-// node_modules/.pnpm/craft-common-base@0.20.6/node_modules/craft-common-base/dist/digest.js
+// node_modules/.pnpm/craft-common-base@0.28.0/node_modules/craft-common-base/dist/digest.js
 import { createHash as createHash3 } from "node:crypto";
 function stableDigest(value) {
   return stableDigestStreaming(value);

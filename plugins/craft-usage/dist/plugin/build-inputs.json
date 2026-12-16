@@ -1,50 +1,50 @@
 {
   "schema": "craft.component-build-inputs.v1",
   "component": "craft-usage",
-  "version": "0.27.0",
+  "version": "0.28.0",
   "runtime_version": null,
   "compiler": "0.28.2",
-  "lock_digest": "sha256:98adc7195d25b054d384ebb88c934c39fc0a1d5d03da5d4e14e82d179ecb9e17",
+  "lock_digest": "sha256:d10c5b0b46a5065876624f71c2ba1c7e3dc84779ef2d1d245c0cf1062b699271",
   "artifacts": [
     {
       "file": "craft-usage.cjs",
-      "digest": "sha256:cdada9c3cdd573d2f5e1dfd2de6d2872e4124fba95e03aada81c1ce5de58731d",
+      "digest": "sha256:39d14a5601d601173f15d34a3398a95b47016314cf2d4f11147993a3951b2db2",
       "inputs": [
         {
+          "package": "craft",
+          "version": "0.28.0",
+          "file": "bin/craft-usage-mcp.ts",
+          "digest": "sha256:f4b095b5455bebdb70adfb1c27f36e781496d36747c49f61d0969a071caaf1f3"
+        },
+        {
+          "package": "craft",
+          "version": "0.28.0",
+          "file": "core/version.ts",
+          "digest": "sha256:aafc4ec2904f39d705f872b7cdd6714abc0eb1366a7e8f53b18682f94783624a"
+        },
+        {
           "package": "@craft/capability-usage",
-          "version": "0.27.0",
+          "version": "0.28.0",
           "file": "dist/aggregate.js",
           "digest": "sha256:df78ecaccd383178df4674618c3601d3ead22fbb145b7030380cc8fd2216935b"
         },
         {
           "package": "@craft/capability-usage",
-          "version": "0.27.0",
+          "version": "0.28.0",
           "file": "dist/index.js",
           "digest": "sha256:fb70f00848f8b998a332b09f91cb8cea03ec4064b24629b3b170ab0da463c65c"
         },
         {
           "package": "@craft/capability-usage",
-          "version": "0.27.0",
+          "version": "0.28.0",
           "file": "dist/report.js",
           "digest": "sha256:c64938caf86dc481815bbf18aa453b6b0146c0d3707e05d54f1511cb1d4fb63f"
         },
         {
           "package": "@craft/capability-usage",
-          "version": "0.27.0",
+          "version": "0.28.0",
           "file": "dist/transcripts.js",
           "digest": "sha256:84f8f0b9a82e291fc0409a786f080bde32123607d029c611114ad31cd94df108"
-        },
-        {
-          "package": "craft",
-          "version": "0.27.0",
-          "file": "bin/craft-usage-mcp.ts",
-          "digest": "sha256:7331641fef5e246213ac33932fd32ec030f58c9c639ae6154a342894cdcdd2e8"
-        },
-        {
-          "package": "craft",
-          "version": "0.27.0",
-          "file": "core/version.ts",
-          "digest": "sha256:16c58b305fa5d92e309784f7b69c2c1ef16f9641d50aa9a4527be72f07aa6767"
         },
         {
           "file": "experimental/tasks/helpers.js",

@@ -17057,7 +17057,7 @@ var StdioServerTransport = class {
 var import_node_url = require("node:url");
 var import_node_path2 = require("node:path");
 
-// ../craft-capability/craft-usage/dist/transcripts.js
+// node_modules/.pnpm/@craft+capability-usage@0.28.0/node_modules/@craft/capability-usage/dist/transcripts.js
 var import_promises = require("node:fs/promises");
 var import_node_os = require("node:os");
 var import_node_path = require("node:path");
@@ -17581,7 +17581,7 @@ async function readHostLogs(roots, range) {
   };
 }
 
-// ../craft-capability/craft-usage/dist/aggregate.js
+// node_modules/.pnpm/@craft+capability-usage@0.28.0/node_modules/@craft/capability-usage/dist/aggregate.js
 var CRAFT_CONTEXT2 = "craft-context";
 var CRAFT_CODEBASE2 = "craft-codebase";
 var CRAFT_SUPER_CODE2 = "craft-super-code";
@@ -17787,7 +17787,7 @@ function aggregateInstructions(instructions, options) {
   return rows;
 }
 
-// ../craft-capability/craft-usage/dist/report.js
+// node_modules/.pnpm/@craft+capability-usage@0.28.0/node_modules/@craft/capability-usage/dist/report.js
 var USAGE_REPORT_SCHEMA = "craft.usage-host.v1";
 function recordsFromLogs(logs) {
   return [...dedupeClaude(logs.claude.usage), ...dedupeCodex(logs.codex.usage)];
@@ -17900,7 +17900,7 @@ function buildUsageReport(input) {
 }
 
 // core/version.ts
-var CRAFT_RELEASE_VERSION = "0.27.0";
+var CRAFT_RELEASE_VERSION = "0.28.0";
 
 // bin/craft-usage-mcp.ts
 var SERVER_NAME = "craft-usage";
