@@ -6,34 +6,39 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
-test("Marketplace routes Codex hooks to the self-contained Craft Context bundle", async () => {
+test("Marketplace ships self-contained tri-host Craft Context CLI plugin with zero OS installer", async () => {
   const root = resolve(import.meta.dirname, "..");
-  const manifest = JSON.parse(await readFile(join(root, "plugins/craft-context/hooks/codex-hooks.json"), "utf8"));
-  const command = manifest.hooks.UserPromptSubmit[0].hooks[0].command;
-  assert.match(command, /\$\{PLUGIN_ROOT\}\/dist\/plugin\/craft-codex-hook\.cjs/u);
-  const hook = join(root, "plugins/craft-context/dist/plugin/craft-codex-hook.cjs");
-  assert.equal(existsSync(hook), true);
+  const pluginRoot = join(root, "plugins", "craft-context");
 
-  const temporary = await mkdtemp(join(tmpdir(), "craft-marketplace-hook-"));
+  for (const rel of [
+    ".claude-plugin/plugin.json",
+    ".codex-plugin/plugin.json",
+    ".antigravity-plugin/plugin.json",
+    "skills/craft-context/SKILL.md",
+    "bin/craft-ctx.mjs",
+  ]) {
+    assert.equal(existsSync(join(pluginRoot, rel)), true, `missing ${rel}`);
+  }
+  // Option B: pure plugin-internal execution, no ~/.local/bin installer or fat MCP bundle
+  assert.equal(existsSync(join(pluginRoot, "install-cli.mjs")), false);
+  assert.equal(existsSync(join(pluginRoot, "mcp.json")), false);
+
+  const manifest = JSON.parse(await readFile(join(pluginRoot, ".antigravity-plugin/plugin.json"), "utf8"));
+  assert.equal(manifest.name, "craft-context");
+  assert.equal(manifest.runtime, "cli");
+
+  const temporary = await mkdtemp(join(tmpdir(), "craft-marketplace-ctx-cli-"));
   try {
-    const result = spawnSync(process.execPath, [hook, "--member", "context"], {
+    const cli = join(pluginRoot, "bin", "craft-ctx.mjs");
+    const res = spawnSync(process.execPath, [cli, "search", "smoke", "--root", temporary, "--global-dir", join(temporary, "global")], {
       cwd: temporary,
       encoding: "utf8",
       timeout: 10_000,
-      env: { ...process.env, CRAFT_DATA_DIR: join(temporary, "data"), NODE_NO_WARNINGS: "1" },
-      input: JSON.stringify({ hook_event_name: "SessionStart", cwd: temporary, session_id: "marketplace-hook-smoke" }),
     });
-    assert.equal(result.error, undefined, result.error?.message);
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), {});
+    assert.equal(res.error, undefined, res.error?.message);
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /no relevant context notes/);
   } finally {
-    try {
-      await rm(temporary, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-    } catch (error) {
-      // A hook-spawned worker can keep a Windows handle open after the hook
-      // process exits. A leaked temp directory is preferable to a false
-      // failure in an assertion that already passed.
-      if (error?.code !== "EBUSY" && error?.code !== "EPERM") throw error;
-    }
+    await rm(temporary, { recursive: true, force: true });
   }
 });

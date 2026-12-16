@@ -1,42 +1,25 @@
 {
   "name": "craft-super-code",
-  "version": "0.28.0",
-  "description": "Lightweight, guarded tiered development flow: classify, grill, model, spec, tickets, tdd, review, audit, loop, orchestrate, autopilot, retro, learn.",
+  "version": "0.29.0",
+  "description": "L1/L2/L3 complexity routing, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
   "author": {
-    "name": "Super Code team"
+    "name": "wdx9413"
   },
   "license": "MIT",
-  "skills": [
-    "./skills/super-code",
-    "./skills/sc-classify",
-    "./skills/sc-grill",
-    "./skills/sc-model",
-    "./skills/sc-spec",
-    "./skills/sc-tickets",
-    "./skills/sc-tdd",
-    "./skills/sc-review",
-    "./skills/sc-audit",
-    "./skills/sc-loop",
-    "./skills/sc-orchestrate",
-    "./skills/sc-autopilot",
-    "./skills/sc-retro",
-    "./skills/sc-learn"
+  "skills": "./skills/",
+  "cli": [
+    {
+      "name": "craft-verify",
+      "path": "./bin/craft-verify.mjs"
+    },
+    {
+      "name": "craft-review",
+      "path": "./bin/craft-review.mjs"
+    },
+    {
+      "name": "craft-classify",
+      "path": "./bin/craft-classify.mjs"
+    }
   ],
-  "commands": [
-    "./commands/super-code.md",
-    "./commands/sc-classify.md",
-    "./commands/sc-grill.md",
-    "./commands/sc-model.md",
-    "./commands/sc-spec.md",
-    "./commands/sc-tickets.md",
-    "./commands/sc-tdd.md",
-    "./commands/sc-review.md",
-    "./commands/sc-audit.md",
-    "./commands/sc-loop.md",
-    "./commands/sc-orchestrate.md",
-    "./commands/sc-implement-graph.md",
-    "./commands/sc-autopilot.md",
-    "./commands/sc-retro.md",
-    "./commands/sc-learn.md"
-  ]
+  "hooks": "./hooks/hooks.json"
 }

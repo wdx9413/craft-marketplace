@@ -1,9 +1,17 @@
 {
   "name": "craft-datasec",
-  "version": "0.28.0",
-  "description": "本地文本脱敏：独立的同步 hook，无 Context 或 MCP 依赖。",
+  "version": "0.29.0",
+  "description": "Zero-dependency local sensitive text redaction hook for Claude Code, Codex, and Antigravity.",
   "author": {
     "name": "wdx9413"
   },
+  "license": "MIT",
+  "skills": "./skills/",
+  "cli": [
+    {
+      "name": "craft-datasec-hook",
+      "path": "./bin/hook.mjs"
+    }
+  ],
   "hooks": "./hooks/hooks.json"
 }

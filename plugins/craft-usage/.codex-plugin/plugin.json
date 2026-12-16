@@ -1,14 +1,16 @@
 {
   "name": "craft-usage",
-  "version": "0.28.0",
-  "interface": {
-    "composerIcon": "./assets/craft-icon.svg",
-    "logo": "./assets/craft-icon.svg"
-  },
-  "description": "Read-only token usage for Claude Code and Codex: per-model overview, craft-context plugin cost, and instruction-file injections",
+  "version": "0.29.0",
+  "description": "Read-only token usage attribution CLI (craft-usage) across Claude Code, Codex, and Google Antigravity.",
   "author": {
     "name": "wdx9413"
   },
+  "license": "MIT",
   "skills": "./skills/",
-  "mcpServers": "./.mcp.json"
+  "cli": [
+    {
+      "name": "craft-usage",
+      "path": "./bin/craft-usage.mjs"
+    }
+  ]
 }

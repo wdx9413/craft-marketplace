@@ -1,6 +1,6 @@
 // Source-owned paths copied from Craft and marketplace-owned files preserved on top.
 const BASE_COMPONENT_OWNED_PATHS = [
-  "plugin.json", "mcp.json", "mcp_config.json", "dist", "hooks", "assets", ".mcp.json", ".codex-plugin", ".claude-plugin", "README.md", "scripts",
+  "plugin.json", "mcp.json", "mcp_config.json", "dist", "bin", "hooks", "assets", ".mcp.json", ".codex-plugin", ".claude-plugin", ".antigravity-plugin", "README.md", "scripts",
 ];
 export const COMPONENT_OWNED_PATHS = Object.freeze(BASE_COMPONENT_OWNED_PATHS);
 
@@ -16,7 +16,7 @@ export const COMPONENT_OWNED_OVERRIDES = Object.freeze({
   "craft-usage": Object.freeze([...BASE_COMPONENT_OWNED_PATHS, "skills"]),
   "craft-codebase": Object.freeze([...BASE_COMPONENT_OWNED_PATHS, "skills"]),
   "craft-super-code": Object.freeze([
-    ...BASE_COMPONENT_OWNED_PATHS, "skills", "commands", "agents", "references", "evals", "craft-eval",
+    ...BASE_COMPONENT_OWNED_PATHS, "skills", "commands", "agents", "references",
   ]),
 });
 export function ownedPathsFor(component) {
