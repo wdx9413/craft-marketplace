@@ -76,6 +76,16 @@ node scripts/clean-history.mjs --apply    # 重写历史（随后仍需你决定
 
 在市场仓库根目录执行 `agy plugin install ./plugins/craft-super-code`，将末尾的插件名换成其他插件即可分别安装。用 `agy plugin list` 核对版本和启用状态。Antigravity 读取各插件的 `.antigravity-plugin/plugin.json`，请对插件目录执行 `agy plugin validate`。
 
+## 0.29.7 研发模式
+
+默认使用人工门禁。可以直接说「用 craft-super-code 修复这个问题，先给我方案」。Agent 先只读分析，汇总目标、验收条件、风险和计划，等用户确认再创建工作树或修改代码。完成检查后提交验收证据，等待用户确认收尾。同一决定已有明确确认时无需重复询问。
+
+要全自动执行，可说「本任务用 craft-super-code 全自动模式，修复问题并验证，保留本地改动」。Agent 在已授权范围内自行计划、实施、验证和返工，证据齐全后汇报。自动模式只对本任务有效。发布、推送或部署仍需对应授权，缺少授权、关键条件不明确或熔断时停止相关操作。
+
+`craft-classify.mjs` 支持 `--mode manual|auto`，默认 manual。省略 `--gate` 保留原判档行为。指定 `--gate plan` 时，人工模式返回 WAIT_PLAN，全自动返回 IMPLEMENT。指定 `--gate acceptance` 时传入本次验证的 `--verify-exit` 和已执行审查的 `--review-verdict`，通过后分别返回 WAIT_ACCEPTANCE 或 READY。用 `--min-tier` 保留任务最高档位，L3 必须获得 LGTM。
+
+门禁退出码 1 表示等待、返工或阻塞，2 表示参数错误。Agent 负责传入真实结果并遵守用户决定。CLI 不保存审批、不后台调度，也不会拦截绕过流程的宿主操作。
+
 ## 0.29.6 验收说明
 
 - `craft-verify --mode lint|build|typecheck` 只运行对应检查。无法找到命令或反作弊检查无法读取 HEAD 时返回 2。反作弊检查覆盖已暂存和未暂存的受跟踪改动，另行检查未跟踪文件。
@@ -88,7 +98,7 @@ node scripts/clean-history.mjs --apply    # 重写历史（随后仍需你决定
 - Craft 源码仓库：[wdx9413/craft](https://github.com/wdx9413/craft)
 - Source revision/state and working-tree digest：见 `release.json`
 - Capability 源码参照见 `release.json` 的 `build_inputs`。Context bundle 的实际依赖包版本和文件摘要见 `component_releases.craft-context.build_inputs`。
-- Craft version：`0.29.6`
+- Craft version：`0.29.7`
 
 发布前应从源码仓库运行打包与 MCP smoke 检查；不要在本仓库手工修改 bundle。 修改打包配置、插件入口或随包资源时，用受影响的宿主加载本次生成的发布包，调用一次改动涉及的功能，记录宿主、包版本和实际结果。
 

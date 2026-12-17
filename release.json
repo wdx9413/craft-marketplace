@@ -1,10 +1,10 @@
 {
   "marketplace": "craft-marketplace",
-  "version": "0.29.6",
+  "version": "0.29.7",
   "source_repository": "https://github.com/wdx9413/craft.git",
   "source_commit": "6891e0be776906c906df1e75a8bfc290034ad6fd",
   "source_state": "committed",
-  "source_note": "v0.29.6 tri-host CLI plugins synchronized from committed craft-capability (168b35dac51c87d06671547d4b112969b647ce24) and craft-common (dc67f24a9fdc564efb342492d6769af38eb7c172).",
+  "source_note": "v0.29.7 tri-host CLI plugins synchronized from committed craft-capability (44b1649a46b5e7d8a54122ace1147aab0009708a) and craft-common (dc67f24a9fdc564efb342492d6769af38eb7c172).",
   "components": [
     "craft-codebase",
     "craft-context",
@@ -31,7 +31,7 @@
     {
       "name": "craft-capability",
       "repository": "https://github.com/wdx9413/craft-capability.git",
-      "commit": "168b35dac51c87d06671547d4b112969b647ce24"
+      "commit": "44b1649a46b5e7d8a54122ace1147aab0009708a"
     },
     {
       "name": "craft-common",
@@ -18047,23 +18047,23 @@
   "cli_plugins": {
     "craft-codebase": {
       "files": 5,
-      "payload_digest": "902a88ba23c08484c2a7edb4106f5171b424757772bc9729bd7cc7a2e9d9268d"
+      "payload_digest": "8dc26b0f5ffe3b5346cd3b8f5c49cc7569b59ad11adf4b0246daa6cb080958d3"
     },
     "craft-context": {
       "files": 9,
-      "payload_digest": "a81b7cb78ac5aba9c23a88ac932085dd54b98b719d614b2c074c552e65a1a449"
+      "payload_digest": "53fcaa5bf5d051db2366b127ac59ed4ed106dc94bf83315e3f71b6d9bb9e7f31"
     },
     "craft-datasec": {
       "files": 8,
-      "payload_digest": "56482b5b83650a1383eb93e4517a1a3669506f70a03469b02f4c8a0d0d58ebdb"
+      "payload_digest": "4ee3344d3b342d0945a273ec48f2aa7bd40d7095428ac25fd6c316e98a85ed64"
     },
     "craft-super-code": {
       "files": 14,
-      "payload_digest": "9454f7aa6c9471c6c2a89df94a6228bbc6c98abef440a9ff59b5c7cd6104099c"
+      "payload_digest": "51c26d5acb61244917b4111f218b8cc1a76066872b99a072e6f082dc8c6b09b0"
     },
     "craft-usage": {
       "files": 5,
-      "payload_digest": "15822c11732bd65fbf8ebf07eee80558baa7f430d76305f3fc12fff335b10feb"
+      "payload_digest": "5f9185e6a7ba5225778a454cb00dd8e4029c263c0dce3a987cc55ee19030a777"
     }
   }
 }

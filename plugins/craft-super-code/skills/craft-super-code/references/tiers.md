@@ -2,8 +2,8 @@
 
 ## L1 Fast Lane (<=2 files, no public signature/state/concurrency change)
 1. Locate via `craft-cb.mjs` (symbols/slices) or native `rg` (literals).
-2. Apply minimal edit directly; skip planning doc.
-3. Run `node "<plugin_root>/bin/craft-verify.mjs"` -> finish on single-line PASS.
+2. After the plan gate, apply the minimal edit. A short inline plan suffices.
+3. Run `node "<plugin_root>/bin/craft-verify.mjs"` -> pass the result to the acceptance gate.
 
 ## L2 Standard Lane (3-8 files or new independent API)
 1. Output <=15-line plan: changed files, key boundaries, verification command.

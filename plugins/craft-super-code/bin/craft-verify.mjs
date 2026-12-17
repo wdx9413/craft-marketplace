@@ -1137,7 +1137,7 @@ function main2(argv = process.argv.slice(2)) {
 `);
   return result.exitCode;
 }
-var invokedDirectly2 = Boolean(process.argv[1]) && path5.resolve(process.argv[1]) === fileURLToPath2(import.meta.url);
+var invokedDirectly2 = fs5.existsSync(process.argv[1]) && fs5.realpathSync(process.argv[1]) === fileURLToPath2(import.meta.url);
 if (invokedDirectly2) {
   process.exitCode = main2();
 }
