@@ -25,7 +25,8 @@ test("Marketplace ships self-contained tri-host Craft Context CLI plugin with ze
 
   const manifest = JSON.parse(await readFile(join(pluginRoot, ".antigravity-plugin/plugin.json"), "utf8"));
   assert.equal(manifest.name, "craft-context");
-  assert.equal(manifest.runtime, "cli");
+  assert.equal(manifest.skills, "./skills/");
+  assert.equal(existsSync(join(pluginRoot, "hooks.json")), true);
 
   const temporary = await mkdtemp(join(tmpdir(), "craft-marketplace-ctx-cli-"));
   try {

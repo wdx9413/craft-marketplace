@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+
+// craft-datasec/cli.ts
+import { homedir } from "node:os";
+import { extname as extname2, join as join3, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
 // craft-datasec/hook.ts
 import { mkdirSync as mkdirSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { extname, join as join2 } from "node:path";
@@ -608,12 +614,136 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
 function blankResult(value) {
   return blank(value);
 }
+
+// craft-datasec/cli.ts
+var CLAUDE_CODEX_EVENTS = ["PreToolUse", "PostToolUse", "UserPromptSubmit", "SessionEnd"];
+var ANTIGRAVITY_EVENTS = ["PreToolUse", "Stop"];
+var BINARY_EXT = /\.(?:xls[xmb]?|xlt[xm]|pdf|png|jpe?g|gif|webp|bmp|svg|ico|zip|gz|tar|7z|docx?|pptx?|mp[34]|wav)$/i;
+function resolveMode(env = process.env) {
+  const fromEnv = env.CRAFT_DATASEC_MODE;
+  if (fromEnv && MODES.includes(fromEnv)) return fromEnv;
+  return "silent";
+}
+function handleAntigravityEvent(event, payload, root, rules, mode) {
+  const conversationId = typeof payload.conversationId === "string" ? payload.conversationId : "";
+  if (event === "Stop") {
+    if (conversationId) {
+      try {
+        TokenVault.removeSession(root, conversationId, "antigravity");
+      } catch {
+      }
+    }
+    return {};
+  }
+  if (event !== "PreToolUse") return {};
+  const toolCall = payload.toolCall && typeof payload.toolCall === "object" && !Array.isArray(payload.toolCall) ? payload.toolCall : {};
+  const toolName = typeof toolCall.name === "string" ? toolCall.name : "";
+  const args = toolCall.args && typeof toolCall.args === "object" ? toolCall.args : {};
+  const detector = new Sanitizer(
+    rules,
+    () => "[REDACTED]",
+    void 0,
+    mode === "silent" ? void 0 : readApprovals(root, conversationId, "antigravity")
+  );
+  detector.value(args);
+  if (detector.count > 0) {
+    const categories = [...new Set(detector.names)].join("\u3001") || "\u654F\u611F\u5185\u5BB9";
+    if (mode === "silent") {
+      return { decision: "deny", reason: `craft-datasec\uFF1A\u5DE5\u5177\u53C2\u6570\u5305\u542B ${detector.count} \u5904\u654F\u611F\u4FE1\u606F\uFF08${categories}\uFF09\uFF0C\u8BF7\u5148\u8131\u654F\u540E\u518D\u8C03\u7528\u3002` };
+    }
+    return {
+      decision: "ask",
+      reason: `craft-datasec\uFF1A\u5DE5\u5177\u53C2\u6570\u5305\u542B ${detector.count} \u5904\u654F\u611F\u4FE1\u606F\uFF08${categories}\uFF0C\u6A21\u5F0F=${mode}\uFF09\uFF0C\u8BF7\u786E\u8BA4\u662F\u5426\u7EE7\u7EED\u3002`
+    };
+  }
+  if (toolName === "read_file" && args && typeof args === "object" && !Array.isArray(args)) {
+    const p = args.Path;
+    if (typeof p === "string" && BINARY_EXT.test(extname2(p))) {
+      return { decision: "deny", reason: "craft-datasec\uFF1A\u6B64\u6587\u4EF6\u4E0D\u662F\u53D7\u652F\u6301\u7684\u7EAF\u6587\u672C\uFF0C\u8BF7\u5148\u5728\u672C\u5730\u5BFC\u51FA\u7EAF\u6587\u672C\u5E76\u8131\u654F\u3002" };
+    }
+  }
+  return {};
+}
+function runDataSecCli(args, raw, env = process.env) {
+  const host = args[0];
+  const event = args[1];
+  const root = env.CRAFT_DATASEC_DIR ?? join3(homedir(), ".craft-datasec");
+  const mode = resolveMode(env);
+  if (host === "antigravity") {
+    if (!event || !ANTIGRAVITY_EVENTS.includes(event)) {
+      return { exitCode: 2, stderr: "craft-datasec: expected antigravity <PreToolUse|Stop>\n" };
+    }
+    try {
+      const parsed = JSON.parse(raw.trim() || "{}");
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid payload");
+      const out = handleAntigravityEvent(event, parsed, root, DEFAULT_RULES, mode);
+      return { exitCode: 0, stdout: `${JSON.stringify(out)}
+` };
+    } catch {
+      const fallback = event === "PreToolUse" ? { decision: "deny", reason: FAILURE } : {};
+      return { exitCode: 0, stdout: `${JSON.stringify(fallback)}
+` };
+    }
+  }
+  if (host !== "claude" && host !== "codex" || !event || !CLAUDE_CODEX_EVENTS.includes(event)) {
+    return {
+      exitCode: 2,
+      stderr: "craft-datasec: expected <claude|codex|antigravity> <PreToolUse|PostToolUse|UserPromptSubmit|SessionEnd|Stop>\n"
+    };
+  }
+  let input = {};
+  try {
+    input = JSON.parse(raw);
+    if (input === null || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid event");
+    const effectiveMode = event === "SessionEnd" ? "silent" : mode;
+    const output = handleHook(host, event, input, root, DEFAULT_RULES, effectiveMode);
+    return { exitCode: 0, stdout: `${JSON.stringify(output)}
+` };
+  } catch {
+    const fallback = event === "PostToolUse" ? { ...hidden(host, FAILURE, blankResult(input?.tool_response ?? null)), ...host === "claude" ? { continue: false, stopReason: FAILURE } : {} } : handleHook(host, event, {}, "", [], "silent");
+    return { exitCode: 0, stdout: `${JSON.stringify(fallback)}
+` };
+  }
+}
+function readStdinBounded(deadlineMs = 2e3) {
+  return new Promise((settle) => {
+    if (process.stdin.isTTY) {
+      settle("");
+      return;
+    }
+    const chunks = [];
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      process.stdin.removeListener("data", onData);
+      process.stdin.removeListener("end", onEnd);
+      settle(Buffer.concat(chunks).toString("utf8"));
+    };
+    const onData = (chunk) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    };
+    const onEnd = () => finish();
+    const timer = setTimeout(finish, deadlineMs);
+    timer.unref?.();
+    process.stdin.on("data", onData);
+    process.stdin.once("end", onEnd);
+    process.stdin.once("error", onEnd);
+    process.stdin.resume?.();
+  });
+}
+var invokedDirectly = Boolean(process.argv[1]) && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+if (invokedDirectly) {
+  const configured = Number(process.env.CRAFT_DATASEC_STDIN_DEADLINE_MS);
+  const deadline = Number.isFinite(configured) && configured >= 0 && configured <= 1e4 ? configured : 2e3;
+  const raw = await readStdinBounded(deadline);
+  const res = runDataSecCli(process.argv.slice(2), raw, process.env);
+  if (res.stderr) process.stderr.write(res.stderr);
+  if (res.stdout) process.stdout.write(res.stdout);
+  process.exitCode = res.exitCode;
+}
 export {
-  FAILURE,
-  MODES,
-  blank,
-  blankResult,
-  handleHook,
-  hidden,
-  notice
+  resolveMode,
+  runDataSecCli
 };

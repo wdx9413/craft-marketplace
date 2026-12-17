@@ -1078,7 +1078,31 @@ function formatSearchResults(res) {
 
 // craft-context/hook.ts
 var MAX_INJECT_CHARS = 1200;
-function handleContextHookPayload(payload, globalDir) {
+function handleContextHookPayload(payload, globalDir, hostHint) {
+  const isAntigravity = hostHint === "antigravity" || payload.hookEventName === "PreInvocation";
+  if (isAntigravity) {
+    if (payload.hookEventName !== void 0 && payload.hookEventName !== "PreInvocation") return {};
+    if (typeof payload.invocationNum === "number" && payload.invocationNum !== 0) return {};
+    const prompt2 = typeof payload.lastUserInput === "string" ? payload.lastUserInput.trim() : "";
+    const workspacePaths = Array.isArray(payload.workspacePaths) ? payload.workspacePaths : [];
+    const fallbackWorkspace = typeof workspacePaths[0] === "string" ? workspacePaths[0] : "";
+    const cwd2 = typeof payload.cwd === "string" && payload.cwd.trim() ? payload.cwd : fallbackWorkspace || process.cwd();
+    if (!prompt2) return {};
+    const store2 = new CraftContextStore(cwd2, { globalDir });
+    const res2 = store2.search(prompt2, { currentPath: cwd2, limit: 3 });
+    if (res2.items.length === 0) return {};
+    const text3 = formatSearchResults(res2).slice(0, MAX_INJECT_CHARS);
+    return {
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage: `[craft-context]
+${text3}`
+          }
+        }
+      ]
+    };
+  }
   const eventName = typeof payload.hook_event_name === "string" ? payload.hook_event_name : "UserPromptSubmit";
   if (eventName !== "UserPromptSubmit") return {};
   const prompt = typeof payload.prompt === "string" ? payload.prompt.trim() : "";
@@ -1100,11 +1124,12 @@ async function main() {
     process.stdout.write("{}\n");
     return;
   }
+  const hostHint = process.argv[2] === "antigravity" ? "antigravity" : void 0;
   let raw = "";
   for await (const chunk of process.stdin) raw += chunk;
   try {
     const payload = JSON.parse(raw.trim() || "{}");
-    const out = handleContextHookPayload(payload);
+    const out = handleContextHookPayload(payload, void 0, hostHint);
     process.stdout.write(`${JSON.stringify(out)}
 `);
   } catch {

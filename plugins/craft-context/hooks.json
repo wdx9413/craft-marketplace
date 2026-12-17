@@ -1,0 +1,11 @@
+{
+  "craft-context-recall": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./bin/craft-ctx-hook.mjs antigravity",
+        "timeout": 5
+      }
+    ]
+  }
+}
