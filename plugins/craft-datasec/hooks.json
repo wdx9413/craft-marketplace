@@ -1,0 +1,23 @@
+{
+  "craft-datasec-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./bin/hook.mjs antigravity PreToolUse",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./bin/hook.mjs antigravity Stop",
+        "timeout": 10
+      }
+    ]
+  }
+}

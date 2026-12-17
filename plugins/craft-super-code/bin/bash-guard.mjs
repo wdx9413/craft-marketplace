@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 var STDIN_TIMEOUT_MS = 5e3;
-var GUARDED_TOOLS = /* @__PURE__ */ new Set(["bash", "powershell"]);
+var GUARDED_TOOLS = /* @__PURE__ */ new Set(["bash", "powershell", "run_command"]);
 var DENY = 2;
 var ASK = 1;
 var SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh"]);
@@ -107,7 +107,7 @@ async function readInput(payloadArg) {
   return raw ? JSON.parse(raw) : {};
 }
 function parseArgs(argv) {
-  const options = { root: "", json: false, help: false, payload: "" };
+  const options = { root: "", host: "", json: false, help: false, payload: "" };
   const args = argv.slice(2);
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -117,6 +117,13 @@ function parseArgs(argv) {
     }
     if (arg === "--json") {
       options.json = true;
+      continue;
+    }
+    if (arg === "--host") {
+      const value = args[i + 1];
+      if (!value || value.startsWith("--")) throw new UsageError("--host \u9700\u8981\u4E00\u4E2A\u5BBF\u4E3B\u53C2\u6570");
+      options.host = value.toLowerCase();
+      i++;
       continue;
     }
     if (arg === "--root") {
@@ -639,7 +646,7 @@ function inspect(rawCommand, cwd) {
 }
 function commandOf(toolInput, toolName) {
   if (!toolInput || typeof toolInput !== "object") return "";
-  const command = typeof toolInput.command === "string" ? toolInput.command : "";
+  const command = typeof toolInput.command === "string" ? toolInput.command : typeof toolInput.CommandLine === "string" ? toolInput.CommandLine : "";
   if (command.trim()) return command;
   if (toolName.toLowerCase() === "powershell" && typeof toolInput.script === "string") {
     return toolInput.script;
@@ -648,44 +655,51 @@ function commandOf(toolInput, toolName) {
 }
 function decide(input, options = {}) {
   const env = options.env || process.env;
+  const isAntigravity = options.host === "antigravity" || input?.hookEventName === "PreToolUse" || Boolean(input?.toolCall);
+  const allowPayload = () => isAntigravity ? {} : { continue: true };
   const mode = String(env.SC_BASH_GUARD ?? "").trim().toLowerCase();
   if (mode === "off") {
     log("SC_BASH_GUARD=off\uFF0C\u653E\u884C\u5168\u90E8\u547D\u4EE4");
-    return { continue: true };
+    return allowPayload();
   }
-  const event = input?.hook_event_name || "Unknown";
+  const event = input?.hook_event_name || input?.hookEventName || "Unknown";
   if (event !== "PreToolUse") {
     log(`${event}: \u975E PreToolUse\uFF0C\u653E\u884C`);
-    return { continue: true };
+    return allowPayload();
   }
-  const toolName = String(input?.tool_name || "");
+  const toolName = String(input?.tool_name || input?.toolCall?.name || "");
   if (!GUARDED_TOOLS.has(toolName.toLowerCase())) {
-    log(`PreToolUse ${toolName || "(\u672A\u77E5\u5DE5\u5177)"}: \u975E Bash/PowerShell\uFF0C\u653E\u884C`);
-    return { continue: true };
+    log(`PreToolUse ${toolName || "(\u672A\u77E5\u5DE5\u5177)"}: \u975E Bash/PowerShell/run_command\uFF0C\u653E\u884C`);
+    return allowPayload();
   }
-  const command = commandOf(input?.tool_input, toolName);
+  const toolInput = input?.tool_input || input?.toolCall?.args;
+  const command = commandOf(toolInput, toolName);
   if (!command.trim()) {
     log(`${toolName}: \u65E0\u547D\u4EE4\u5185\u5BB9\uFF0C\u653E\u884C`);
-    return { continue: true };
+    return allowPayload();
   }
   const cwd = input?.cwd || options.root || process.cwd();
   const verdict = inspect(command, cwd);
   if (!verdict) {
     log(`${toolName}: \u547D\u4EE4\u5B89\u5168\uFF0C\u653E\u884C`);
-    return { continue: true };
+    return allowPayload();
   }
   if (verdict.level === "ask" && mode === "deny-only") {
     log(`SC_BASH_GUARD=deny-only\uFF1Aask \u964D\u7EA7\u653E\u884C\uFF08${verdict.reason}\uFF09`);
-    return { continue: true };
+    return allowPayload();
   }
   const snippet = truncate(command.replace(/\s+/g, " ").trim(), 200);
   const label = verdict.level === "deny" ? "\u5DF2\u62D2\u7EDD\u9AD8\u5371\u547D\u4EE4" : "\u7834\u574F\u6027\u547D\u4EE4\u9700\u8981\u786E\u8BA4";
+  const reason = `Super Code bash-guard: ${label}\uFF08${verdict.reason}\uFF09\u3002\u547D\u4EE4\uFF1A${snippet}` + (verdict.level === "deny" ? " \u5DF2\u963B\u65AD\uFF1B\u5982\u786E\u5C5E\u9700\u8981\uFF0C\u8BF7\u7F29\u5C0F\u5230\u5177\u4F53\u5B50\u76EE\u5F55\u5E76\u8BF4\u660E\u7406\u7531\u3002" : " \u8BF7\u786E\u8BA4\u662F\u5426\u771F\u7684\u6267\u884C\u3002");
   log(`${verdict.level.toUpperCase()} ${label}: ${verdict.reason} :: ${snippet}`);
+  if (isAntigravity) {
+    return { decision: verdict.level, reason };
+  }
   return {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: verdict.level,
-      permissionDecisionReason: `Super Code bash-guard: ${label}\uFF08${verdict.reason}\uFF09\u3002\u547D\u4EE4\uFF1A${snippet}` + (verdict.level === "deny" ? " \u5DF2\u963B\u65AD\uFF1B\u5982\u786E\u5C5E\u9700\u8981\uFF0C\u8BF7\u7F29\u5C0F\u5230\u5177\u4F53\u5B50\u76EE\u5F55\u5E76\u8BF4\u660E\u7406\u7531\u3002" : " \u8BF7\u786E\u8BA4\u662F\u5426\u771F\u7684\u6267\u884C\u3002")
+      permissionDecisionReason: reason
     }
   };
 }
@@ -704,10 +718,10 @@ async function main() {
   }
   try {
     const input = await readInput(options.payload);
-    emit(decide(input || {}, { root: options.root }));
+    emit(decide(input || {}, { root: options.root, host: options.host }));
   } catch (error) {
     log(`hook \u9519\u8BEF\uFF0Cfail-open: ${error && error.message ? error.message : error}`);
-    emit({ continue: true });
+    emit(options.host === "antigravity" ? {} : { continue: true });
   }
 }
 main();

@@ -1,10 +1,10 @@
 {
   "marketplace": "craft-marketplace",
-  "version": "0.29.0",
+  "version": "0.29.1",
   "source_repository": "https://github.com/wdx9413/craft.git",
   "source_commit": "6891e0be776906c906df1e75a8bfc290034ad6fd",
   "source_state": "committed",
-  "source_note": "v0.29.0 tri-host CLI plugins synchronized from committed craft-capability (b88b972c1e877af732ceb1a19ee357be8b66b09a) and craft-common (0da6327104122dbda5ff3f695a1a3f629a023b8a).",
+  "source_note": "v0.29.1 tri-host CLI plugins synchronized from committed craft-capability (ccb9d9594ce4d31c4807a944aaf6387ba3b48e36) and craft-common (0da6327104122dbda5ff3f695a1a3f629a023b8a).",
   "components": [
     "craft-codebase",
     "craft-context",
@@ -31,7 +31,7 @@
     {
       "name": "craft-capability",
       "repository": "https://github.com/wdx9413/craft-capability.git",
-      "commit": "b88b972c1e877af732ceb1a19ee357be8b66b09a"
+      "commit": "ccb9d9594ce4d31c4807a944aaf6387ba3b48e36"
     },
     {
       "name": "craft-common",
@@ -18047,23 +18047,23 @@
   "cli_plugins": {
     "craft-codebase": {
       "files": 5,
-      "payload_digest": "b41c4c63050c38c21aa6ac839e4ad979c326577e89112745bea3c4449e337b72"
+      "payload_digest": "7d578d712a985f0595215a37d4a01a2b1c419fefffb94ded3be6602f1b0dca53"
     },
     "craft-context": {
-      "files": 8,
-      "payload_digest": "240d4e7d9319535755cbd2a4898cd6517a870781ca26ae540a455839af7f3000"
+      "files": 9,
+      "payload_digest": "4a758902040eb287580d3bccb2195f05cf97461ff7109d761db75901025249f5"
     },
     "craft-datasec": {
-      "files": 7,
-      "payload_digest": "2c7748932cc6d8cbb2cfc85007799aacd6d9a8d83f3fd2bd21aefee8d9ce45af"
+      "files": 8,
+      "payload_digest": "95ec54a28f0c6efe3133ccbd59aa5d789d29ef1d03da31e72b3241699751fc1e"
     },
     "craft-super-code": {
-      "files": 12,
-      "payload_digest": "1c313e6ebc987f1db565db7fe2aa43451e48d152657a9b05deec6f650f119647"
+      "files": 13,
+      "payload_digest": "d9fa165d605623372b3f0e2c8fec01fb48d45718c306c731cc8ad17c0024d75f"
     },
     "craft-usage": {
       "files": 5,
-      "payload_digest": "c8daa284e07606b674b331129fead1cddee2081a40bf06a4335609befd96f5f1"
+      "payload_digest": "881354310b03d2bd5a3e5636eb9864d3562eb1c51cefb4b8e45c2df2f968a010"
     }
   }
 }
