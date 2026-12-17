@@ -754,6 +754,7 @@ function commandOf(toolInput, toolName) {
 function decide(input, options = {}) {
   const env = options.env || process2.env;
   const isAntigravity = options.host === "antigravity" || input?.hookEventName === "PreToolUse" || Boolean(input?.toolCall);
+  const isCodex = !isAntigravity && (options.host === "codex" || !options.host && !env.CLAUDE_PLUGIN_ROOT && !env.CLAUDECODE && Boolean(env.CODEX_SANDBOX || env.CODEX_THREAD_ID));
   const allowPayload = () => isAntigravity ? {} : { continue: true };
   const mode = String(env.SC_BASH_GUARD ?? "").trim().toLowerCase();
   if (mode === "off") {
@@ -779,7 +780,7 @@ function decide(input, options = {}) {
   const started = performance.now();
   const cwd = input?.cwd || options.root || process2.cwd();
   const verdict = inspect(command, cwd);
-  const host = isAntigravity ? "antigravity" : void 0;
+  const host = isAntigravity ? "antigravity" : isCodex ? "codex" : void 0;
   if (!verdict) {
     log(`${toolName}: \u547D\u4EE4\u5B89\u5168\uFF0C\u653E\u884C`);
     recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", host, outcome: "ok", durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "allow", tool: toolName.toLowerCase() } }, { env });
@@ -792,7 +793,7 @@ function decide(input, options = {}) {
   }
   const snippet = truncate(command.replace(/\s+/g, " ").trim(), 200);
   const label = verdict.level === "deny" ? "\u5DF2\u62D2\u7EDD\u9AD8\u5371\u547D\u4EE4" : "\u7834\u574F\u6027\u547D\u4EE4\u9700\u8981\u786E\u8BA4";
-  const reason = `Super Code bash-guard: ${label}\uFF08${verdict.reason}\uFF09\u3002\u547D\u4EE4\uFF1A${snippet}` + (verdict.level === "deny" ? " \u5DF2\u963B\u65AD\uFF1B\u5982\u786E\u5C5E\u9700\u8981\uFF0C\u8BF7\u7F29\u5C0F\u5230\u5177\u4F53\u5B50\u76EE\u5F55\u5E76\u8BF4\u660E\u7406\u7531\u3002" : " \u8BF7\u786E\u8BA4\u662F\u5426\u771F\u7684\u6267\u884C\u3002");
+  const reason = `Super Code bash-guard: ${label}\uFF08${verdict.reason}\uFF09\u3002\u547D\u4EE4\uFF1A${snippet}` + (verdict.level === "deny" ? " \u5DF2\u963B\u65AD\uFF1B\u5982\u786E\u5C5E\u9700\u8981\uFF0C\u8BF7\u7F29\u5C0F\u5230\u5177\u4F53\u5B50\u76EE\u5F55\u5E76\u8BF4\u660E\u7406\u7531\u3002" : isCodex ? " Codex \u4E0D\u652F\u6301 PreToolUse ask \u5F39\u7A97\uFF0C\u5DF2\u6682\u7F13\u6267\u884C\uFF1B\u8BF7\u5148\u5411\u7528\u6237\u786E\u8BA4\u540E\u518D\u6267\u884C\u6216\u7F29\u5C0F\u8303\u56F4\u3002" : " \u8BF7\u786E\u8BA4\u662F\u5426\u771F\u7684\u6267\u884C\u3002");
   log(`${verdict.level.toUpperCase()} ${label}: ${verdict.reason} :: ${snippet}`);
   recordTrace({
     plugin: "craft-super-code",
@@ -801,15 +802,16 @@ function decide(input, options = {}) {
     outcome: verdict.level === "deny" ? "denied" : "asked",
     durationMs: performance.now() - started,
     repoRoot: cwd,
-    metrics: { decision: verdict.level, tool: toolName.toLowerCase() }
+    metrics: { decision: isCodex && verdict.level === "ask" ? "deny" : verdict.level, tool: toolName.toLowerCase() }
   }, { env });
   if (isAntigravity) {
     return { decision: verdict.level, reason };
   }
+  const permissionDecision = isCodex && verdict.level === "ask" ? "deny" : verdict.level;
   return {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
-      permissionDecision: verdict.level,
+      permissionDecision,
       permissionDecisionReason: reason
     }
   };
