@@ -1,6 +1,6 @@
 {
   "name": "craft-codebase",
-  "version": "0.29.4",
+  "version": "0.29.5",
   "description": "Symbol-level code slicing, outline, and bounded impact CLI (craft-cb) for Java, TS/JS, Python, Go.",
   "author": {
     "name": "wdx9413"
@@ -12,5 +12,17 @@
       "name": "craft-cb",
       "path": "./bin/craft-cb.mjs"
     }
-  ]
+  ],
+  "interface": {
+    "displayName": "Craft Codebase",
+    "shortDescription": "Java / TS / Python / Go 符号级代码切片与调用影响面 CLI（craft-cb）。",
+    "longDescription": "基于轻量结构索引与本地 SQLite WAL 的符号级代码感知插件，支持 outline/symbol/read/impact 与按需惰性 LSP 降级，零常驻 MCP。",
+    "developerName": "wdx9413",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Symbol outline & slicing",
+      "Annotation-aware read",
+      "Bounded impact & lazy LSP"
+    ]
+  }
 }

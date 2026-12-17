@@ -1,6 +1,6 @@
 {
   "name": "craft-super-code",
-  "version": "0.29.4",
+  "version": "0.29.5",
   "description": "L1/L2/L3 complexity routing, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
   "author": {
     "name": "wdx9413"
@@ -21,5 +21,17 @@
       "path": "./bin/craft-classify.mjs"
     }
   ],
+  "interface": {
+    "displayName": "Super Code",
+    "shortDescription": "L1/L2/L3 分级执行、4 语言日志脱水校验（craft-verify）、三振熔断与隔离 Review。",
+    "longDescription": "用确定性脚本封装构建/测试日志脱水、反作弊门禁、三振熔断器、L3 隔离式高危 Diff 审查与高危命令防护。",
+    "developerName": "wdx9413",
+    "category": "Coding",
+    "capabilities": [
+      "L1/L2/L3 routing",
+      "Dehydrated verify & 3-strike breaker",
+      "Isolated L3 diff review"
+    ]
+  },
   "hooks": "./hooks/codex-hooks.json"
 }
