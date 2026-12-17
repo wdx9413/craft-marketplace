@@ -1,10 +1,10 @@
 {
   "marketplace": "craft-marketplace",
-  "version": "0.30.0",
+  "version": "0.30.1",
   "source_repository": "https://github.com/wdx9413/craft.git",
   "source_commit": "6891e0be776906c906df1e75a8bfc290034ad6fd",
   "source_state": "committed",
-  "source_note": "v0.30.0 tri-host CLI plugins synchronized from committed craft-capability (66f7a81a2148fe2fe8b01cf9b549e4b12e9aab6f) and craft-common (782f3c33674ba2e1d3077a8761b6a6967760696d).",
+  "source_note": "v0.30.1 tri-host CLI plugins synchronized from committed craft-capability (3fa9326b39e13016cfa65b0216e2a8e8c76c9a9a) and craft-common (782f3c33674ba2e1d3077a8761b6a6967760696d).",
   "components": [
     "craft-codebase",
     "craft-context",
@@ -33,7 +33,7 @@
     {
       "name": "craft-capability",
       "repository": "https://github.com/wdx9413/craft-capability.git",
-      "commit": "66f7a81a2148fe2fe8b01cf9b549e4b12e9aab6f"
+      "commit": "3fa9326b39e13016cfa65b0216e2a8e8c76c9a9a"
     },
     {
       "name": "craft-common",
@@ -18049,27 +18049,27 @@
   "cli_plugins": {
     "craft-codebase": {
       "files": 5,
-      "payload_digest": "7789c155b9a4ebab37db6ed7168d25178ab7709a67cac0da7055645b5130b717"
+      "payload_digest": "0fedfceb864b7ec72f0a0c9bd2167d7d21d685c619baf9b193a031959655d3d4"
     },
     "craft-context": {
       "files": 9,
-      "payload_digest": "d23f5fef9da7c0acc73390200bd396dc3cf5e4bac0659a49a3bcbbc17cbfdc85"
+      "payload_digest": "55db1cfd2959a5f17f0e16620106e9806233422bf2ec071b038d7e89756e275e"
     },
     "craft-datasec": {
       "files": 8,
-      "payload_digest": "a0c1622b8185289de60e9fcc549fde14bf64a080dc88348efc4539aa324d93d6"
+      "payload_digest": "cd7ff483809d3f2573f26248bb9b78729e535a1b16d7859f096370bb80641796"
     },
     "craft-slim": {
       "files": 9,
-      "payload_digest": "0af7b860457dcffd7ce51e2ec847c69ce978b7324186fa095a3b979105e5b233"
+      "payload_digest": "354cd5528c620dc8371680406ec1c8ffad7aaf30e78413a11e3bf2026c0ddbb7"
     },
     "craft-super-code": {
       "files": 24,
-      "payload_digest": "220faf38e69f99c5d3147e152903ba59b4f50944b6af1c51fa4c1b550df96d8c"
+      "payload_digest": "512a649c0ded044b25aca7a031a06124fb77745b84997b6b5eaf37359d1f5477"
     },
     "craft-usage": {
       "files": 5,
-      "payload_digest": "e1c0838c7a6cf6773cd65331386cf99dc0a062efb7cd160fe5b6b1037b8257f5"
+      "payload_digest": "ebc641fc4d04e98e57ecbf9f9744ecd2ccef5a2a77f8eab3983f1c8d12c0464e"
     }
   }
 }
