@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/bin/bash-guard.mjs\"",
+            "command": "node \"${PLUGIN_ROOT}/bin/bash-guard.mjs\" --host codex",
             "timeout": 10
           }
         ]
