@@ -1,12 +1,13 @@
 {
   "name": "craft-datasec",
-  "version": "0.29.5",
+  "version": "0.29.6",
   "description": "Zero-dependency local sensitive text redaction hook for Claude Code, Codex, and Antigravity.",
   "author": {
     "name": "wdx9413"
   },
   "license": "MIT",
   "skills": "./skills/",
+  "hooks": "./hooks/codex-hooks.json",
   "cli": [
     {
       "name": "craft-datasec-hook",
@@ -24,6 +25,5 @@
       "Zero-dependency local rules",
       "Tri-host native hooks"
     ]
-  },
-  "hooks": "./hooks/codex-hooks.json"
+  }
 }
