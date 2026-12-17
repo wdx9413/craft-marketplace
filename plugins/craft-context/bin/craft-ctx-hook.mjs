@@ -101,6 +101,7 @@ function recordTrace(input, options = {}) {
 }
 
 // craft-context/context-cli-store.ts
+import { spawnSync } from "node:child_process";
 import { createHash as createHash3 } from "node:crypto";
 import fs2 from "node:fs";
 import os2 from "node:os";
@@ -449,6 +450,8 @@ function validateConceptBody(body, name = "body") {
   }
   return body;
 }
+var AFFIRMATIVE_MODIFIER_RE = /^(?:(?:please|always|must|should|allow)\s+|(?:请|务必|必须|应该|应当|总是|始终|统一|优先|允许)\s*)/u;
+var NEGATIVE_MODIFIER_RE = /^(?:(?:never|do not|don't|avoid|forbid|ban)\b\s*|(?:不要|禁止|严禁|不得|不能|不可以|避免|切勿|勿)\s*)/u;
 function checkConceptConsistency(records) {
   const issues = [];
   const terms = /* @__PURE__ */ new Map();
@@ -464,7 +467,7 @@ function checkConceptConsistency(records) {
     }
     if (record.concept_kind === "rule") {
       const key = record.statement.trim().replace(/\s+/gu, " ").toLowerCase();
-      const normalized = key.replace(/^(?:please\s+|always\s+|must\s+)/u, "").replace(/^(?:never\s+|do not\s+|don't\s+|不要\s*|禁止\s*|严禁\s*)/u, "").replace(/[。.!！]$/u, "");
+      const normalized = key.replace(AFFIRMATIVE_MODIFIER_RE, "").replace(NEGATIVE_MODIFIER_RE, "").replace(/[。.!！]$/u, "");
       const bucket = rules.get(normalized) ?? [];
       bucket.push({ id: record.id, statement: record.statement });
       rules.set(normalized, bucket);
@@ -479,8 +482,8 @@ function checkConceptConsistency(records) {
   for (const [key, bucket] of rules) {
     if (bucket.length < 2)
       continue;
-    const affirmative = bucket.filter((item) => !/^(?:(?:never|do not|don't)\b|(?:不要|禁止|严禁|不得|不能|不可以))/u.test(item.statement.trim().replace(/\s+/gu, " ").toLowerCase()));
-    const negative = bucket.filter((item) => /^(?:(?:never|do not|don't)\b|(?:不要|禁止|严禁|不得|不能|不可以))/u.test(item.statement.trim().replace(/\s+/gu, " ").toLowerCase()));
+    const affirmative = bucket.filter((item) => !NEGATIVE_MODIFIER_RE.test(item.statement.trim().replace(/\s+/gu, " ").toLowerCase()));
+    const negative = bucket.filter((item) => NEGATIVE_MODIFIER_RE.test(item.statement.trim().replace(/\s+/gu, " ").toLowerCase()));
     if (affirmative.length && negative.length) {
       issues.push({ kind: "conflicting_rule", detail: `rules both require and forbid "${key}"`, recordIds: bucket.map((item) => item.id) });
     }
@@ -499,7 +502,7 @@ var STATIC_CODE_PATTERNS = [
   /(?:表|table)\s*[`'"\w.-]+\s*(?:包含|有|字段为|columns?\s*(?:are|include))/iu,
   /(?:类|class|interface)\s+[A-Za-z_][\w.]*\s*(?:继承|实现|extends|implements)\s+[A-Za-z_][\w.]*/iu,
   /(?:接口|路由|endpoint|route)\s*(?:路径|path)?\s*(?:是|为|is)\s*["'`]?(?:GET|POST|PUT|DELETE|PATCH)?\s*\/[\w/{}.-]+/iu,
-  /^(?:本项目|这个项目|该项目|this project|the project)\s*(?:目前)?(?:使用|采用|基于)\s+(?:Spring|React|Vue|TypeScript|Java|Python|Go|MySQL|Redis|Node\.js|Next\.js|Express|FastAPI)\b/iu
+  /(?:^|做法结论[：:]\s*)(?:本项目|这个项目|该项目|this project|the project)\s*(?:目前)?(?:使用|采用|基于)\s+(?:Spring|React|Vue|TypeScript|Java|Python|Go|MySQL|Redis|Node\.js|Next\.js|Express|FastAPI)\b/iu
 ];
 var CONSTRAINT_OR_QUIRK_SIGNAL = /(?:坑|怪癖|quirk|workaround|必须|禁止|严禁|避免|不要|超时|死锁|内存泄漏|兼容|冲突|回滚|失败|报错|排障|根因|约定|取舍|must|never|avoid|bug|crash|gotcha)/iu;
 var TRANSIENT_FLAKE_PATTERN = /(?:ETIMEDOUT|ECONNRESET|EAI_AGAIN|ECONNREFUSED|socket hang up|HTTP\s*50[234]|502 Bad Gateway|503 Service Unavailable|504 Gateway|rate limit|偶发超时|偶发失败|网络抖动|节点抖动|临时网络)/iu;
@@ -561,7 +564,8 @@ function checkWriteRedlines(input) {
   if (SECRET_PATTERN.test(formattedBody)) {
     violations.push({ code: "secret_detected", message: "note contains credential or secret material" });
   }
-  if (isStaticCodeFact(formattedBody)) {
+  const staticTarget = input.sections ? input.sections.conclusion : formattedBody;
+  if (isStaticCodeFact(staticTarget) || input.text.trim() && isStaticCodeFact(input.text)) {
     violations.push({ code: "static_code_fact", message: "static code structure or schema belongs in source code, not durable context" });
   }
   if (isTransientFlake(formattedBody)) {
@@ -715,10 +719,33 @@ function freshnessFactor(updatedAt, nowMs) {
   const ageDays = Math.max(0, (nowMs - ts) / 864e5);
   return Math.max(0.35, Math.pow(0.5, ageDays / 90));
 }
+function readGitHeadShort(repoRoot) {
+  const res = spawnSync("git", ["rev-parse", "--short", "HEAD"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 3e3,
+    windowsHide: true
+  });
+  return res.status === 0 ? res.stdout.trim() : void 0;
+}
+function hasGitPathChanged(repoRoot, fromHead, targetPath) {
+  const res = spawnSync("git", ["diff", "--name-only", `${fromHead}..HEAD`, "--", targetPath], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 3e3,
+    windowsHide: true
+  });
+  return res.status === 0 && res.stdout.trim().length > 0;
+}
+function extractConclusionLine(body) {
+  const match = /^做法结论[：:]\s*(.+)$/mu.exec(body);
+  return match ? match[1].trim() : "";
+}
 function feedbackFactor(entry) {
   const positive = Math.min(0.4, entry.hitCount * 0.05);
   const penalty = Math.min(0.6, entry.failCount * 0.25);
-  return Math.max(0.2, 1 + positive - penalty);
+  const impressionDecay = entry.hitCount === 0 && (entry.impressionCount ?? 0) >= 6 ? 0.25 : 0;
+  return Math.max(0.2, 1 + positive - penalty - impressionDecay);
 }
 var CraftContextStore = class {
   repoRoot;
@@ -794,7 +821,8 @@ var CraftContextStore = class {
   }
   /**
    * Zero-LLM local weighted recall:
-   *   exact scope match > BM25 & tag overlap > verified > freshness * feedback.
+   *   always-top memory > error-fingerprint experience > exact scope / dir note > BM25 & tag overlap.
+   * Strictly isolates foreign `project/*` / `repo/*` scopes unless `allProjects: true`.
    * Returns Top 2-3 notes and writes `.craft/tmp/ctx-session.json` receipt.
    */
   search(query, options = {}) {
@@ -818,18 +846,25 @@ var CraftContextStore = class {
     for (const entry of entries) {
       bm25.add(entry.id, `${entry.scopeTag} ${entry.tags.join(" ")} ${entry.summary} ${entry.member} ${entry.concept} ${entry.scenarioKey ?? ""} ${entry.targetPath ?? ""}`);
     }
-    const bm25Map = new Map(bm25.score(query).map((h) => [h.id, h.score]));
+    const effectiveQuery = query.trim() || (options.errorKey ?? "").trim();
+    const bm25Map = effectiveQuery ? new Map(bm25.score(effectiveQuery).map((h) => [h.id, h.score])) : /* @__PURE__ */ new Map();
     const queryLower = query.toLowerCase();
+    const errorKeyLower = (options.errorKey ?? "").trim().toLowerCase();
     const scored = [];
     for (const entry of entries) {
-      const textScore = bm25Map.get(entry.id) ?? 0;
       const scopeExact = activeScopeTags.has(entry.scopeTag.toLowerCase()) ? 1 : 0;
+      const isForeignProjectScope = /^(?:project|repo)\//u.test(entry.scopeTag.toLowerCase()) && scopeExact === 0;
+      if (isForeignProjectScope && options.allProjects !== true) continue;
+      const textScore = bm25Map.get(entry.id) ?? 0;
       const tagHits = entry.tags.filter((t) => queryLower.includes(t.toLowerCase()) || activeScopeTags.has(t.toLowerCase())).length;
-      const notePathMatch = entry.member === "notes" && entry.targetPath && currentPathNorm ? currentPathNorm === entry.targetPath || currentPathNorm.startsWith(`${entry.targetPath.replace(/\/+$/u, "")}/`) ? 1 : 0 : 0;
+      const notePathMatch = entry.member === "notes" && entry.targetPath ? entry.targetPath === "." || currentPathNorm && (currentPathNorm === entry.targetPath || currentPathNorm.startsWith(`${entry.targetPath.replace(/\/+$/u, "")}/`)) ? 1 : 0 : 0;
       const scenarioMatch = entry.member === "experience" && entry.scenarioKey && queryLower.includes(entry.scenarioKey.toLowerCase()) ? 1 : 0;
-      if (query.trim() && textScore === 0 && scopeExact === 0 && tagHits === 0 && notePathMatch === 0 && scenarioMatch === 0) continue;
-      const base = scopeExact * 12 + notePathMatch * 10 + scenarioMatch * 8 + textScore * 3 + tagHits * 2 + (entry.verified ? 2.5 : 0.5);
-      const finalScore = Number((base * freshnessFactor(entry.updatedAt, nowMs) * feedbackFactor(entry)).toFixed(4));
+      const errorMatch = errorKeyLower && entry.member === "experience" && `${entry.scenarioKey ?? ""} ${entry.tags.join(" ")} ${entry.summary}`.toLowerCase().includes(errorKeyLower) ? 1 : 0;
+      const alwaysTopBoost = entry.alwaysTop === true && entry.member === "memory" ? 1 : 0;
+      if (query.trim() && textScore === 0 && scopeExact === 0 && tagHits === 0 && notePathMatch === 0 && scenarioMatch === 0 && errorMatch === 0 && alwaysTopBoost === 0) continue;
+      const scopePenalty = isForeignProjectScope ? 0.25 : 1;
+      const base = alwaysTopBoost * 15 + errorMatch * 14 + scopeExact * 12 + notePathMatch * 10 + scenarioMatch * 8 + textScore * 3 + tagHits * 2 + (entry.verified ? 2.5 : 0.5);
+      const finalScore = Number((base * scopePenalty * freshnessFactor(entry.updatedAt, nowMs) * feedbackFactor(entry)).toFixed(4));
       scored.push({ entry, body: this.readBody(entry), score: finalScore });
     }
     scored.sort((a, b) => b.score - a.score || a.entry.id.localeCompare(b.entry.id));
@@ -843,6 +878,22 @@ var CraftContextStore = class {
 `,
         "utf8"
       );
+      const byTier = /* @__PURE__ */ new Map();
+      for (const item of selected) {
+        const set = byTier.get(item.entry.scopeTier) ?? /* @__PURE__ */ new Set();
+        set.add(item.entry.id);
+        byTier.set(item.entry.scopeTier, set);
+      }
+      for (const [tier, idSet] of byTier.entries()) {
+        const tierEntries = this.readTierEntries(tier).entries;
+        for (let i = 0; i < tierEntries.length; i += 1) {
+          const item = tierEntries[i];
+          if (idSet.has(item.id)) {
+            tierEntries[i] = { ...item, impressionCount: (item.impressionCount ?? 0) + 1 };
+          }
+        }
+        this.writeTierEntries(tier, tierEntries);
+      }
     }
     return {
       items: selected,
@@ -854,14 +905,20 @@ var CraftContextStore = class {
   findSimilar(tier, scopeTag, tags, summary) {
     const candidates = this.readTierEntries(tier).entries.filter((e) => e.status === "active" || e.status === "stale");
     if (candidates.length === 0) return [];
+    const query = `${tags.join(" ")} ${summary}`.trim();
+    if (!query) return [];
     const bm25 = new Bm25Index();
     for (const entry of candidates) {
-      bm25.add(entry.id, `${entry.scopeTag} ${entry.tags.join(" ")} ${entry.summary}`);
+      bm25.add(entry.id, `${entry.tags.join(" ")} ${entry.summary}`);
     }
-    const query = `${scopeTag} ${tags.join(" ")} ${summary}`;
-    const hits = bm25.score(query).filter((h) => h.score > 0.5).slice(0, 2);
     const byId = new Map(candidates.map((e) => [e.id, e]));
-    return hits.map((h) => byId.get(h.id)).filter(Boolean);
+    const scopeLower = scopeTag.toLowerCase();
+    const hits = bm25.score(query).filter((h) => {
+      const entry = byId.get(h.id);
+      const sameScope = entry.scopeTag.toLowerCase() === scopeLower;
+      return h.score > (sameScope ? 0.5 : 1.2);
+    }).slice(0, 2);
+    return hits.map((h) => byId.get(h.id));
   }
   collectConsistencyWarnings(entry) {
     if (entry.member !== "knowledge" && entry.concept !== "rule" && entry.concept !== "decision") return [];
@@ -916,6 +973,8 @@ var CraftContextStore = class {
       const idx = tierEntries.findIndex((e) => e.id === input.targetId);
       if (idx === -1) return { ok: false, status: "rejected", message: `target note not found: ${input.targetId ?? "(none)"}` };
       const old = tierEntries[idx];
+      const normTargetPath2 = input.targetPath !== void 0 ? input.targetPath.replace(/\\/gu, "/").replace(/^\.\//u, "") : old.targetPath;
+      const sourceHead2 = normTargetPath2 ? readGitHeadShort(this.repoRoot) : void 0;
       const updated = {
         ...old,
         member: input.member,
@@ -928,7 +987,8 @@ var CraftContextStore = class {
         consecutiveFails: 0,
         updatedAt: nowIso,
         ...input.subjectType !== void 0 ? { subjectType: input.subjectType } : {},
-        ...input.targetPath !== void 0 ? { targetPath: input.targetPath.replace(/\\/gu, "/").replace(/^\.\//u, "") } : {},
+        ...input.targetPath !== void 0 ? { targetPath: normTargetPath2 } : {},
+        ...sourceHead2 ? { sourceHead: sourceHead2 } : {},
         ...input.scenarioKey !== void 0 ? { scenarioKey: input.scenarioKey } : {},
         ...input.relations !== void 0 ? { relations: input.relations } : {}
       };
@@ -946,6 +1006,8 @@ var CraftContextStore = class {
     }
     const id = `${input.member.slice(0, 3)}_${createHash3("sha256").update(`${input.scopeTag}|${summaryClean}|${nowIso}`).digest("hex").slice(0, 10)}`;
     const file = `notes/${id}.md`;
+    const normTargetPath = input.targetPath ? input.targetPath.replace(/\\/gu, "/").replace(/^\.\//u, "") : void 0;
+    const sourceHead = normTargetPath ? readGitHeadShort(this.repoRoot) : void 0;
     const created = {
       id,
       member: input.member,
@@ -963,8 +1025,10 @@ var CraftContextStore = class {
       file,
       ...action === "supersede" && input.targetId ? { supersedes: input.targetId, relations: [...input.relations ?? [], { kind: "supersedes", targetId: input.targetId }] } : input.relations?.length ? { relations: input.relations } : {},
       ...input.subjectType ? { subjectType: input.subjectType } : {},
-      ...input.targetPath ? { targetPath: input.targetPath.replace(/\\/gu, "/").replace(/^\.\//u, "") } : {},
-      ...input.scenarioKey ? { scenarioKey: input.scenarioKey } : {}
+      ...normTargetPath ? { targetPath: normTargetPath } : {},
+      ...sourceHead ? { sourceHead } : {},
+      ...input.scenarioKey ? { scenarioKey: input.scenarioKey } : {},
+      ...input.alwaysTop ? { alwaysTop: true } : {}
     };
     if (action === "supersede") {
       const idx = tierEntries.findIndex((e) => e.id === input.targetId);
@@ -983,8 +1047,8 @@ var CraftContextStore = class {
       message: `${action === "supersede" ? "SUPERSEDED" : "CREATED"} | ${created.id} | ${created.summary}`
     };
   }
-  /** Apply hit/fail feedback to all notes recorded in `.craft/tmp/ctx-session.json` once per recall receipt. */
-  feedbackFromSession(outcome, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+  /** Apply hit/fail feedback to notes recorded in `.craft/tmp/ctx-session.json` once per recall receipt. */
+  feedbackFromSession(outcome, nowIso = (/* @__PURE__ */ new Date()).toISOString(), onlyIds) {
     const receiptPath = path2.join(this.repoRoot, ".craft", "tmp", "ctx-session.json");
     if (!fs2.existsSync(receiptPath)) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | no active ctx-session.json receipt" };
@@ -998,7 +1062,11 @@ var CraftContextStore = class {
     if (receipt.consumed === true) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | current session receipt already recorded" };
     }
-    const ids = Array.isArray(receipt.injectedIds) ? [...new Set(receipt.injectedIds.filter((v) => typeof v === "string" && v.trim().length > 0))] : [];
+    let ids = Array.isArray(receipt.injectedIds) ? [...new Set(receipt.injectedIds.filter((v) => typeof v === "string" && v.trim().length > 0))] : [];
+    if (onlyIds && onlyIds.length > 0) {
+      const allow = new Set(onlyIds);
+      ids = ids.filter((id) => allow.has(id));
+    }
     if (ids.length === 0) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | no injected note IDs in session receipt" };
     }
@@ -1008,13 +1076,30 @@ var CraftContextStore = class {
     });
     fs2.writeFileSync(
       receiptPath,
-      `${JSON.stringify({ ...receipt, consumed: true, feedbackOutcome: outcome, feedbackAt: nowIso }, null, 2)}
+      `${JSON.stringify({ ...receipt, consumed: true, feedbackOutcome: outcome, feedbackIds: ids, feedbackAt: nowIso }, null, 2)}
 `,
       "utf8"
     );
     const ok = results.every((r) => r.ok);
     const summary = results.map((r) => r.message).join("\n");
     return { ok, skipped: false, results, message: summary };
+  }
+  /** Apply session feedback automatically from `.craft/tmp/verify-last.json` emitted by `craft-verify`. */
+  feedbackFromVerify(nowIso = (/* @__PURE__ */ new Date()).toISOString(), onlyIds) {
+    const verifyPath = path2.join(this.repoRoot, ".craft", "tmp", "verify-last.json");
+    if (!fs2.existsSync(verifyPath)) {
+      return { ok: true, skipped: true, results: [], message: "FEEDBACK | no verify-last.json outcome found" };
+    }
+    let verifyData;
+    try {
+      verifyData = JSON.parse(fs2.readFileSync(verifyPath, "utf8"));
+    } catch {
+      return { ok: false, skipped: true, results: [], message: "FEEDBACK | malformed verify-last.json" };
+    }
+    if (typeof verifyData.ok !== "boolean") {
+      return { ok: false, skipped: true, results: [], message: "FEEDBACK | verify-last.json missing boolean ok" };
+    }
+    return this.feedbackFromSession(verifyData.ok ? "hit" : "fail", nowIso, onlyIds);
   }
   /** Record hit/fail feedback; 2 consecutive failures automatically downgrade entry to `stale`. */
   feedback(id, outcome, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
@@ -1075,7 +1160,10 @@ var CraftContextStore = class {
         db = new DatabaseSync(dbFile, { readOnly: true });
         const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'records'").all();
         if (tables.length === 0) continue;
-        const rows = db.prepare("SELECT kind, id, payload FROM records ORDER BY version DESC").all();
+        const cols = db.prepare("PRAGMA table_info(records)").all().map((c) => c.name);
+        const payloadCol = cols.includes("payload_json") ? "payload_json" : cols.includes("payload") ? "payload" : null;
+        if (!payloadCol) continue;
+        const rows = db.prepare(`SELECT kind, id, ${payloadCol} AS payload FROM records ORDER BY version DESC`).all();
         const latestSeen = /* @__PURE__ */ new Set();
         for (const row of rows) {
           const mapped = kindMap[row.kind];
@@ -1095,12 +1183,26 @@ var CraftContextStore = class {
             skipped += 1;
             continue;
           }
-          const rawText = String(payload.statement ?? payload.content ?? payload.note ?? payload.summary ?? payload.title ?? "").trim();
+          let rawText = String(payload.statement ?? payload.content ?? payload.note ?? payload.summary ?? payload.title ?? "").trim();
+          if (!rawText && payload.content_ref && typeof payload.content_ref === "object") {
+            const refPath = payload.content_ref.path;
+            if (typeof refPath === "string" && fs2.existsSync(refPath)) {
+              rawText = fs2.readFileSync(refPath, "utf8").replace(/^---[\s\S]*?---/u, "").trim();
+            }
+          }
           if (!rawText) {
             skipped += 1;
             continue;
           }
+          if (/^#\s+/u.test(rawText) && rawText.length > 160) {
+            skipped += 1;
+            continue;
+          }
           const sanitized = sanitizeNoteText(rawText).replace(/\s+/gu, " ").slice(0, 260);
+          if (isStaticCodeFact(sanitized) || isTransientFlake(sanitized)) {
+            skipped += 1;
+            continue;
+          }
           const migratedId = `mig_${createHash3("sha256").update(dedupKey).digest("hex").slice(0, 10)}`;
           if (seenIds.has(migratedId)) {
             skipped += 1;
@@ -1142,18 +1244,164 @@ var CraftContextStore = class {
     if (imported > 0) this.writeTierEntries(targetTier, existing);
     return { imported, skipped, sources: dbCandidates };
   }
-  /** Run read-only Knowledge/Ontology consistency diagnostics across active entries. */
+  /** Read pending troubleshooting experience drafts captured by `craft-verify` after FAIL -> PASS recovery. */
+  readPendingDrafts() {
+    const draftsPath = path2.join(this.repoRoot, ".craft", "tmp", "ctx-drafts.jsonl");
+    if (!fs2.existsSync(draftsPath)) return [];
+    const drafts = [];
+    for (const line of fs2.readFileSync(draftsPath, "utf8").split(/\r?\n/u)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (typeof parsed.headline === "string" && parsed.headline.trim()) {
+          drafts.push({
+            at: typeof parsed.at === "string" ? parsed.at : "",
+            command: typeof parsed.command === "string" ? parsed.command : "",
+            file: typeof parsed.file === "string" ? parsed.file : "unknown",
+            errorType: typeof parsed.errorType === "string" ? parsed.errorType : "unknown_error",
+            headline: parsed.headline,
+            strikes: typeof parsed.strikes === "number" ? parsed.strikes : 1
+          });
+        }
+      } catch {
+      }
+    }
+    return drafts;
+  }
+  /**
+   * Zero-LLM maintenance pass (code-anchored staleness, unused-age decay,
+   * ontology conflict audit, and pending verify-recovery draft summary).
+   */
+  maintain(options = {}) {
+    const staleDays = Math.max(1, options.staleDays ?? 180);
+    const apply = options.apply === true;
+    const nowMs = options.nowMs ?? Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const consistency = this.checkConsistency();
+    const staleCandidates = [];
+    const demotedIds = [];
+    for (const tier of ["team", "local", "global"]) {
+      const entries = this.readTierEntries(tier).entries;
+      const seenSummaryKeys = /* @__PURE__ */ new Set();
+      let mutated = false;
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i];
+        if (entry.status !== "active") continue;
+        let candidate = null;
+        if (entry.tags.includes("migrated") && /^#\s+/u.test(entry.summary)) {
+          candidate = { id: entry.id, scopeTier: tier, reason: "readme_bloat", detail: "migrated Markdown README heading excerpt" };
+        }
+        const summaryKey = `${entry.scopeTag.toLowerCase()}::${entry.summary.trim().toLowerCase()}`;
+        if (!candidate && seenSummaryKeys.has(summaryKey)) {
+          candidate = { id: entry.id, scopeTier: tier, reason: "duplicate_summary", detail: `duplicate summary in ${entry.scopeTag}` };
+        }
+        seenSummaryKeys.add(summaryKey);
+        if (!candidate && tier !== "global" && entry.targetPath) {
+          const absTarget = path2.resolve(this.repoRoot, entry.targetPath);
+          const relCheck = path2.relative(this.repoRoot, absTarget);
+          const insideRepo = relCheck !== "" && !relCheck.startsWith("..") && !path2.isAbsolute(relCheck);
+          if (insideRepo) {
+            if (!fs2.existsSync(absTarget)) {
+              candidate = { id: entry.id, scopeTier: tier, reason: "target_missing", detail: `target path removed: ${entry.targetPath}` };
+            } else if (entry.sourceHead && hasGitPathChanged(this.repoRoot, entry.sourceHead, entry.targetPath)) {
+              candidate = { id: entry.id, scopeTier: tier, reason: "code_changed", detail: `${entry.targetPath} changed since ${entry.sourceHead}` };
+            }
+          }
+        }
+        if (!candidate && entry.hitCount === 0 && (entry.impressionCount ?? 0) >= 10) {
+          candidate = { id: entry.id, scopeTier: tier, reason: "unused_impressions", detail: `injected ${entry.impressionCount} times with 0 hits` };
+        }
+        if (!candidate && entry.hitCount === 0) {
+          const ts = Date.parse(entry.updatedAt);
+          if (Number.isFinite(ts) && (nowMs - ts) / 864e5 >= staleDays) {
+            candidate = { id: entry.id, scopeTier: tier, reason: "aged_unused", detail: `unused for >= ${staleDays} days` };
+          }
+        }
+        if (candidate) {
+          staleCandidates.push(candidate);
+          if (apply) {
+            entries[i] = { ...entry, status: "stale", updatedAt: nowIso };
+            demotedIds.push(entry.id);
+            mutated = true;
+          }
+        }
+      }
+      if (mutated) this.writeTierEntries(tier, entries);
+    }
+    const pendingDrafts = this.readPendingDrafts();
+    return {
+      ok: consistency.issues.length === 0 && staleCandidates.length === 0,
+      applied: apply,
+      activeCount: consistency.activeCount - demotedIds.length,
+      staleCount: consistency.staleCount + demotedIds.length,
+      staleCandidates,
+      demotedIds,
+      consistencyIssues: consistency.issues,
+      pendingDrafts
+    };
+  }
+  /** Distill candidate lessons from pending verify-recovery drafts & active handoff decisions (read-only; never auto-writes). */
+  distill() {
+    const repoScope = `repo/${path2.basename(this.repoRoot).toLowerCase()}`;
+    const seen = /* @__PURE__ */ new Set();
+    const candidates = [];
+    for (const draft of this.readPendingDrafts()) {
+      const key = `draft:${draft.errorType}:${draft.headline}`.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const safeSummary = draft.headline.replace(/"/gu, "'").slice(0, 100);
+      candidates.push({
+        source: "verify_draft",
+        member: "experience",
+        concept: "procedure",
+        summary: safeSummary,
+        detail: `${draft.file} [${draft.errorType}] (cmd: ${draft.command})`,
+        suggestedCommand: `craft-ctx upsert --member experience --kind procedure --scope local --scope-tag ${repoScope} --tags ${draft.errorType} --scenario ${draft.errorType} --summary "${safeSummary}" --conclusion "<root-cause & fix>" --boundary "${draft.file}" --verify "${draft.command || "craft-verify PASS"}" --verified`
+      });
+    }
+    const handoffPath = path2.join(this.repoRoot, ".scratch", "super-code-handoff", "handoff.md");
+    if (fs2.existsSync(handoffPath)) {
+      const raw = fs2.readFileSync(handoffPath, "utf8");
+      const m = /^##\s+Decisions\s*\r?\n([\s\S]*)/mu.exec(raw);
+      if (m) {
+        const section = m[1].split(/\r?\n##\s+/u)[0];
+        for (const line of section.split(/\r?\n/u)) {
+          const item = line.replace(/^\s*[-*]\s+/u, "").trim();
+          if (item.length < 8 || /^[(（].*[)）]$/u.test(item)) continue;
+          const key = `dec:${item}`.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const safeSummary = item.replace(/"/gu, "'").slice(0, 100);
+          candidates.push({
+            source: "handoff_decision",
+            member: "knowledge",
+            concept: "decision",
+            summary: safeSummary,
+            detail: "from active handoff ## Decisions",
+            suggestedCommand: `craft-ctx upsert --member knowledge --kind decision --scope team --scope-tag ${repoScope} --tags decision --summary "${safeSummary}" --conclusion "${safeSummary}" --boundary "${repoScope}" --verify "handoff confirmed" --verified`
+          });
+        }
+      }
+    }
+    return { count: candidates.length, candidates };
+  }
+  /** Run read-only Knowledge/Ontology consistency diagnostics across active entries (summary + conclusion body). */
   checkConsistency() {
     const active = this.loadAllActive(false).entries;
     const allInclStale = this.loadAllActive(true).entries;
     const staleCount = allInclStale.length - active.length;
-    const records = active.map((entry) => ({
-      id: entry.id,
-      concept_kind: entry.concept,
-      statement: entry.summary,
-      subject: entry.tags[0] ?? entry.scopeTag
-    }));
-    const issues = checkConceptConsistency(records);
+    const records = [];
+    for (const entry of active) {
+      const subject = entry.tags[0] ?? entry.scopeTag;
+      records.push({ id: entry.id, concept_kind: entry.concept, statement: entry.summary, subject });
+      const conclusion = extractConclusionLine(this.readBody(entry));
+      if (conclusion && conclusion.toLowerCase() !== entry.summary.trim().toLowerCase()) {
+        records.push({ id: entry.id, concept_kind: entry.concept, statement: conclusion, subject });
+      }
+    }
+    const rawIssues = checkConceptConsistency(records);
+    const issues = rawIssues.map((issue) => ({ ...issue, recordIds: [...new Set(issue.recordIds)] })).filter((issue) => issue.recordIds.length > 1);
     return { ok: issues.length === 0, activeCount: active.length, staleCount, issues };
   }
 };

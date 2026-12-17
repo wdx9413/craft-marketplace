@@ -56,7 +56,7 @@ export function validatePluginSource(pluginDir, name) {
 
 export function syncFromCapability(sourcePluginsRoot, marketplaceRoot, options = {}) {
   const apply = options.apply === true;
-  const components = options.components ?? ["craft-codebase", "craft-super-code", "craft-context", "craft-datasec", "craft-usage"];
+  const components = options.components ?? ["craft-codebase", "craft-super-code", "craft-context", "craft-datasec", "craft-slim", "craft-usage"];
   const errors = [];
   const synced = [];
 

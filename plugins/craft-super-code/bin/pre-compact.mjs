@@ -75,10 +75,8 @@ async function main() {
   if (result.status === 0) {
     log(`\u5DF2\u751F\u6210\u4EA4\u63A5\u6E05\u5355\uFF08\u538B\u7F29\u524D\uFF09`);
     emit({
-      hookSpecificOutput: {
-        hookEventName: "PreCompact",
-        additionalContext: "Super Code: \u538B\u7F29\u524D\u5DF2\u751F\u6210\u4EA4\u63A5\u6E05\u5355 .scratch/super-code-handoff/handoff.md\u3002\u538B\u7F29\u540E\u5148\u8BFB\u5B83\u518D\u7EE7\u7EED\uFF0C\u4E0D\u8981\u4ECE\u96F6\u91CD\u505A\u3002"
-      }
+      continue: true,
+      systemMessage: "Super Code: \u538B\u7F29\u524D\u5DF2\u751F\u6210\u4EA4\u63A5\u6E05\u5355 .scratch/super-code-handoff/handoff.md\u3002\u538B\u7F29\u540E\u5148\u8BFB\u5B83\u518D\u7EE7\u7EED\uFF0C\u4E0D\u8981\u4ECE\u96F6\u91CD\u505A\u3002"
     });
   } else {
     log(`\u751F\u6210\u4EA4\u63A5\u5931\u8D25\uFF08fail-open\uFF09\uFF1A${(result.stderr || "").slice(0, 200)}`);

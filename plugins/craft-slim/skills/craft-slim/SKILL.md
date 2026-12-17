@@ -1,0 +1,16 @@
+---
+name: craft-slim
+description: Zero-dependency live-zone tool output dehydrator (craft-slim) preserving prompt cache and saving raw logs. 实时命令输出脱水降 Token。
+---
+
+# craft-slim
+
+Shrink noisy command outputs (`git diff/log/status`, `rg/grep`, `find/ls`, large JSON, test/build logs) BEFORE they enter context, without touching historical turns (preserving 96%+ prompt cache hit rate).
+
+- On **Antigravity** and **Claude Code**, `craft-slim-hook.mjs` transparently wraps safe single read-only/check commands (disable via `CRAFT_SLIM=off`).
+- Direct / piped usage on all hosts (including **Codex**):
+```bash
+node "<plugin_root>/bin/craft-slim.mjs" -- git diff HEAD
+npm test | node "<plugin_root>/bin/craft-slim.mjs" --hint log
+```
+- Small outputs (`<=80` lines & `<=6000` chars) pass through untouched; compressed outputs save full lossless raw logs under `.craft/tmp/slim/`.

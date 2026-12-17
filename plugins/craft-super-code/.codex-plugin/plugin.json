@@ -1,6 +1,6 @@
 {
   "name": "craft-super-code",
-  "version": "0.29.7",
+  "version": "0.30.0",
   "description": "Manual approval by default, task-scoped auto mode, L1/L2/L3 routing, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
   "author": {
     "name": "wdx9413"
@@ -14,12 +14,24 @@
       "path": "./bin/craft-verify.mjs"
     },
     {
+      "name": "craft-coverage",
+      "path": "./bin/craft-coverage.mjs"
+    },
+    {
       "name": "craft-review",
       "path": "./bin/craft-review.mjs"
     },
     {
       "name": "craft-classify",
       "path": "./bin/craft-classify.mjs"
+    },
+    {
+      "name": "craft-loop",
+      "path": "./bin/craft-loop.mjs"
+    },
+    {
+      "name": "craft-handoff",
+      "path": "./bin/craft-handoff.mjs"
     }
   ],
   "interface": {
