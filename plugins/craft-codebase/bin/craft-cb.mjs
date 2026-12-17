@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // craft-codebase/cli.ts
-import path3 from "node:path";
+import path4 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // ../craft-common/craft-common-base/dist/craft-config.js
@@ -212,10 +212,106 @@ function loadCraftConfig(repoRoot) {
   return normalizeConfig({}, null);
 }
 
+// ../craft-common/craft-common-base/dist/trace.js
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
+var DEFAULT_TRACE_RETENTION_DAYS = 30;
+function detectTraceHost(env = process.env) {
+  const explicit = String(env.CRAFT_TRACE_HOST ?? "").trim().toLowerCase();
+  if (explicit === "claude" || explicit === "codex" || explicit === "antigravity" || explicit === "cli") {
+    return explicit;
+  }
+  if (env.CLAUDE_PLUGIN_ROOT || env.CLAUDECODE)
+    return "claude";
+  if (env.CODEX_SANDBOX || env.CODEX_THREAD_ID)
+    return "codex";
+  if (env.ANTIGRAVITY_DATA_DIR || env.PLUGIN_DATA)
+    return "antigravity";
+  return "cli";
+}
+function resolveTraceDirs(options = {}) {
+  const env = options.env ?? process.env;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path.join(os.homedir(), ".craft-traces");
+  const primaryDir = path.resolve(rawPrimary.startsWith("~/") ? path.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path.join(path.resolve(options.repoRoot), ".craft", "tmp") : null;
+  return { primaryDir, fallbackDir };
+}
+function formatDayUtc(date) {
+  return date.toISOString().slice(0, 10);
+}
+function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs = Date.now()) {
+  const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
+  let removed = 0;
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
+      if (!m)
+        continue;
+      const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
+      if (fileMs < cutoffMs) {
+        fs.rmSync(path.join(dir, name), { force: true });
+        removed += 1;
+      }
+    }
+  } catch {
+    return removed;
+  }
+  return removed;
+}
+function appendJsonl(dir, filename, line, retentionDays, nowMs) {
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path.join(dir, filename);
+    const isNewFile = !fs.existsSync(target);
+    fs.appendFileSync(target, `${line}
+`, { encoding: "utf8", mode: 384 });
+    if (isNewFile)
+      pruneOldTraces(dir, retentionDays, nowMs);
+    return target;
+  } catch {
+    return null;
+  }
+}
+function recordTrace(input, options = {}) {
+  const env = options.env ?? process.env;
+  if (String(env.CRAFT_TRACE ?? "").trim().toLowerCase() === "off") {
+    return { written: false, path: null, event: null };
+  }
+  const now = input.now ?? /* @__PURE__ */ new Date();
+  const repoRoot = input.repoRoot ?? options.repoRoot;
+  const event = {
+    schema: CRAFT_TRACE_SCHEMA,
+    at: now.toISOString(),
+    plugin: input.plugin,
+    cmd: input.cmd,
+    host: input.host ?? detectTraceHost(env),
+    repo: repoRoot ? path.basename(path.resolve(repoRoot)) : "(unknown)",
+    duration_ms: Math.max(0, Math.round(input.durationMs)),
+    outcome: input.outcome,
+    metrics: input.metrics ?? {}
+  };
+  const day = formatDayUtc(now);
+  const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
+  const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
+  const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
+  const line = JSON.stringify(event);
+  const primaryWritten = appendJsonl(primaryDir, `events-${day}.jsonl`, line, retentionDays, now.getTime());
+  if (primaryWritten)
+    return { written: true, path: primaryWritten, event };
+  if (fallbackDir) {
+    const fallbackWritten = appendJsonl(fallbackDir, `trace-${day}.jsonl`, line, retentionDays, now.getTime());
+    if (fallbackWritten)
+      return { written: true, path: fallbackWritten, event };
+  }
+  return { written: false, path: null, event };
+}
+
 // craft-codebase/structural-index.ts
 import { createHash } from "node:crypto";
-import fs from "node:fs";
-import path2 from "node:path";
+import fs2 from "node:fs";
+import path3 from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // ../craft-common/craft-common-base/dist/compact-output.js
@@ -265,9 +361,9 @@ function capOutputLines(lines, maxLines = DEFAULT_MAX_OUTPUT_LINES) {
 }
 
 // craft-codebase/structural-parser.ts
-import path from "node:path";
+import path2 from "node:path";
 function detectLanguage(filePath) {
-  const ext = path.extname(filePath).toLowerCase();
+  const ext = path2.extname(filePath).toLowerCase();
   if (ext === ".java") return "java";
   if (ext === ".ts" || ext === ".tsx" || ext === ".mts" || ext === ".cts") return "typescript";
   if (ext === ".js" || ext === ".jsx" || ext === ".mjs" || ext === ".cjs") return "javascript";
@@ -541,12 +637,12 @@ var StructuralCodebaseIndex = class {
   #db;
   #excludes;
   constructor(repoRoot, options = {}) {
-    this.repoRoot = path2.resolve(repoRoot);
+    this.repoRoot = path3.resolve(repoRoot);
     this.#backend = options.backend ?? defaultStructuralBackend;
     const cfg = loadCraftConfig(this.repoRoot);
     this.#excludes = /* @__PURE__ */ new Set([...DEFAULT_EXCLUDES, ...cfg.codebase.exclude ?? []]);
-    this.dbPath = options.dbPath ?? path2.join(this.repoRoot, ".craft", "cache", "codebase.sqlite");
-    fs.mkdirSync(path2.dirname(this.dbPath), { recursive: true });
+    this.dbPath = options.dbPath ?? path3.join(this.repoRoot, ".craft", "cache", "codebase.sqlite");
+    fs2.mkdirSync(path3.dirname(this.dbPath), { recursive: true });
     this.#db = new DatabaseSync(this.dbPath);
     this.#db.exec(`
       PRAGMA journal_mode = WAL;
@@ -583,24 +679,24 @@ var StructuralCodebaseIndex = class {
     this.#db.close();
   }
   walkSourceFiles(scopeRel) {
-    const startDir = scopeRel ? path2.resolve(this.repoRoot, scopeRel) : this.repoRoot;
-    if (!fs.existsSync(startDir)) return [];
-    const stat = fs.statSync(startDir);
+    const startDir = scopeRel ? path3.resolve(this.repoRoot, scopeRel) : this.repoRoot;
+    if (!fs2.existsSync(startDir)) return [];
+    const stat = fs2.statSync(startDir);
     if (stat.isFile()) {
-      const rel = path2.relative(this.repoRoot, startDir).split(path2.sep).join("/");
+      const rel = path3.relative(this.repoRoot, startDir).split(path3.sep).join("/");
       return detectLanguage(rel) ? [rel] : [];
     }
     const found = [];
     const stack = [startDir];
     while (stack.length > 0) {
       const dir = stack.pop();
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      for (const entry of fs2.readdirSync(dir, { withFileTypes: true })) {
         if (this.#excludes.has(entry.name)) continue;
-        const full = path2.join(dir, entry.name);
+        const full = path3.join(dir, entry.name);
         if (entry.isDirectory()) {
           stack.push(full);
         } else if (entry.isFile() && detectLanguage(entry.name)) {
-          found.push(path2.relative(this.repoRoot, full).split(path2.sep).join("/"));
+          found.push(path3.relative(this.repoRoot, full).split(path3.sep).join("/"));
         }
       }
     }
@@ -622,14 +718,14 @@ var StructuralCodebaseIndex = class {
     this.#db.exec("BEGIN");
     try {
       for (const rel of diskFiles) {
-        const full = path2.join(this.repoRoot, rel);
-        const st = fs.statSync(full);
+        const full = path3.join(this.repoRoot, rel);
+        const st = fs2.statSync(full);
         const existing = getFile.get(rel);
         if (existing && existing.mtime_ms === st.mtimeMs && existing.size === st.size) {
           reused += 1;
           continue;
         }
-        const content = fs.readFileSync(full, "utf8");
+        const content = fs2.readFileSync(full, "utf8");
         const sha = createHash("sha256").update(content, "utf8").digest("hex");
         if (existing && existing.sha256 === sha) {
           upsertFile.run(rel, detectLanguage(rel), st.mtimeMs, st.size, sha);
@@ -670,7 +766,7 @@ var StructuralCodebaseIndex = class {
   }
   /** Command 1: `craft-cb outline <file>` — pipe-delimited skeleton without bodies. */
   outline(fileRel) {
-    const rel = path2.relative(this.repoRoot, path2.resolve(this.repoRoot, fileRel)).split(path2.sep).join("/");
+    const rel = path3.relative(this.repoRoot, path3.resolve(this.repoRoot, fileRel)).split(path3.sep).join("/");
     this.sync(rel);
     const rows = this.#db.prepare(
       "SELECT rel_path, kind, start_line, end_line, signature FROM symbols WHERE rel_path = ? ORDER BY start_line ASC"
@@ -694,12 +790,12 @@ var StructuralCodebaseIndex = class {
   readSlice(spec, maxLines = 150) {
     const match = spec.match(/^(.+):(\d+)-(\d+)$/u);
     if (!match) throw new Error(`read expects <file:start-end>, got: ${spec}`);
-    const rel = path2.relative(this.repoRoot, path2.resolve(this.repoRoot, match[1])).split(path2.sep).join("/");
+    const rel = path3.relative(this.repoRoot, path3.resolve(this.repoRoot, match[1])).split(path3.sep).join("/");
     const reqStart = Math.max(1, Number(match[2]));
     const reqEnd = Math.max(reqStart, Number(match[3]));
-    const fullPath = path2.join(this.repoRoot, rel);
-    if (!fs.existsSync(fullPath)) throw new Error(`file not found: ${rel}`);
-    const lines = fs.readFileSync(fullPath, "utf8").replace(/\r\n/gu, "\n").split("\n");
+    const fullPath = path3.join(this.repoRoot, rel);
+    if (!fs2.existsSync(fullPath)) throw new Error(`file not found: ${rel}`);
+    const lines = fs2.readFileSync(fullPath, "utf8").replace(/\r\n/gu, "\n").split("\n");
     const lang = detectLanguage(rel) ?? "typescript";
     const expandedStart = expandLeadingContext(lines, reqStart, lang);
     const boundedEnd = Math.min(lines.length, reqEnd);
@@ -922,29 +1018,80 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
   if (!cmd || !target) {
     return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact> and <target>" };
   }
+  const started = performance.now();
   const index = new StructuralCodebaseIndex(opts.root);
   try {
     if (cmd === "outline") {
       const lines = index.outline(target);
-      return { exitCode: 0, output: opts.json ? JSON.stringify({ lines }) : lines.join("\n") || "(no symbols)" };
+      const output = opts.json ? JSON.stringify({ lines }) : lines.join("\n") || "(no symbols)";
+      recordTrace({
+        plugin: "craft-codebase",
+        cmd: "outline",
+        outcome: "ok",
+        durationMs: performance.now() - started,
+        repoRoot: opts.root,
+        metrics: { lang: detectLanguage(target) ?? "unknown", output_lines: lines.length, output_chars: output.length }
+      });
+      return { exitCode: 0, output };
     }
     if (cmd === "symbol") {
       const lines = index.symbol(target, opts.positional[2]);
-      return { exitCode: 0, output: opts.json ? JSON.stringify({ lines }) : lines.join("\n") || "(not found)" };
+      const output = opts.json ? JSON.stringify({ lines }) : lines.join("\n") || "(not found)";
+      recordTrace({
+        plugin: "craft-codebase",
+        cmd: "symbol",
+        outcome: "ok",
+        durationMs: performance.now() - started,
+        repoRoot: opts.root,
+        metrics: { output_lines: lines.length, output_chars: output.length }
+      });
+      return { exitCode: 0, output };
     }
     if (cmd === "read") {
       const lines = index.readSlice(target);
-      return { exitCode: 0, output: opts.json ? JSON.stringify({ lines }) : lines.join("\n") };
+      const output = opts.json ? JSON.stringify({ lines }) : lines.join("\n");
+      const filePart = target.split(":")[0] ?? target;
+      recordTrace({
+        plugin: "craft-codebase",
+        cmd: "read",
+        outcome: "ok",
+        durationMs: performance.now() - started,
+        repoRoot: opts.root,
+        metrics: { lang: detectLanguage(filePart) ?? "unknown", output_lines: lines.length, output_chars: output.length }
+      });
+      return { exitCode: 0, output };
     }
     if (cmd === "impact") {
       const res = index.impact(target, { maxItems: opts.maxItems });
-      if (opts.json) return { exitCode: 0, output: JSON.stringify(res) };
       const lines = [...res.lines];
       if (res.escalate) lines.push(`ESCALATE | callers=${res.callerCount} (>5), pause direct edit and upgrade complexity tier`);
-      return { exitCode: 0, output: lines.join("\n") || "(no callers)" };
+      const output = opts.json ? JSON.stringify(res) : lines.join("\n") || "(no callers)";
+      recordTrace({
+        plugin: "craft-codebase",
+        cmd: "impact",
+        outcome: "ok",
+        durationMs: performance.now() - started,
+        repoRoot: opts.root,
+        metrics: {
+          callers: res.callerCount,
+          escalated_gt5: res.escalate,
+          truncated: res.truncated,
+          output_lines: lines.length,
+          output_chars: output.length,
+          lsp_used: false
+        }
+      });
+      return { exitCode: 0, output };
     }
     return { exitCode: 2, output: `craft-cb: unsupported command ${cmd}` };
   } catch (error) {
+    recordTrace({
+      plugin: "craft-codebase",
+      cmd,
+      outcome: "error",
+      durationMs: performance.now() - started,
+      repoRoot: opts.root
+    });
     return { exitCode: 1, output: `craft-cb: ${error instanceof Error ? error.message : String(error)}` };
   } finally {
     index.close();
@@ -972,8 +1119,10 @@ async function runCraftCbAsync(argv, defaultRoot = process.cwd(), broker = new L
   } finally {
     index.close();
   }
-  const lspCfg = lang ? loadCraftConfig(path3.resolve(opts.root)).codebase.lsp?.[lang] : void 0;
+  const lspStarted = performance.now();
+  const lspCfg = lang ? loadCraftConfig(path4.resolve(opts.root)).codebase.lsp?.[lang] : void 0;
   let lspNote;
+  let lspMode = "fallback";
   if (!lang || !lspCfg) {
     lspNote = `[syntactic] LSP not configured for ${lang ?? "unknown"} in .craft/config.yaml`;
   } else {
@@ -982,7 +1131,7 @@ async function runCraftCbAsync(argv, defaultRoot = process.cwd(), broker = new L
         language: lang,
         command: lspCfg.command,
         args: lspCfg.args,
-        cwd: path3.resolve(opts.root),
+        cwd: path4.resolve(opts.root),
         idleTimeoutMs: lspCfg.idleTimeoutMs,
         queryTimeoutMs: lspCfg.queryTimeoutMs
       },
@@ -990,8 +1139,17 @@ async function runCraftCbAsync(argv, defaultRoot = process.cwd(), broker = new L
       { symbol: target }
     );
     broker.dispose();
+    lspMode = res.mode === "lsp" ? "lsp" : "fallback";
     lspNote = res.mode === "lsp" ? `[lsp:${lang}] ${res.items.length} semantic implementation/reference item(s)` : `[syntactic] LSP fallback (${res.reason ?? "unavailable"})`;
   }
+  recordTrace({
+    plugin: "craft-codebase",
+    cmd: "impact-lsp",
+    outcome: lspMode === "lsp" ? "ok" : "skipped",
+    durationMs: performance.now() - lspStarted,
+    repoRoot: opts.root,
+    metrics: { lang: lang ?? "unknown", lsp_used: lspMode === "lsp", lsp_fallback: lspMode !== "lsp" }
+  });
   if (opts.json) {
     const parsed = JSON.parse(base.output);
     return { exitCode: 0, output: JSON.stringify({ ...parsed, lsp: lspNote }) };
@@ -999,7 +1157,7 @@ async function runCraftCbAsync(argv, defaultRoot = process.cwd(), broker = new L
   return { exitCode: 0, output: `${base.output}
 ${lspNote}` };
 }
-var invokedDirectly = Boolean(process.argv[1]) && path3.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+var invokedDirectly = Boolean(process.argv[1]) && path4.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   const result = await runCraftCbAsync(process.argv.slice(2));
   process.stdout.write(`${result.output}

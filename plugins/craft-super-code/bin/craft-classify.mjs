@@ -1,9 +1,107 @@
 #!/usr/bin/env node
 
 // craft-super-code/scripts/classify.mjs
-import fs from "node:fs";
-import path from "node:path";
+import fs2 from "node:fs";
+import path2 from "node:path";
 import { fileURLToPath } from "node:url";
+
+// ../craft-common/craft-common-base/dist/trace.js
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
+var DEFAULT_TRACE_RETENTION_DAYS = 30;
+function detectTraceHost(env = process.env) {
+  const explicit = String(env.CRAFT_TRACE_HOST ?? "").trim().toLowerCase();
+  if (explicit === "claude" || explicit === "codex" || explicit === "antigravity" || explicit === "cli") {
+    return explicit;
+  }
+  if (env.CLAUDE_PLUGIN_ROOT || env.CLAUDECODE)
+    return "claude";
+  if (env.CODEX_SANDBOX || env.CODEX_THREAD_ID)
+    return "codex";
+  if (env.ANTIGRAVITY_DATA_DIR || env.PLUGIN_DATA)
+    return "antigravity";
+  return "cli";
+}
+function resolveTraceDirs(options = {}) {
+  const env = options.env ?? process.env;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path.join(os.homedir(), ".craft-traces");
+  const primaryDir = path.resolve(rawPrimary.startsWith("~/") ? path.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path.join(path.resolve(options.repoRoot), ".craft", "tmp") : null;
+  return { primaryDir, fallbackDir };
+}
+function formatDayUtc(date) {
+  return date.toISOString().slice(0, 10);
+}
+function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs = Date.now()) {
+  const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
+  let removed = 0;
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
+      if (!m)
+        continue;
+      const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
+      if (fileMs < cutoffMs) {
+        fs.rmSync(path.join(dir, name), { force: true });
+        removed += 1;
+      }
+    }
+  } catch {
+    return removed;
+  }
+  return removed;
+}
+function appendJsonl(dir, filename, line, retentionDays, nowMs) {
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path.join(dir, filename);
+    const isNewFile = !fs.existsSync(target);
+    fs.appendFileSync(target, `${line}
+`, { encoding: "utf8", mode: 384 });
+    if (isNewFile)
+      pruneOldTraces(dir, retentionDays, nowMs);
+    return target;
+  } catch {
+    return null;
+  }
+}
+function recordTrace(input, options = {}) {
+  const env = options.env ?? process.env;
+  if (String(env.CRAFT_TRACE ?? "").trim().toLowerCase() === "off") {
+    return { written: false, path: null, event: null };
+  }
+  const now = input.now ?? /* @__PURE__ */ new Date();
+  const repoRoot = input.repoRoot ?? options.repoRoot;
+  const event = {
+    schema: CRAFT_TRACE_SCHEMA,
+    at: now.toISOString(),
+    plugin: input.plugin,
+    cmd: input.cmd,
+    host: input.host ?? detectTraceHost(env),
+    repo: repoRoot ? path.basename(path.resolve(repoRoot)) : "(unknown)",
+    duration_ms: Math.max(0, Math.round(input.durationMs)),
+    outcome: input.outcome,
+    metrics: input.metrics ?? {}
+  };
+  const day = formatDayUtc(now);
+  const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
+  const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
+  const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
+  const line = JSON.stringify(event);
+  const primaryWritten = appendJsonl(primaryDir, `events-${day}.jsonl`, line, retentionDays, now.getTime());
+  if (primaryWritten)
+    return { written: true, path: primaryWritten, event };
+  if (fallbackDir) {
+    const fallbackWritten = appendJsonl(fallbackDir, `trace-${day}.jsonl`, line, retentionDays, now.getTime());
+    if (fallbackWritten)
+      return { written: true, path: fallbackWritten, event };
+  }
+  return { written: false, path: null, event };
+}
+
+// craft-super-code/scripts/classify.mjs
 var UsageError = class extends Error {
 };
 var SCHEMA = "super-code.classify.v1";
@@ -106,21 +204,21 @@ function parseArgs(argv) {
 }
 function exists(p) {
   try {
-    return fs.existsSync(p);
+    return fs2.existsSync(p);
   } catch {
     return false;
   }
 }
 function isDir(p) {
   try {
-    return fs.existsSync(p) && fs.statSync(p).isDirectory();
+    return fs2.existsSync(p) && fs2.statSync(p).isDirectory();
   } catch {
     return false;
   }
 }
 function readJsonSafe(p) {
   try {
-    return JSON.parse(fs.readFileSync(p, "utf8"));
+    return JSON.parse(fs2.readFileSync(p, "utf8"));
   } catch {
     return null;
   }
@@ -144,15 +242,15 @@ function matchesGlobFlexible(file, glob) {
 }
 function hasMarkdown(dir) {
   if (!isDir(dir)) return false;
-  return fs.readdirSync(dir, { withFileTypes: true }).some((entry) => entry.isFile() && /\.md$/i.test(entry.name));
+  return fs2.readdirSync(dir, { withFileTypes: true }).some((entry) => entry.isFile() && /\.md$/i.test(entry.name));
 }
 function scratchHas(scratchRoot, predicate) {
   if (!isDir(scratchRoot)) return false;
-  return fs.readdirSync(scratchRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory()).some((entry) => predicate(path.join(scratchRoot, entry.name)));
+  return fs2.readdirSync(scratchRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory()).some((entry) => predicate(path2.join(scratchRoot, entry.name)));
 }
 function hasConfigWithPrefix(root, prefixes) {
   if (!isDir(root)) return false;
-  return fs.readdirSync(root, { withFileTypes: true }).some((entry) => entry.isFile() && prefixes.some((prefix) => entry.name.startsWith(prefix)));
+  return fs2.readdirSync(root, { withFileTypes: true }).some((entry) => entry.isFile() && prefixes.some((prefix) => entry.name.startsWith(prefix)));
 }
 function topicMatches(keyword, topic) {
   const k = String(keyword).trim().toLowerCase();
@@ -171,22 +269,22 @@ function suggestStage(keywords) {
 function collectSignals(root, options = {}) {
   const files = Array.isArray(options.files) ? options.files : [];
   const keywords = Array.isArray(options.keywords) ? options.keywords : [];
-  const policy = readJsonSafe(path.join(root, ".super-code", "policy.json"));
+  const policy = readJsonSafe(path2.join(root, ".super-code", "policy.json"));
   const stack = policy && policy.stack && typeof policy.stack === "object" && !Array.isArray(policy.stack) ? policy.stack : null;
   const artifacts = {};
   for (const key of ARTIFACT_KEYS) artifacts[key] = false;
-  artifacts["CONTEXT.md"] = exists(path.join(root, "CONTEXT.md"));
-  artifacts["CONTEXT-MAP.md"] = exists(path.join(root, "CONTEXT-MAP.md"));
-  artifacts["docs/adr"] = isDir(path.join(root, "docs", "adr"));
-  artifacts["docs/domain/aggregates.md"] = exists(path.join(root, "docs", "domain", "aggregates.md"));
-  artifacts["docs/data/*.md"] = hasMarkdown(path.join(root, "docs", "data"));
-  const scratchRoot = path.join(root, ".scratch");
-  artifacts[".scratch/*/spec.md"] = scratchHas(scratchRoot, (dir) => exists(path.join(dir, "spec.md")));
-  artifacts[".scratch/*/issues/"] = scratchHas(scratchRoot, (dir) => isDir(path.join(dir, "issues")));
-  const ci = CI_PATHS.some((p) => exists(path.join(root, p)));
-  const pkg = readJsonSafe(path.join(root, "package.json"));
+  artifacts["CONTEXT.md"] = exists(path2.join(root, "CONTEXT.md"));
+  artifacts["CONTEXT-MAP.md"] = exists(path2.join(root, "CONTEXT-MAP.md"));
+  artifacts["docs/adr"] = isDir(path2.join(root, "docs", "adr"));
+  artifacts["docs/domain/aggregates.md"] = exists(path2.join(root, "docs", "domain", "aggregates.md"));
+  artifacts["docs/data/*.md"] = hasMarkdown(path2.join(root, "docs", "data"));
+  const scratchRoot = path2.join(root, ".scratch");
+  artifacts[".scratch/*/spec.md"] = scratchHas(scratchRoot, (dir) => exists(path2.join(dir, "spec.md")));
+  artifacts[".scratch/*/issues/"] = scratchHas(scratchRoot, (dir) => isDir(path2.join(dir, "issues")));
+  const ci = CI_PATHS.some((p) => exists(path2.join(root, p)));
+  const pkg = readJsonSafe(path2.join(root, "package.json"));
   const hasTestScript = Boolean(pkg && pkg.scripts && typeof pkg.scripts.test === "string" && pkg.scripts.test.trim());
-  const tests = TEST_DIRS.some((dir) => isDir(path.join(root, dir))) || hasTestScript || hasConfigWithPrefix(root, TEST_CONFIG_PREFIXES);
+  const tests = TEST_DIRS.some((dir) => isDir(path2.join(root, dir))) || hasTestScript || hasConfigWithPrefix(root, TEST_CONFIG_PREFIXES);
   const policyProtected = Array.isArray(policy?.protectedPaths) ? policy.protectedPaths.filter((p) => typeof p === "string" && p.trim()) : [];
   const protectedPatterns = [.../* @__PURE__ */ new Set([...DEFAULT_PROTECTED, ...policyProtected])];
   const protectedHits = [...new Set(files.filter((file) => protectedPatterns.some((glob) => matchesGlobFlexible(file, glob))))];
@@ -214,7 +312,7 @@ function collectSignals(root, options = {}) {
   if (CORE_ARTIFACTS.some((key) => !artifacts[key])) reasonCodes.push("ARTIFACT_GAP");
   return {
     schema: SCHEMA,
-    root: path.resolve(root),
+    root: path2.resolve(root),
     ok: true,
     stack,
     artifacts,
@@ -263,11 +361,12 @@ function main(argv = process.argv.slice(2)) {
     console.log(usage());
     return 0;
   }
-  const root = path.resolve(options.root);
+  const root = path2.resolve(options.root);
   if (!isDir(root)) {
     console.error(`classify: \u9879\u76EE\u6839\u76EE\u5F55\u4E0D\u5B58\u5728\u6216\u4E0D\u662F\u76EE\u5F55: ${root}`);
     return 2;
   }
+  const started = performance.now();
   const report = collectSignals(root, {
     files: options.files,
     keywords: options.keywords,
@@ -275,11 +374,25 @@ function main(argv = process.argv.slice(2)) {
     publicApiChange: options.publicApiChange,
     stateOrConcurrency: options.stateOrConcurrency
   });
+  recordTrace({
+    plugin: "craft-super-code",
+    cmd: "classify",
+    outcome: "ok",
+    durationMs: performance.now() - started,
+    repoRoot: root,
+    metrics: {
+      tier: report.recommendedTier,
+      file_count: options.files.length,
+      callers: report.callers,
+      impact_escalated: report.escalationRequired,
+      risk_hits: report.riskHits.length
+    }
+  });
   if (options.json) console.log(JSON.stringify(report));
   else console.log(formatText(report));
   return 0;
 }
-var invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+var invokedDirectly = Boolean(process.argv[1]) && path2.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   try {
     process.exitCode = main();

@@ -1,14 +1,110 @@
 #!/usr/bin/env node
 
 // craft-context/cli.ts
-import path2 from "node:path";
+import path3 from "node:path";
 import { fileURLToPath } from "node:url";
 
-// craft-context/context-cli-store.ts
-import { createHash as createHash3 } from "node:crypto";
+// ../craft-common/craft-common-base/dist/trace.js
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
+var DEFAULT_TRACE_RETENTION_DAYS = 30;
+function detectTraceHost(env = process.env) {
+  const explicit = String(env.CRAFT_TRACE_HOST ?? "").trim().toLowerCase();
+  if (explicit === "claude" || explicit === "codex" || explicit === "antigravity" || explicit === "cli") {
+    return explicit;
+  }
+  if (env.CLAUDE_PLUGIN_ROOT || env.CLAUDECODE)
+    return "claude";
+  if (env.CODEX_SANDBOX || env.CODEX_THREAD_ID)
+    return "codex";
+  if (env.ANTIGRAVITY_DATA_DIR || env.PLUGIN_DATA)
+    return "antigravity";
+  return "cli";
+}
+function resolveTraceDirs(options = {}) {
+  const env = options.env ?? process.env;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path.join(os.homedir(), ".craft-traces");
+  const primaryDir = path.resolve(rawPrimary.startsWith("~/") ? path.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path.join(path.resolve(options.repoRoot), ".craft", "tmp") : null;
+  return { primaryDir, fallbackDir };
+}
+function formatDayUtc(date) {
+  return date.toISOString().slice(0, 10);
+}
+function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs = Date.now()) {
+  const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
+  let removed = 0;
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
+      if (!m)
+        continue;
+      const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
+      if (fileMs < cutoffMs) {
+        fs.rmSync(path.join(dir, name), { force: true });
+        removed += 1;
+      }
+    }
+  } catch {
+    return removed;
+  }
+  return removed;
+}
+function appendJsonl(dir, filename, line, retentionDays, nowMs) {
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path.join(dir, filename);
+    const isNewFile = !fs.existsSync(target);
+    fs.appendFileSync(target, `${line}
+`, { encoding: "utf8", mode: 384 });
+    if (isNewFile)
+      pruneOldTraces(dir, retentionDays, nowMs);
+    return target;
+  } catch {
+    return null;
+  }
+}
+function recordTrace(input, options = {}) {
+  const env = options.env ?? process.env;
+  if (String(env.CRAFT_TRACE ?? "").trim().toLowerCase() === "off") {
+    return { written: false, path: null, event: null };
+  }
+  const now = input.now ?? /* @__PURE__ */ new Date();
+  const repoRoot = input.repoRoot ?? options.repoRoot;
+  const event = {
+    schema: CRAFT_TRACE_SCHEMA,
+    at: now.toISOString(),
+    plugin: input.plugin,
+    cmd: input.cmd,
+    host: input.host ?? detectTraceHost(env),
+    repo: repoRoot ? path.basename(path.resolve(repoRoot)) : "(unknown)",
+    duration_ms: Math.max(0, Math.round(input.durationMs)),
+    outcome: input.outcome,
+    metrics: input.metrics ?? {}
+  };
+  const day = formatDayUtc(now);
+  const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
+  const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
+  const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
+  const line = JSON.stringify(event);
+  const primaryWritten = appendJsonl(primaryDir, `events-${day}.jsonl`, line, retentionDays, now.getTime());
+  if (primaryWritten)
+    return { written: true, path: primaryWritten, event };
+  if (fallbackDir) {
+    const fallbackWritten = appendJsonl(fallbackDir, `trace-${day}.jsonl`, line, retentionDays, now.getTime());
+    if (fallbackWritten)
+      return { written: true, path: fallbackWritten, event };
+  }
+  return { written: false, path: null, event };
+}
+
+// craft-context/context-cli-store.ts
+import { createHash as createHash3 } from "node:crypto";
+import fs2 from "node:fs";
+import os2 from "node:os";
+import path2 from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // ../craft-common/craft-common-base/dist/scope-policy.js
@@ -630,42 +726,42 @@ var CraftContextStore = class {
   staleFailThreshold;
   maxItems;
   constructor(repoRoot, options = {}) {
-    this.repoRoot = path.resolve(repoRoot);
+    this.repoRoot = path2.resolve(repoRoot);
     const cfg = loadCraftConfig(this.repoRoot).context;
-    const rawGlobal = options.globalDir ?? process.env.CRAFT_CTX_GLOBAL_DIR ?? cfg.globalDir ?? path.join(os.homedir(), ".craft-context");
-    this.globalDir = path.resolve(rawGlobal.startsWith("~/") ? path.join(os.homedir(), rawGlobal.slice(2)) : rawGlobal);
+    const rawGlobal = options.globalDir ?? process.env.CRAFT_CTX_GLOBAL_DIR ?? cfg.globalDir ?? path2.join(os2.homedir(), ".craft-context");
+    this.globalDir = path2.resolve(rawGlobal.startsWith("~/") ? path2.join(os2.homedir(), rawGlobal.slice(2)) : rawGlobal);
     this.staleFailThreshold = Math.max(1, options.staleFailThreshold ?? cfg.staleFailThreshold ?? 2);
     this.maxItems = Math.max(1, Math.min(3, options.maxItems ?? cfg.maxItems ?? 3));
   }
   tierDir(tier) {
     if (tier === "global") return this.globalDir;
-    return path.join(this.repoRoot, ".craft", "context", tier);
+    return path2.join(this.repoRoot, ".craft", "context", tier);
   }
   readTierEntries(tier) {
     const dir = this.tierDir(tier);
     try {
-      const idxPath = path.join(dir, "index.yaml");
-      if (!fs.existsSync(idxPath)) return { entries: [], accessible: true };
-      return { entries: parseIndexYaml(fs.readFileSync(idxPath, "utf8")), accessible: true };
+      const idxPath = path2.join(dir, "index.yaml");
+      if (!fs2.existsSync(idxPath)) return { entries: [], accessible: true };
+      return { entries: parseIndexYaml(fs2.readFileSync(idxPath, "utf8")), accessible: true };
     } catch {
       return { entries: [], accessible: false };
     }
   }
   writeTierEntries(tier, entries) {
     const dir = this.tierDir(tier);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, "index.yaml"), serializeIndexYaml(entries), "utf8");
+    fs2.mkdirSync(dir, { recursive: true });
+    fs2.writeFileSync(path2.join(dir, "index.yaml"), serializeIndexYaml(entries), "utf8");
   }
   readBody(entry) {
-    const full = path.join(this.tierDir(entry.scopeTier), entry.file);
-    if (!fs.existsSync(full)) return entry.summary;
-    const raw = fs.readFileSync(full, "utf8");
+    const full = path2.join(this.tierDir(entry.scopeTier), entry.file);
+    if (!fs2.existsSync(full)) return entry.summary;
+    const raw = fs2.readFileSync(full, "utf8");
     const parts = raw.split(/^---$/mu);
     return (parts.length >= 3 ? parts.slice(2).join("---") : raw).trim();
   }
   writeNoteFile(entry, body) {
-    const dir = path.join(this.tierDir(entry.scopeTier), "notes");
-    fs.mkdirSync(dir, { recursive: true });
+    const dir = path2.join(this.tierDir(entry.scopeTier), "notes");
+    fs2.mkdirSync(dir, { recursive: true });
     const frontmatter = [
       "---",
       `id: ${entry.id}`,
@@ -680,7 +776,7 @@ var CraftContextStore = class {
       body,
       ""
     ].join("\n");
-    fs.writeFileSync(path.join(this.tierDir(entry.scopeTier), entry.file), frontmatter, "utf8");
+    fs2.writeFileSync(path2.join(this.tierDir(entry.scopeTier), entry.file), frontmatter, "utf8");
   }
   loadAllActive(includeStale = false) {
     const all = [];
@@ -704,9 +800,9 @@ var CraftContextStore = class {
   search(query, options = {}) {
     const limit = Math.max(1, Math.min(3, options.limit ?? this.maxItems));
     const nowMs = options.nowMs ?? Date.now();
-    const currentPathNorm = (options.currentPath ? path.relative(this.repoRoot, path.resolve(this.repoRoot, options.currentPath)) : "").replace(/\\/gu, "/").replace(/^\.\//u, "");
+    const currentPathNorm = (options.currentPath ? path2.relative(this.repoRoot, path2.resolve(this.repoRoot, options.currentPath)) : "").replace(/\\/gu, "/").replace(/^\.\//u, "");
     const activeScopeTags = /* @__PURE__ */ new Set([
-      `repo/${path.basename(this.repoRoot).toLowerCase()}`,
+      `repo/${path2.basename(this.repoRoot).toLowerCase()}`,
       `device/${process.platform}`,
       ...(options.scopeTags ?? []).map((t) => t.toLowerCase())
     ]);
@@ -739,10 +835,10 @@ var CraftContextStore = class {
     scored.sort((a, b) => b.score - a.score || a.entry.id.localeCompare(b.entry.id));
     const selected = scored.slice(0, limit);
     if (selected.length > 0) {
-      const tmpDir = path.join(this.repoRoot, ".craft", "tmp");
-      fs.mkdirSync(tmpDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(tmpDir, "ctx-session.json"),
+      const tmpDir = path2.join(this.repoRoot, ".craft", "tmp");
+      fs2.mkdirSync(tmpDir, { recursive: true });
+      fs2.writeFileSync(
+        path2.join(tmpDir, "ctx-session.json"),
         `${JSON.stringify({ at: new Date(nowMs).toISOString(), query, injectedIds: selected.map((s) => s.entry.id), consumed: false }, null, 2)}
 `,
         "utf8"
@@ -889,13 +985,13 @@ var CraftContextStore = class {
   }
   /** Apply hit/fail feedback to all notes recorded in `.craft/tmp/ctx-session.json` once per recall receipt. */
   feedbackFromSession(outcome, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
-    const receiptPath = path.join(this.repoRoot, ".craft", "tmp", "ctx-session.json");
-    if (!fs.existsSync(receiptPath)) {
+    const receiptPath = path2.join(this.repoRoot, ".craft", "tmp", "ctx-session.json");
+    if (!fs2.existsSync(receiptPath)) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | no active ctx-session.json receipt" };
     }
     let receipt;
     try {
-      receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+      receipt = JSON.parse(fs2.readFileSync(receiptPath, "utf8"));
     } catch {
       return { ok: false, skipped: true, results: [], message: "FEEDBACK | malformed ctx-session.json receipt" };
     }
@@ -910,7 +1006,7 @@ var CraftContextStore = class {
       const res = this.feedback(id, outcome, nowIso);
       return { id, ok: res.ok, demoted: res.demoted, message: res.message };
     });
-    fs.writeFileSync(
+    fs2.writeFileSync(
       receiptPath,
       `${JSON.stringify({ ...receipt, consumed: true, feedbackOutcome: outcome, feedbackAt: nowIso }, null, 2)}
 `,
@@ -954,13 +1050,13 @@ var CraftContextStore = class {
    * `craft_note`, `craft_notes_location`) into `craft-ctx` `index.yaml` + Markdown.
    */
   migrateFromLegacy(legacyDataDir, targetTier = "global") {
-    const rootDir = path.resolve(legacyDataDir);
+    const rootDir = path2.resolve(legacyDataDir);
     const dbCandidates = [
-      path.join(rootDir, "db", "craft.db"),
-      path.join(rootDir, "memory", "memory.db"),
-      path.join(rootDir, "knowledge", "knowledge.db"),
-      path.join(rootDir, "experience", "experience.db")
-    ].filter((p) => fs.existsSync(p));
+      path2.join(rootDir, "db", "craft.db"),
+      path2.join(rootDir, "memory", "memory.db"),
+      path2.join(rootDir, "knowledge", "knowledge.db"),
+      path2.join(rootDir, "experience", "experience.db")
+    ].filter((p) => fs2.existsSync(p));
     const kindMap = {
       memory_ledger: { member: "memory", concept: "preference" },
       knowledge_claim: { member: "knowledge", concept: "rule" },
@@ -1093,7 +1189,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
   let member = "experience";
   let kind = "procedure";
   let scopeTier = "local";
-  let scopeTag = `repo/${path2.basename(path2.resolve(defaultRoot)).toLowerCase()}`;
+  let scopeTag = `repo/${path3.basename(path3.resolve(defaultRoot)).toLowerCase()}`;
   let tags = [];
   let summary = "";
   let conclusion = "";
@@ -1142,11 +1238,27 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
     else if (arg.startsWith("-")) return { exitCode: 2, output: `craft-ctx: unknown option ${arg}` };
     else positional.push(arg);
   }
+  const started = performance.now();
   const store = new CraftContextStore(root, { globalDir });
   if (cmd === "search") {
     const query = positional.join(" ");
     const res = store.search(query, { scopeTags, currentPath: targetPath, limit });
-    return { exitCode: 0, output: json ? JSON.stringify(res, null, 2) : formatSearchResults(res) };
+    const output = json ? JSON.stringify(res, null, 2) : formatSearchResults(res);
+    recordTrace({
+      plugin: "craft-context",
+      cmd: "search",
+      outcome: "ok",
+      durationMs: performance.now() - started,
+      repoRoot: root,
+      metrics: {
+        hit_count: res.items.length,
+        top_score: res.items[0]?.score ?? 0,
+        injected_ids: res.items.map((i) => i.entry.id),
+        output_chars: output.length,
+        global_accessible: res.globalAccessible
+      }
+    });
+    return { exitCode: 0, output };
   }
   if (cmd === "upsert" || cmd === "note") {
     const isNote = cmd === "note";
@@ -1168,6 +1280,20 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
       targetPath,
       scenarioKey
     });
+    recordTrace({
+      plugin: "craft-context",
+      cmd,
+      outcome: res.ok ? "ok" : res.status === "duplicate_check_required" ? "duplicate" : "denied",
+      durationMs: performance.now() - started,
+      repoRoot: root,
+      metrics: {
+        member: isNote ? "notes" : member,
+        action,
+        status: res.status,
+        redline_codes: (res.violations ?? []).map((v) => v.code),
+        conflict_count: res.warnings?.length ?? 0
+      }
+    });
     if (json) return { exitCode: res.ok ? 0 : 1, output: JSON.stringify(res, null, 2) };
     const lines = [res.message];
     if (res.similar?.length) {
@@ -1184,16 +1310,41 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
     }
     if (fromSession) {
       const res2 = store.feedbackFromSession(outcome);
+      const demotedCount = res2.results.filter((r) => r.demoted).length;
+      recordTrace({
+        plugin: "craft-context",
+        cmd: "feedback",
+        outcome: res2.skipped ? "skipped" : demotedCount > 0 ? "stale" : "ok",
+        durationMs: performance.now() - started,
+        repoRoot: root,
+        metrics: { from_session: true, feedback_outcome: outcome, count: res2.results.length, demoted_stale: demotedCount }
+      });
       return { exitCode: res2.ok ? 0 : 1, output: json ? JSON.stringify(res2, null, 2) : res2.message };
     }
     if (!id) {
       return { exitCode: 2, output: "craft-ctx feedback requires --id <ID> or --from-session with --outcome <hit|fail>" };
     }
     const res = store.feedback(id, outcome);
+    recordTrace({
+      plugin: "craft-context",
+      cmd: "feedback",
+      outcome: !res.ok ? "fail" : res.demoted ? "stale" : "ok",
+      durationMs: performance.now() - started,
+      repoRoot: root,
+      metrics: { from_session: false, feedback_outcome: outcome, demoted_stale: res.demoted ? 1 : 0 }
+    });
     return { exitCode: res.ok ? 0 : 1, output: json ? JSON.stringify(res, null, 2) : res.message };
   }
   if (cmd === "check") {
     const res = store.checkConsistency();
+    recordTrace({
+      plugin: "craft-context",
+      cmd: "check",
+      outcome: res.ok ? "ok" : "fail",
+      durationMs: performance.now() - started,
+      repoRoot: root,
+      metrics: { active_count: res.activeCount, stale_count: res.staleCount, issues_count: res.issues.length }
+    });
     if (json) return { exitCode: res.ok ? 0 : 1, output: JSON.stringify(res, null, 2) };
     const lines = [`CHECK | active=${res.activeCount} stale=${res.staleCount} issues=${res.issues.length} \u2014 ${res.ok ? "OK" : "CONFLICTS"}`];
     for (const issue of res.issues) lines.push(`  CONFLICT | ${issue.kind} | ${issue.detail} (${issue.recordIds.join(",")})`);
@@ -1202,6 +1353,14 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
   if (cmd === "migrate") {
     if (!fromDir) return { exitCode: 2, output: "craft-ctx migrate requires --from <legacy_craft_data_dir>" };
     const res = store.migrateFromLegacy(fromDir, scopeTier);
+    recordTrace({
+      plugin: "craft-context",
+      cmd: "migrate",
+      outcome: "ok",
+      durationMs: performance.now() - started,
+      repoRoot: root,
+      metrics: { imported: res.imported, skipped: res.skipped, sources: res.sources.length }
+    });
     return {
       exitCode: 0,
       output: json ? JSON.stringify(res, null, 2) : `MIGRATED | imported=${res.imported} skipped=${res.skipped} sources=${res.sources.length}`
@@ -1209,7 +1368,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
   }
   return { exitCode: 2, output: `craft-ctx: unsupported command ${cmd}` };
 }
-var invokedDirectly = Boolean(process.argv[1]) && path2.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+var invokedDirectly = Boolean(process.argv[1]) && path3.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   const result = runCraftCtx(process.argv.slice(2));
   process.stdout.write(`${result.output}

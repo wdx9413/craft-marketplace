@@ -3,7 +3,105 @@
 // craft-super-code/hooks/bash-guard.mjs
 import { existsSync, readFileSync, writeSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import process from "node:process";
+import process2 from "node:process";
+
+// ../craft-common/craft-common-base/dist/trace.js
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
+var DEFAULT_TRACE_RETENTION_DAYS = 30;
+function detectTraceHost(env = process.env) {
+  const explicit = String(env.CRAFT_TRACE_HOST ?? "").trim().toLowerCase();
+  if (explicit === "claude" || explicit === "codex" || explicit === "antigravity" || explicit === "cli") {
+    return explicit;
+  }
+  if (env.CLAUDE_PLUGIN_ROOT || env.CLAUDECODE)
+    return "claude";
+  if (env.CODEX_SANDBOX || env.CODEX_THREAD_ID)
+    return "codex";
+  if (env.ANTIGRAVITY_DATA_DIR || env.PLUGIN_DATA)
+    return "antigravity";
+  return "cli";
+}
+function resolveTraceDirs(options = {}) {
+  const env = options.env ?? process.env;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path.join(os.homedir(), ".craft-traces");
+  const primaryDir = path.resolve(rawPrimary.startsWith("~/") ? path.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path.join(path.resolve(options.repoRoot), ".craft", "tmp") : null;
+  return { primaryDir, fallbackDir };
+}
+function formatDayUtc(date) {
+  return date.toISOString().slice(0, 10);
+}
+function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs = Date.now()) {
+  const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
+  let removed = 0;
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
+      if (!m)
+        continue;
+      const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
+      if (fileMs < cutoffMs) {
+        fs.rmSync(path.join(dir, name), { force: true });
+        removed += 1;
+      }
+    }
+  } catch {
+    return removed;
+  }
+  return removed;
+}
+function appendJsonl(dir, filename, line, retentionDays, nowMs) {
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path.join(dir, filename);
+    const isNewFile = !fs.existsSync(target);
+    fs.appendFileSync(target, `${line}
+`, { encoding: "utf8", mode: 384 });
+    if (isNewFile)
+      pruneOldTraces(dir, retentionDays, nowMs);
+    return target;
+  } catch {
+    return null;
+  }
+}
+function recordTrace(input, options = {}) {
+  const env = options.env ?? process.env;
+  if (String(env.CRAFT_TRACE ?? "").trim().toLowerCase() === "off") {
+    return { written: false, path: null, event: null };
+  }
+  const now = input.now ?? /* @__PURE__ */ new Date();
+  const repoRoot = input.repoRoot ?? options.repoRoot;
+  const event = {
+    schema: CRAFT_TRACE_SCHEMA,
+    at: now.toISOString(),
+    plugin: input.plugin,
+    cmd: input.cmd,
+    host: input.host ?? detectTraceHost(env),
+    repo: repoRoot ? path.basename(path.resolve(repoRoot)) : "(unknown)",
+    duration_ms: Math.max(0, Math.round(input.durationMs)),
+    outcome: input.outcome,
+    metrics: input.metrics ?? {}
+  };
+  const day = formatDayUtc(now);
+  const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
+  const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
+  const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
+  const line = JSON.stringify(event);
+  const primaryWritten = appendJsonl(primaryDir, `events-${day}.jsonl`, line, retentionDays, now.getTime());
+  if (primaryWritten)
+    return { written: true, path: primaryWritten, event };
+  if (fallbackDir) {
+    const fallbackWritten = appendJsonl(fallbackDir, `trace-${day}.jsonl`, line, retentionDays, now.getTime());
+    if (fallbackWritten)
+      return { written: true, path: fallbackWritten, event };
+  }
+  return { written: false, path: null, event };
+}
+
+// craft-super-code/hooks/bash-guard.mjs
 var STDIN_TIMEOUT_MS = 5e3;
 var GUARDED_TOOLS = /* @__PURE__ */ new Set(["bash", "powershell", "run_command"]);
 var DENY = 2;
@@ -76,21 +174,21 @@ function emit(payload) {
 }
 function readStdin() {
   return new Promise((settle) => {
-    if (process.stdin.isTTY) {
+    if (process2.stdin.isTTY) {
       settle("");
       return;
     }
     let data = "";
     const timer = setTimeout(() => settle(data), STDIN_TIMEOUT_MS);
-    process.stdin.setEncoding("utf8");
-    process.stdin.on("data", (chunk) => {
+    process2.stdin.setEncoding("utf8");
+    process2.stdin.on("data", (chunk) => {
       data += chunk;
     });
-    process.stdin.on("end", () => {
+    process2.stdin.on("end", () => {
       clearTimeout(timer);
       settle(data);
     });
-    process.stdin.on("error", () => {
+    process2.stdin.on("error", () => {
       clearTimeout(timer);
       settle(data);
     });
@@ -302,7 +400,7 @@ function currentBranch(cwd) {
   const run = (args) => {
     try {
       const result = spawnSync("git", args, {
-        cwd: cwd || process.cwd(),
+        cwd: cwd || process2.cwd(),
         encoding: "utf8",
         timeout: 3e3,
         windowsHide: true
@@ -654,7 +752,7 @@ function commandOf(toolInput, toolName) {
   return "";
 }
 function decide(input, options = {}) {
-  const env = options.env || process.env;
+  const env = options.env || process2.env;
   const isAntigravity = options.host === "antigravity" || input?.hookEventName === "PreToolUse" || Boolean(input?.toolCall);
   const allowPayload = () => isAntigravity ? {} : { continue: true };
   const mode = String(env.SC_BASH_GUARD ?? "").trim().toLowerCase();
@@ -678,20 +776,33 @@ function decide(input, options = {}) {
     log(`${toolName}: \u65E0\u547D\u4EE4\u5185\u5BB9\uFF0C\u653E\u884C`);
     return allowPayload();
   }
-  const cwd = input?.cwd || options.root || process.cwd();
+  const started = performance.now();
+  const cwd = input?.cwd || options.root || process2.cwd();
   const verdict = inspect(command, cwd);
+  const host = isAntigravity ? "antigravity" : void 0;
   if (!verdict) {
     log(`${toolName}: \u547D\u4EE4\u5B89\u5168\uFF0C\u653E\u884C`);
+    recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", host, outcome: "ok", durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "allow", tool: toolName.toLowerCase() } }, { env });
     return allowPayload();
   }
   if (verdict.level === "ask" && mode === "deny-only") {
     log(`SC_BASH_GUARD=deny-only\uFF1Aask \u964D\u7EA7\u653E\u884C\uFF08${verdict.reason}\uFF09`);
+    recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", host, outcome: "ok", durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "allow_deny_only", tool: toolName.toLowerCase() } }, { env });
     return allowPayload();
   }
   const snippet = truncate(command.replace(/\s+/g, " ").trim(), 200);
   const label = verdict.level === "deny" ? "\u5DF2\u62D2\u7EDD\u9AD8\u5371\u547D\u4EE4" : "\u7834\u574F\u6027\u547D\u4EE4\u9700\u8981\u786E\u8BA4";
   const reason = `Super Code bash-guard: ${label}\uFF08${verdict.reason}\uFF09\u3002\u547D\u4EE4\uFF1A${snippet}` + (verdict.level === "deny" ? " \u5DF2\u963B\u65AD\uFF1B\u5982\u786E\u5C5E\u9700\u8981\uFF0C\u8BF7\u7F29\u5C0F\u5230\u5177\u4F53\u5B50\u76EE\u5F55\u5E76\u8BF4\u660E\u7406\u7531\u3002" : " \u8BF7\u786E\u8BA4\u662F\u5426\u771F\u7684\u6267\u884C\u3002");
   log(`${verdict.level.toUpperCase()} ${label}: ${verdict.reason} :: ${snippet}`);
+  recordTrace({
+    plugin: "craft-super-code",
+    cmd: "bash-guard",
+    host,
+    outcome: verdict.level === "deny" ? "denied" : "asked",
+    durationMs: performance.now() - started,
+    repoRoot: cwd,
+    metrics: { decision: verdict.level, tool: toolName.toLowerCase() }
+  }, { env });
   if (isAntigravity) {
     return { decision: verdict.level, reason };
   }
@@ -706,10 +817,10 @@ function decide(input, options = {}) {
 async function main() {
   let options;
   try {
-    options = parseArgs(process.argv);
+    options = parseArgs(process2.argv);
   } catch (error) {
     log(error instanceof UsageError ? error.message : String(error));
-    process.exitCode = 2;
+    process2.exitCode = 2;
     return;
   }
   if (options.help) {

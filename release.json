@@ -1,10 +1,10 @@
 {
   "marketplace": "craft-marketplace",
-  "version": "0.29.1",
+  "version": "0.29.2",
   "source_repository": "https://github.com/wdx9413/craft.git",
   "source_commit": "6891e0be776906c906df1e75a8bfc290034ad6fd",
   "source_state": "committed",
-  "source_note": "v0.29.1 tri-host CLI plugins synchronized from committed craft-capability (ccb9d9594ce4d31c4807a944aaf6387ba3b48e36) and craft-common (0da6327104122dbda5ff3f695a1a3f629a023b8a).",
+  "source_note": "v0.29.2 tri-host CLI plugins synchronized from committed craft-capability (2504761b2328212a77e52e9de9f2ab08dfe14fec) and craft-common (dc67f24a9fdc564efb342492d6769af38eb7c172).",
   "components": [
     "craft-codebase",
     "craft-context",
@@ -31,12 +31,12 @@
     {
       "name": "craft-capability",
       "repository": "https://github.com/wdx9413/craft-capability.git",
-      "commit": "ccb9d9594ce4d31c4807a944aaf6387ba3b48e36"
+      "commit": "2504761b2328212a77e52e9de9f2ab08dfe14fec"
     },
     {
       "name": "craft-common",
       "repository": "https://github.com/wdx9413/craft-common.git",
-      "commit": "0da6327104122dbda5ff3f695a1a3f629a023b8a"
+      "commit": "dc67f24a9fdc564efb342492d6769af38eb7c172"
     }
   ],
   "registry_lock_sha256": "8548f41eb110b73d83286fe08c50a37d1bcf9f93caf56530d2152f8a53c7390d",
@@ -18047,23 +18047,23 @@
   "cli_plugins": {
     "craft-codebase": {
       "files": 5,
-      "payload_digest": "7d578d712a985f0595215a37d4a01a2b1c419fefffb94ded3be6602f1b0dca53"
+      "payload_digest": "0b9d9f08416084209eef689e81009d0d15aad6f2c2843cc5f0bd7636200f2b4d"
     },
     "craft-context": {
       "files": 9,
-      "payload_digest": "4a758902040eb287580d3bccb2195f05cf97461ff7109d761db75901025249f5"
+      "payload_digest": "d1254905e0fa3459bd61c6869d420455cddef62c5445e3e81a0d8b840f8ccec4"
     },
     "craft-datasec": {
       "files": 8,
-      "payload_digest": "95ec54a28f0c6efe3133ccbd59aa5d789d29ef1d03da31e72b3241699751fc1e"
+      "payload_digest": "af92057f579a4c45d174483050cc5c6fcec5e08ae7edf2b6c0e9272c4957b9ae"
     },
     "craft-super-code": {
       "files": 13,
-      "payload_digest": "d9fa165d605623372b3f0e2c8fec01fb48d45718c306c731cc8ad17c0024d75f"
+      "payload_digest": "e263f8d5e421954f86aec3a55fc2cf083ebaddfc68bb98ae48f4e079903f3477"
     },
     "craft-usage": {
       "files": 5,
-      "payload_digest": "881354310b03d2bd5a3e5636eb9864d3562eb1c51cefb4b8e45c2df2f968a010"
+      "payload_digest": "ee11b8919a8994bdf3daa61449ab1a948729506875ee37d329b4e5f4b8585429"
     }
   }
 }
