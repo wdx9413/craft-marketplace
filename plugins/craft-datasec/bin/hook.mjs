@@ -5,6 +5,102 @@ import { homedir } from "node:os";
 import { extname as extname2, join as join3, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// ../craft-common/craft-common-base/dist/trace.js
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
+var DEFAULT_TRACE_RETENTION_DAYS = 30;
+function detectTraceHost(env = process.env) {
+  const explicit = String(env.CRAFT_TRACE_HOST ?? "").trim().toLowerCase();
+  if (explicit === "claude" || explicit === "codex" || explicit === "antigravity" || explicit === "cli") {
+    return explicit;
+  }
+  if (env.CLAUDE_PLUGIN_ROOT || env.CLAUDECODE)
+    return "claude";
+  if (env.CODEX_SANDBOX || env.CODEX_THREAD_ID)
+    return "codex";
+  if (env.ANTIGRAVITY_DATA_DIR || env.PLUGIN_DATA)
+    return "antigravity";
+  return "cli";
+}
+function resolveTraceDirs(options = {}) {
+  const env = options.env ?? process.env;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path.join(os.homedir(), ".craft-traces");
+  const primaryDir = path.resolve(rawPrimary.startsWith("~/") ? path.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path.join(path.resolve(options.repoRoot), ".craft", "tmp") : null;
+  return { primaryDir, fallbackDir };
+}
+function formatDayUtc(date) {
+  return date.toISOString().slice(0, 10);
+}
+function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs = Date.now()) {
+  const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
+  let removed = 0;
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
+      if (!m)
+        continue;
+      const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
+      if (fileMs < cutoffMs) {
+        fs.rmSync(path.join(dir, name), { force: true });
+        removed += 1;
+      }
+    }
+  } catch {
+    return removed;
+  }
+  return removed;
+}
+function appendJsonl(dir, filename, line, retentionDays, nowMs) {
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path.join(dir, filename);
+    const isNewFile = !fs.existsSync(target);
+    fs.appendFileSync(target, `${line}
+`, { encoding: "utf8", mode: 384 });
+    if (isNewFile)
+      pruneOldTraces(dir, retentionDays, nowMs);
+    return target;
+  } catch {
+    return null;
+  }
+}
+function recordTrace(input, options = {}) {
+  const env = options.env ?? process.env;
+  if (String(env.CRAFT_TRACE ?? "").trim().toLowerCase() === "off") {
+    return { written: false, path: null, event: null };
+  }
+  const now = input.now ?? /* @__PURE__ */ new Date();
+  const repoRoot = input.repoRoot ?? options.repoRoot;
+  const event = {
+    schema: CRAFT_TRACE_SCHEMA,
+    at: now.toISOString(),
+    plugin: input.plugin,
+    cmd: input.cmd,
+    host: input.host ?? detectTraceHost(env),
+    repo: repoRoot ? path.basename(path.resolve(repoRoot)) : "(unknown)",
+    duration_ms: Math.max(0, Math.round(input.durationMs)),
+    outcome: input.outcome,
+    metrics: input.metrics ?? {}
+  };
+  const day = formatDayUtc(now);
+  const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
+  const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
+  const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
+  const line = JSON.stringify(event);
+  const primaryWritten = appendJsonl(primaryDir, `events-${day}.jsonl`, line, retentionDays, now.getTime());
+  if (primaryWritten)
+    return { written: true, path: primaryWritten, event };
+  if (fallbackDir) {
+    const fallbackWritten = appendJsonl(fallbackDir, `trace-${day}.jsonl`, line, retentionDays, now.getTime());
+    if (fallbackWritten)
+      return { written: true, path: fallbackWritten, event };
+  }
+  return { written: false, path: null, event };
+}
+
 // craft-datasec/hook.ts
 import { mkdirSync as mkdirSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { extname, join as join2 } from "node:path";
@@ -117,13 +213,13 @@ function isPrivateFile(stat, platform = process.platform, uid = process.getuid?.
   if (!stat.isFile()) return false;
   return platform === "win32" || (stat.mode & 63) === 0 && stat.uid === uid;
 }
-function privateDirectory(path) {
-  mkdirSync(path, { recursive: true, mode: 448 });
-  const stat = lstatSync(path);
+function privateDirectory(path2) {
+  mkdirSync(path2, { recursive: true, mode: 448 });
+  const stat = lstatSync(path2);
   if (!isPrivateDirectory(stat)) throw new Error("Unsafe vault directory");
 }
-function openPrivate(path, flags = constants.O_RDONLY) {
-  const fd = openSync(path, flags | constants.O_NOFOLLOW, 384);
+function openPrivate(path2, flags = constants.O_RDONLY) {
+  const fd = openSync(path2, flags | constants.O_NOFOLLOW, 384);
   try {
     const stat = fstatSync(fd);
     if (!isPrivateFile(stat)) throw new Error("Unsafe vault file");
@@ -133,8 +229,8 @@ function openPrivate(path, flags = constants.O_RDONLY) {
     throw error;
   }
 }
-function readPrivate(path) {
-  const fd = openPrivate(path);
+function readPrivate(path2) {
+  const fd = openPrivate(path2);
   try {
     return readFileSync(fd);
   } finally {
@@ -206,12 +302,12 @@ function sweep(root, now = Date.now()) {
   }
   for (const entry of entries) {
     if (entry.startsWith(".")) continue;
-    const path = join(root, entry);
+    const path2 = join(root, entry);
     try {
-      const stat = lstatSync(path);
+      const stat = lstatSync(path2);
       if (!stat.isDirectory() || stat.isSymbolicLink() || now - stat.mtimeMs < TTL_MS) continue;
       if (!isPrivateDirectory(stat)) continue;
-      rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      rmSync(path2, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
     } catch {
     }
   }
@@ -665,6 +761,7 @@ function handleAntigravityEvent(event, payload, root, rules, mode) {
   return {};
 }
 function runDataSecCli(args, raw, env = process.env) {
+  const started = performance.now();
   const host = args[0];
   const event = args[1];
   const root = env.CRAFT_DATASEC_DIR ?? join3(homedir(), ".craft-datasec");
@@ -677,10 +774,28 @@ function runDataSecCli(args, raw, env = process.env) {
       const parsed = JSON.parse(raw.trim() || "{}");
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid payload");
       const out = handleAntigravityEvent(event, parsed, root, DEFAULT_RULES, mode);
+      const decision = out.decision === "deny" ? "denied" : out.decision === "ask" ? "asked" : "ok";
+      recordTrace({
+        plugin: "craft-datasec",
+        cmd: event,
+        host: "antigravity",
+        outcome: decision,
+        durationMs: performance.now() - started,
+        repoRoot: typeof parsed.cwd === "string" ? parsed.cwd : void 0,
+        metrics: { mode, decision: out.decision ?? "allow" }
+      }, { env });
       return { exitCode: 0, stdout: `${JSON.stringify(out)}
 ` };
     } catch {
       const fallback = event === "PreToolUse" ? { decision: "deny", reason: FAILURE } : {};
+      recordTrace({
+        plugin: "craft-datasec",
+        cmd: event,
+        host: "antigravity",
+        outcome: "error",
+        durationMs: performance.now() - started,
+        metrics: { mode, decision: event === "PreToolUse" ? "deny" : "allow" }
+      }, { env });
       return { exitCode: 0, stdout: `${JSON.stringify(fallback)}
 ` };
     }
@@ -697,10 +812,29 @@ function runDataSecCli(args, raw, env = process.env) {
     if (input === null || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid event");
     const effectiveMode = event === "SessionEnd" ? "silent" : mode;
     const output = handleHook(host, event, input, root, DEFAULT_RULES, effectiveMode);
+    const hso = output.hookSpecificOutput;
+    const perm = typeof hso?.permissionDecision === "string" ? hso.permissionDecision : typeof output.decision === "string" ? output.decision : "";
+    const outcome = perm === "deny" || perm === "block" ? "denied" : perm === "ask" ? "asked" : "ok";
+    recordTrace({
+      plugin: "craft-datasec",
+      cmd: event,
+      host,
+      outcome,
+      durationMs: performance.now() - started,
+      metrics: { mode: effectiveMode, decision: perm || (hso?.updatedToolOutput !== void 0 ? "redacted" : "allow") }
+    }, { env });
     return { exitCode: 0, stdout: `${JSON.stringify(output)}
 ` };
   } catch {
     const fallback = event === "PostToolUse" ? { ...hidden(host, FAILURE, blankResult(input?.tool_response ?? null)), ...host === "claude" ? { continue: false, stopReason: FAILURE } : {} } : handleHook(host, event, {}, "", [], "silent");
+    recordTrace({
+      plugin: "craft-datasec",
+      cmd: event,
+      host,
+      outcome: "error",
+      durationMs: performance.now() - started,
+      metrics: { mode, decision: "fail_closed" }
+    }, { env });
     return { exitCode: 0, stdout: `${JSON.stringify(fallback)}
 ` };
   }

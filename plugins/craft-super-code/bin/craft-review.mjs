@@ -2,7 +2,7 @@
 
 // craft-super-code/scripts/craft-review.mjs
 import { spawnSync } from "node:child_process";
-import path from "node:path";
+import path2 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // ../craft-common/craft-common-base/dist/craft-config.js
@@ -213,6 +213,102 @@ function loadCraftConfig(repoRoot) {
   return normalizeConfig({}, null);
 }
 
+// ../craft-common/craft-common-base/dist/trace.js
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
+var DEFAULT_TRACE_RETENTION_DAYS = 30;
+function detectTraceHost(env = process.env) {
+  const explicit = String(env.CRAFT_TRACE_HOST ?? "").trim().toLowerCase();
+  if (explicit === "claude" || explicit === "codex" || explicit === "antigravity" || explicit === "cli") {
+    return explicit;
+  }
+  if (env.CLAUDE_PLUGIN_ROOT || env.CLAUDECODE)
+    return "claude";
+  if (env.CODEX_SANDBOX || env.CODEX_THREAD_ID)
+    return "codex";
+  if (env.ANTIGRAVITY_DATA_DIR || env.PLUGIN_DATA)
+    return "antigravity";
+  return "cli";
+}
+function resolveTraceDirs(options = {}) {
+  const env = options.env ?? process.env;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path.join(os.homedir(), ".craft-traces");
+  const primaryDir = path.resolve(rawPrimary.startsWith("~/") ? path.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path.join(path.resolve(options.repoRoot), ".craft", "tmp") : null;
+  return { primaryDir, fallbackDir };
+}
+function formatDayUtc(date) {
+  return date.toISOString().slice(0, 10);
+}
+function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs = Date.now()) {
+  const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
+  let removed = 0;
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
+      if (!m)
+        continue;
+      const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
+      if (fileMs < cutoffMs) {
+        fs.rmSync(path.join(dir, name), { force: true });
+        removed += 1;
+      }
+    }
+  } catch {
+    return removed;
+  }
+  return removed;
+}
+function appendJsonl(dir, filename, line, retentionDays, nowMs) {
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path.join(dir, filename);
+    const isNewFile = !fs.existsSync(target);
+    fs.appendFileSync(target, `${line}
+`, { encoding: "utf8", mode: 384 });
+    if (isNewFile)
+      pruneOldTraces(dir, retentionDays, nowMs);
+    return target;
+  } catch {
+    return null;
+  }
+}
+function recordTrace(input, options = {}) {
+  const env = options.env ?? process.env;
+  if (String(env.CRAFT_TRACE ?? "").trim().toLowerCase() === "off") {
+    return { written: false, path: null, event: null };
+  }
+  const now = input.now ?? /* @__PURE__ */ new Date();
+  const repoRoot = input.repoRoot ?? options.repoRoot;
+  const event = {
+    schema: CRAFT_TRACE_SCHEMA,
+    at: now.toISOString(),
+    plugin: input.plugin,
+    cmd: input.cmd,
+    host: input.host ?? detectTraceHost(env),
+    repo: repoRoot ? path.basename(path.resolve(repoRoot)) : "(unknown)",
+    duration_ms: Math.max(0, Math.round(input.durationMs)),
+    outcome: input.outcome,
+    metrics: input.metrics ?? {}
+  };
+  const day = formatDayUtc(now);
+  const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
+  const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
+  const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
+  const line = JSON.stringify(event);
+  const primaryWritten = appendJsonl(primaryDir, `events-${day}.jsonl`, line, retentionDays, now.getTime());
+  if (primaryWritten)
+    return { written: true, path: primaryWritten, event };
+  if (fallbackDir) {
+    const fallbackWritten = appendJsonl(fallbackDir, `trace-${day}.jsonl`, line, retentionDays, now.getTime());
+    if (fallbackWritten)
+      return { written: true, path: fallbackWritten, event };
+  }
+  return { written: false, path: null, event };
+}
+
 // ../craft-common/craft-common-settings/dist/settings-source.js
 import { existsSync as existsSync8, readFileSync as readFileSync6 } from "node:fs";
 import { readFile as readFile2 } from "node:fs/promises";
@@ -221,7 +317,7 @@ import { readFile as readFile2 } from "node:fs/promises";
 import { closeSync as closeSync3, constants as constants3, existsSync as existsSync7, fstatSync as fstatSync3, fsyncSync as fsyncSync3, lstatSync as lstatSync6, mkdirSync as mkdirSync7, openSync as openSync3, readFileSync as readFileSync5, readdirSync as readdirSync2, realpathSync as realpathSync2, renameSync as renameSync2, statSync as statSync2, unlinkSync as unlinkSync4, writeFileSync as writeFileSync4 } from "node:fs";
 import { createHash as createHash6, randomUUID as randomUUID4 } from "node:crypto";
 import { backup, DatabaseSync as DatabaseSync4 } from "node:sqlite";
-import { performance } from "node:perf_hooks";
+import { performance as performance2 } from "node:perf_hooks";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 // ../craft-common/craft-common-store-local/dist/store-migrations.js
@@ -248,11 +344,11 @@ async function renamePrivateJsonWithRetry(from, to) {
     }
   }
 }
-async function atomicPrivateJson(path2, value, platform = process.platform) {
+async function atomicPrivateJson(path3, value, platform = process.platform) {
   const content = `${JSON.stringify(value, null, 2)}
 `;
-  await mkdir(dirname(path2), { recursive: true });
-  const temporary = `${path2}.${process.pid}.${randomUUID()}.tmp`;
+  await mkdir(dirname(path3), { recursive: true });
+  const temporary = `${path3}.${process.pid}.${randomUUID()}.tmp`;
   const handle = await open(temporary, "wx", 384);
   try {
     try {
@@ -266,7 +362,7 @@ async function atomicPrivateJson(path2, value, platform = process.platform) {
       throw writeError;
     }
     await handle.close();
-    await renamePrivateJsonWithRetry(temporary, path2);
+    await renamePrivateJsonWithRetry(temporary, path3);
   } catch (error) {
     try {
       await unlink(temporary);
@@ -277,7 +373,7 @@ async function atomicPrivateJson(path2, value, platform = process.platform) {
     throw error;
   }
   if (platform !== "win32")
-    await chmod(path2, 384);
+    await chmod(path3, 384);
 }
 
 // ../craft-common/craft-common-store-local/dist/content-store.js
@@ -612,9 +708,12 @@ async function defaultTransport(endpoint, packet) {
   return String(data?.choices?.[0]?.message?.content || "").trim();
 }
 async function runReview(options, deps = {}) {
-  const repoRoot = path.resolve(options.root);
+  const started = performance.now();
+  const repoRoot = path2.resolve(options.root);
   const diff = deps.diff !== void 0 ? deps.diff : collectUnifiedDiff(repoRoot, options);
+  const diffLines = diff ? diff.split("\n").length : 0;
   if (!diff.trim()) {
+    recordTrace({ plugin: "craft-super-code", cmd: "review", outcome: "skipped", durationMs: performance.now() - started, repoRoot, metrics: { diff_lines: 0, verdict: "LGTM" } });
     return { exitCode: 0, verdict: "LGTM", text: "LGTM (empty diff)", redactionCount: 0 };
   }
   const craftCfg = loadCraftConfig(repoRoot).review;
@@ -624,6 +723,14 @@ async function runReview(options, deps = {}) {
     maxDiffBytes: craftCfg.maxDiffBytes ?? DEFAULT_MAX_DIFF_BYTES
   });
   if (options.dryRun) {
+    recordTrace({
+      plugin: "craft-super-code",
+      cmd: "review",
+      outcome: "ok",
+      durationMs: performance.now() - started,
+      repoRoot,
+      metrics: { diff_lines: diffLines, redaction_count: packet.redactionCount, truncated: packet.truncated, dry_run: true, verdict: "DRY_RUN" }
+    });
     return {
       exitCode: 0,
       verdict: "DRY_RUN",
@@ -637,6 +744,14 @@ ${packet.userPrompt}`
   }
   const endpoint = deps.endpoint !== void 0 ? deps.endpoint : resolveReviewModel(repoRoot, options.model);
   if (!endpoint) {
+    recordTrace({
+      plugin: "craft-super-code",
+      cmd: "review",
+      outcome: "error",
+      durationMs: performance.now() - started,
+      repoRoot,
+      metrics: { diff_lines: diffLines, verdict: "UNCONFIGURED" }
+    });
     return {
       exitCode: 2,
       verdict: "UNCONFIGURED",
@@ -647,6 +762,20 @@ ${packet.userPrompt}`
   const transport = deps.transport ?? defaultTransport;
   const reply = await transport(endpoint, packet);
   const isLgtm = /^LGTM\b/u.test(reply.trim());
+  recordTrace({
+    plugin: "craft-super-code",
+    cmd: "review",
+    outcome: isLgtm ? "ok" : "fail",
+    durationMs: performance.now() - started,
+    repoRoot,
+    metrics: {
+      diff_lines: diffLines,
+      redaction_count: packet.redactionCount,
+      truncated: packet.truncated,
+      model: endpoint.model,
+      verdict: isLgtm ? "LGTM" : "FINDINGS"
+    }
+  });
   return {
     exitCode: isLgtm ? 0 : 1,
     verdict: isLgtm ? "LGTM" : "FINDINGS",
@@ -673,7 +802,7 @@ async function main(argv = process.argv.slice(2)) {
 `);
   return result.exitCode;
 }
-var invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+var invokedDirectly = Boolean(process.argv[1]) && path2.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   process.exitCode = await main();
 }
