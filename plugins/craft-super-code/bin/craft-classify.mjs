@@ -214,6 +214,9 @@ function parseArgs(argv) {
       case "--state-or-concurrency":
         args.stateOrConcurrency = true;
         break;
+      case "--approve-plan":
+        args.approvePlan = true;
+        break;
       case "--help":
       case "-h":
         args.help = true;
@@ -225,6 +228,9 @@ function parseArgs(argv) {
   }
   if (args.gate !== "acceptance" && (args["verify-exit"] || args["review-verdict"])) {
     throw new UsageError("check results require --gate acceptance");
+  }
+  if (args.approvePlan && args.gate !== "plan") {
+    throw new UsageError("--approve-plan requires --gate plan");
   }
   return args;
 }
@@ -389,6 +395,26 @@ function formatText(report) {
   if (report.action) lines.push(`action: ${report.action}`);
   return lines.join("\n");
 }
+function persistTaskGate(root, report, options) {
+  try {
+    const tmpDir = path2.join(root, ".craft", "tmp");
+    fs2.mkdirSync(tmpDir, { recursive: true });
+    const approved = options.gate === "plan" ? report.action === "IMPLEMENT" || options.approvePlan === true : report.action === "READY";
+    const record = {
+      schema: "super-code.task-gate.v1",
+      at: (/* @__PURE__ */ new Date()).toISOString(),
+      gate: options.gate,
+      mode: report.mode,
+      action: report.action,
+      recommendedTier: report.recommendedTier,
+      approved,
+      files: options.files
+    };
+    fs2.writeFileSync(path2.join(tmpDir, "task-gate.json"), `${JSON.stringify(record, null, 2)}
+`, "utf8");
+  } catch {
+  }
+}
 function main(argv = process.argv.slice(2)) {
   let options;
   try {
@@ -424,6 +450,7 @@ function main(argv = process.argv.slice(2)) {
   if (options.gate) {
     report.action = gateAction(report, options);
     report.ok = ["IMPLEMENT", "READY"].includes(report.action);
+    persistTaskGate(root, report, options);
   }
   recordTrace({
     plugin: "craft-super-code",

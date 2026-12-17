@@ -1,5 +1,19 @@
 {
   "craft-super-code-bash-guard": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./bin/session-start.mjs antigravity",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./bin/context-monitor.mjs",
+        "timeout": 3
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "run_command",
@@ -10,6 +24,23 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./bin/write-guard.mjs --host antigravity",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./bin/stop-gate.mjs --host antigravity",
+        "timeout": 15
       }
     ]
   }

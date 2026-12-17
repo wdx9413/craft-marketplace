@@ -1,0 +1,29 @@
+{
+  "name": "craft-slim",
+  "version": "0.30.0",
+  "description": "Zero-dependency live-zone tool output dehydrator (RTK-style) that shrinks noisy command output before entering context while preserving prompt cache and saving lossless raw logs.",
+  "author": {
+    "name": "wdx9413"
+  },
+  "license": "MIT",
+  "skills": "./skills/",
+  "hooks": "./hooks/codex-hooks.json",
+  "cli": [
+    {
+      "name": "craft-slim",
+      "path": "./bin/craft-slim.mjs"
+    }
+  ],
+  "interface": {
+    "displayName": "Craft Slim",
+    "shortDescription": "零依赖实时工具输出脱水器（RTK 思路），只压缩新输出、不破坏 Prompt Cache、原始日志可回溯。",
+    "longDescription": "在 git diff/log/status、rg/grep、find/ls、大 JSON 与构建测试长日志进入上下文前实时脱水，保留全部错误与摘要，原输出无损落盘至 .craft/tmp/slim/。",
+    "developerName": "wdx9413",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Live-zone output dehydration",
+      "Cache-safe PreToolUse wrapper",
+      "Lossless raw log fallback"
+    ]
+  }
+}

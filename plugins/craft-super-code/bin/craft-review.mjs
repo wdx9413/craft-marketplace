@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 
 // craft-super-code/scripts/craft-review.mjs
-import { spawnSync } from "node:child_process";
+import { spawnSync as spawnSync2 } from "node:child_process";
+import { createHash as createHash9 } from "node:crypto";
 import fs2 from "node:fs";
-import { homedir as homedir2 } from "node:os";
+import { homedir as homedir2, tmpdir } from "node:os";
 
 // ../craft-common/craft-common-base/dist/digest.js
 import { createHash } from "node:crypto";
@@ -663,7 +664,91 @@ var Sanitizer = class {
   }
 };
 
+// craft-super-code/scripts/lib/diff-fingerprint.mjs
+import { spawnSync } from "node:child_process";
+import { createHash as createHash8 } from "node:crypto";
+function computeWorkspaceDiffFingerprint(root) {
+  const status = spawnSync("git", ["status", "--porcelain"], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 3e3,
+    windowsHide: true
+  });
+  if (status.status !== 0) return null;
+  const changed = status.stdout.split(/\r?\n/u).filter((line) => line.length >= 4).filter((line) => !/^(?:\.craft|\.super-code|\.scratch)\//u.test(line.slice(3).trim()));
+  if (changed.length === 0) return null;
+  const diff = spawnSync("git", ["diff", "HEAD", "--unified=0"], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 5e3,
+    maxBuffer: 8 * 1024 * 1024,
+    windowsHide: true
+  });
+  return createHash8("sha256").update(changed.join("\n")).update("\0").update(diff.stdout || "").digest("hex").slice(0, 16);
+}
+
 // craft-super-code/scripts/craft-review.mjs
+var VALID_BACKENDS = /* @__PURE__ */ new Set(["auto", "api", "codex", "claude"]);
+var VALID_VERDICTS = /* @__PURE__ */ new Set(["LGTM", "FINDINGS"]);
+var NON_CODE_FILE_RE = /(?:^|\/)(?:tests?|__tests__|docs?)\/|(?:\.test\.|\.spec\.|Test\.java|_test\.py|_test\.go|\.md)$/iu;
+var MAX_AUTO_CHUNKS = 4;
+var CLI_REVIEW_TIMEOUT_MS = 18e4;
+function splitDiffByFile(diffText) {
+  const sections = [];
+  let current = null;
+  for (const line of String(diffText || "").split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      if (current) sections.push({ file: current.file, content: current.lines.join("\n") });
+      const m = line.match(/b\/(.+)$/u);
+      current = { file: m ? m[1] : line, lines: [line] };
+    } else if (current) {
+      current.lines.push(line);
+    }
+  }
+  if (current) sections.push({ file: current.file, content: current.lines.join("\n") });
+  return sections;
+}
+function filterDiffFiles(diffText, { files = [], codeOnly = false } = {}) {
+  if (files.length === 0 && !codeOnly) return diffText;
+  const sections = splitDiffByFile(diffText);
+  if (sections.length === 0) return diffText;
+  const allowSet = files.length > 0 ? new Set(files) : null;
+  return sections.filter((sec) => {
+    if (allowSet && !allowSet.has(sec.file)) return false;
+    if (codeOnly && NON_CODE_FILE_RE.test(sec.file)) return false;
+    return true;
+  }).map((sec) => sec.content).join("\n");
+}
+function chunkDiffByFiles(diffText, maxDiffBytes = DEFAULT_MAX_DIFF_BYTES, maxChunks = MAX_AUTO_CHUNKS) {
+  if (Buffer.byteLength(diffText, "utf8") <= maxDiffBytes) return [diffText];
+  const sections = splitDiffByFile(diffText);
+  if (sections.length < 2) return null;
+  const chunks = [];
+  let current = [];
+  let currentBytes = 0;
+  for (const sec of sections) {
+    const secBytes = Buffer.byteLength(sec.content, "utf8");
+    if (secBytes > maxDiffBytes) return null;
+    if (current.length > 0 && currentBytes + secBytes + 1 > maxDiffBytes) {
+      chunks.push(current.join("\n"));
+      current = [sec.content];
+      currentBytes = secBytes;
+    } else {
+      current.push(sec.content);
+      currentBytes += secBytes + (current.length > 1 ? 1 : 0);
+    }
+  }
+  if (current.length > 0) chunks.push(current.join("\n"));
+  return chunks.length <= maxChunks ? chunks : null;
+}
+function persistReviewOutcome(repoRoot, outcome) {
+  const dir = path2.join(repoRoot, ".craft", "tmp");
+  fs2.mkdirSync(dir, { recursive: true });
+  const receipt = { schema: "super-code.review.v1", at: (/* @__PURE__ */ new Date()).toISOString(), ...outcome };
+  fs2.writeFileSync(path2.join(dir, "review-last.json"), `${JSON.stringify(receipt, null, 2)}
+`, "utf8");
+  return receipt;
+}
 var REVIEW_REDACTION_RULES = enabledBuiltinRules("phone,email,api_key,password,jwt,private_key");
 function redactOutboundText(input) {
   const sanitizer = new Sanitizer(REVIEW_REDACTION_RULES, (name) => `[REDACTED_${name.toUpperCase()}]`);
@@ -687,7 +772,14 @@ function parseReviewArgs(argv) {
     base: null,
     staged: false,
     req: "",
+    impact: "",
+    contextFile: null,
     model: null,
+    backend: "auto",
+    files: [],
+    codeOnly: false,
+    recordVerdict: null,
+    summary: "",
     dryRun: false,
     json: false,
     help: false
@@ -698,13 +790,24 @@ function parseReviewArgs(argv) {
     else if (arg === "--base") args.base = argv[++i] || "";
     else if (arg === "--staged") args.staged = true;
     else if (arg === "--req") args.req = argv[++i] || "";
+    else if (arg === "--impact") args.impact = argv[++i];
+    else if (arg === "--context-file") args.contextFile = argv[++i];
     else if (arg === "--model") args.model = argv[++i] || "";
+    else if (arg === "--backend") args.backend = argv[++i] || "";
+    else if (arg === "--files") args.files = String(argv[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
+    else if (arg === "--code-only") args.codeOnly = true;
+    else if (arg === "--record-verdict") args.recordVerdict = String(argv[++i] || "").toUpperCase();
+    else if (arg === "--summary") args.summary = argv[++i] || "";
     else if (arg === "--dry-run") args.dryRun = true;
     else if (arg === "--json") args.json = true;
     else if (arg === "--help" || arg === "-h") args.help = true;
     else throw new Error(`unknown option: ${arg}`);
   }
   if (args.staged && args.base) throw new Error("--base and --staged are mutually exclusive");
+  if (!VALID_BACKENDS.has(args.backend)) throw new Error(`invalid --backend: ${args.backend}`);
+  if (args.recordVerdict !== null && !VALID_VERDICTS.has(args.recordVerdict)) {
+    throw new Error(`invalid --record-verdict: ${args.recordVerdict}`);
+  }
   return args;
 }
 function extractSignaturesFromDiff(diffText) {
@@ -726,7 +829,7 @@ function collectUnifiedDiff(repoRoot, options = {}) {
   const gitArgs = ["diff", "--unified=5"];
   if (options.staged) gitArgs.push("--staged");
   else if (options.base) gitArgs.push(`${options.base}...HEAD`);
-  const res = spawnSync("git", gitArgs, {
+  const res = spawnSync2("git", gitArgs, {
     cwd: repoRoot,
     encoding: "utf8",
     maxBuffer: 8 * 1024 * 1024,
@@ -738,23 +841,26 @@ function collectUnifiedDiff(repoRoot, options = {}) {
   }
   return res.stdout || "";
 }
-function buildReviewPacket({ diff, requirement, maxDiffBytes = DEFAULT_MAX_DIFF_BYTES }) {
+function buildReviewPacket({ diff, requirement, impact = "", maxDiffBytes = DEFAULT_MAX_DIFF_BYTES }) {
   const rawDiff = String(diff || "");
   const truncated = Buffer.byteLength(rawDiff, "utf8") > maxDiffBytes;
   const boundedDiff = truncated ? `${Buffer.from(rawDiff).subarray(0, maxDiffBytes).toString("utf8").replace(/\uFFFD$/u, "")}
 ... [diff truncated at ${maxDiffBytes} bytes]` : rawDiff;
   const signatures = extractSignaturesFromDiff(boundedDiff);
   const reqSummary = String(requirement || "").trim().split(/\r?\n/u).slice(0, 5).join("\n");
-  const rawUserPrompt = [
+  const impactSummary = String(impact || "").trim().slice(0, 4e3);
+  const sections = [
     "### Requirement (3-5 lines)",
     reqSummary || "(not provided)",
     "",
     "### Core Signatures",
-    signatures.length > 0 ? signatures.map((s) => `- ${s}`).join("\n") : "(none detected)",
-    "",
-    "### Unified Diff (--unified=5)",
-    boundedDiff
-  ].join("\n");
+    signatures.length > 0 ? signatures.map((s) => `- ${s}`).join("\n") : "(none detected)"
+  ];
+  if (impactSummary) {
+    sections.push("", "### Caller Impact & Context", impactSummary);
+  }
+  sections.push("", "### Unified Diff (--unified=5)", boundedDiff);
+  const rawUserPrompt = sections.join("\n");
   const redacted = redactOutboundText(rawUserPrompt);
   return {
     systemPrompt: HIGH_RISK_SYSTEM_PROMPT,
@@ -790,6 +896,66 @@ function resolveReviewModel(repoRoot, requestedModel, env = process.env) {
   }
   return null;
 }
+function commandExists(cmd, platform = process.platform, execSyncFn = spawnSync2) {
+  const probe = execSyncFn(platform === "win32" ? "where" : "which", [cmd], {
+    encoding: "utf8",
+    timeout: 3e3,
+    windowsHide: true
+  });
+  return probe.status === 0;
+}
+function cliOutputSnippet(res) {
+  return String(res.stderr ?? res.stdout ?? "").trim().slice(0, 200);
+}
+function resolveHostCliBackend(requestedBackend = "auto", env = process.env, hasCommand = commandExists) {
+  if (requestedBackend === "api") return null;
+  if (requestedBackend === "codex" || requestedBackend === "claude") {
+    return hasCommand(requestedBackend) ? requestedBackend : null;
+  }
+  const order = env.CODEX_SANDBOX || env.CODEX_THREAD_ID ? ["claude", "codex"] : ["codex", "claude"];
+  for (const candidate of order) {
+    if (hasCommand(candidate)) return candidate;
+  }
+  return null;
+}
+function runHostCliTransport(backend, model, packet, repoRoot, execSyncFn = spawnSync2) {
+  if (backend === "codex") {
+    const outFile = path2.join(tmpdir(), `craft-review-codex-${process.pid}-${Date.now()}.txt`);
+    const args2 = ["exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "-o", outFile];
+    if (model) args2.push("-m", model);
+    args2.push("-");
+    try {
+      const res2 = execSyncFn("codex", args2, {
+        cwd: repoRoot,
+        input: `${packet.systemPrompt}
+
+---
+${packet.userPrompt}
+`,
+        encoding: "utf8",
+        timeout: CLI_REVIEW_TIMEOUT_MS,
+        maxBuffer: 8 * 1024 * 1024,
+        windowsHide: true
+      });
+      if (res2.status !== 0) throw new Error(`codex exec failed (exit ${res2.status}): ${cliOutputSnippet(res2)}`);
+      return fs2.existsSync(outFile) ? fs2.readFileSync(outFile, "utf8").trim() : String(res2.stdout ?? "").trim();
+    } finally {
+      if (fs2.existsSync(outFile)) fs2.rmSync(outFile, { force: true });
+    }
+  }
+  const args = ["-p", "--no-session-persistence", "--tools", "", "--system-prompt", packet.systemPrompt];
+  if (model) args.push("--model", model);
+  const res = execSyncFn("claude", args, {
+    cwd: repoRoot,
+    input: packet.userPrompt,
+    encoding: "utf8",
+    timeout: CLI_REVIEW_TIMEOUT_MS,
+    maxBuffer: 8 * 1024 * 1024,
+    windowsHide: true
+  });
+  if (res.status !== 0) throw new Error(`claude -p failed (exit ${res.status}): ${cliOutputSnippet(res)}`);
+  return String(res.stdout ?? "").trim();
+}
 async function defaultTransport(endpoint, packet) {
   const isAnthropic = endpoint.protocol === "anthropic";
   const url = isAnthropic ? `${endpoint.baseUrl}/v1/messages` : `${endpoint.baseUrl}/chat/completions`;
@@ -804,17 +970,45 @@ async function defaultTransport(endpoint, packet) {
 async function runReview(options, deps = {}) {
   const started = performance.now();
   const repoRoot = path2.resolve(options.root);
-  const diff = deps.diff !== void 0 ? deps.diff : collectUnifiedDiff(repoRoot, options);
+  if (options.recordVerdict) {
+    const diffHash2 = computeWorkspaceDiffFingerprint(repoRoot) || createHash9("sha256").update(String(deps.diff || "")).digest("hex").slice(0, 16);
+    const verdict2 = options.recordVerdict;
+    const modelLabel2 = options.model || "subagent";
+    const summary = options.summary || verdict2;
+    persistReviewOutcome(repoRoot, { verdict: verdict2, model: modelLabel2, diffHash: diffHash2, summary });
+    recordTrace({
+      plugin: "craft-super-code",
+      cmd: "review",
+      outcome: verdict2 === "LGTM" ? "ok" : "fail",
+      durationMs: performance.now() - started,
+      repoRoot,
+      metrics: { model: modelLabel2, verdict: verdict2, recorded: true }
+    });
+    return { exitCode: verdict2 === "LGTM" ? 0 : 1, verdict: verdict2, model: modelLabel2, diffHash: diffHash2, redactionCount: 0, text: summary };
+  }
+  const rawDiff = deps.diff !== void 0 ? deps.diff : collectUnifiedDiff(repoRoot, options);
+  const diff = filterDiffFiles(rawDiff, { files: options.files || [], codeOnly: options.codeOnly === true });
   const diffLines = diff ? diff.split("\n").length : 0;
   if (!diff.trim()) {
     recordTrace({ plugin: "craft-super-code", cmd: "review", outcome: "skipped", durationMs: performance.now() - started, repoRoot, metrics: { diff_lines: 0, verdict: "EMPTY" } });
     return { exitCode: 2, verdict: "EMPTY", text: "craft-review: empty diff. Check --staged, --base or untracked files.", redactionCount: 0 };
   }
   const craftCfg = loadCraftConfig(repoRoot).review;
+  const impactParts = [];
+  if (options.impact) impactParts.push(options.impact);
+  if (options.contextFile) {
+    const ctxPath = path2.isAbsolute(options.contextFile) ? options.contextFile : path2.resolve(repoRoot, options.contextFile);
+    if (!fs2.existsSync(ctxPath)) {
+      return { exitCode: 2, verdict: "UNCONFIGURED", redactionCount: 0, text: `craft-review: context file not found: ${ctxPath}` };
+    }
+    impactParts.push(fs2.readFileSync(ctxPath, "utf8"));
+  }
+  const maxDiffBytes = craftCfg.maxDiffBytes ?? DEFAULT_MAX_DIFF_BYTES;
   const packet = buildReviewPacket({
     diff,
     requirement: options.req,
-    maxDiffBytes: craftCfg.maxDiffBytes ?? DEFAULT_MAX_DIFF_BYTES
+    impact: impactParts.join("\n"),
+    maxDiffBytes
   });
   if (options.dryRun) {
     recordTrace({
@@ -836,12 +1030,21 @@ async function runReview(options, deps = {}) {
 ${packet.userPrompt}`
     };
   }
-  if (packet.truncated) {
+  const diffChunks = chunkDiffByFiles(diff, maxDiffBytes);
+  if (!diffChunks) {
     recordTrace({ plugin: "craft-super-code", cmd: "review", outcome: "skipped", durationMs: performance.now() - started, repoRoot, metrics: { diff_lines: diffLines, verdict: "TRUNCATED" } });
-    return { exitCode: 2, verdict: "TRUNCATED", text: "craft-review: diff exceeds max_diff_bytes. Split the change or adjust the review limit.", redactionCount: packet.redactionCount };
+    return { exitCode: 2, verdict: "TRUNCATED", text: "craft-review: diff exceeds max_diff_bytes (even after file-boundary chunking). Pass --code-only or --files <a,b> to scope.", redactionCount: packet.redactionCount };
   }
-  const endpoint = deps.endpoint !== void 0 ? deps.endpoint : resolveReviewModel(repoRoot, options.model);
-  if (!endpoint) {
+  const {
+    transport = defaultTransport,
+    cliRunner = runHostCliTransport,
+    env = process.env,
+    hasCommand = commandExists
+  } = deps;
+  const backendPref = options.backend || "auto";
+  const endpoint = backendPref === "codex" || backendPref === "claude" ? null : deps.endpoint !== void 0 ? deps.endpoint : resolveReviewModel(repoRoot, options.model, env);
+  const cliBackend = endpoint ? null : deps.cliBackend !== void 0 ? deps.cliBackend : resolveHostCliBackend(backendPref, env, hasCommand);
+  if (!endpoint && !cliBackend) {
     recordTrace({
       plugin: "craft-super-code",
       cmd: "review",
@@ -854,32 +1057,46 @@ ${packet.userPrompt}`
       exitCode: 2,
       verdict: "UNCONFIGURED",
       redactionCount: packet.redactionCount,
-      text: "craft-review: no review model configured (.craft/config.yaml review.* or ~/.craft_data/settings.json)"
+      text: "craft-review: no review model configured (.craft/config.yaml review.*, CRAFT_REVIEW_BASE_URL + CRAFT_REVIEW_MODEL env, ~/.craft_data/settings.json, or local codex/claude CLI)"
     };
   }
-  const transport = deps.transport ?? defaultTransport;
-  const reply = await transport(endpoint, packet);
-  const isLgtm = reply.trim() === "LGTM";
+  const chunkPackets = diffChunks.length === 1 ? [packet] : diffChunks.map((chunkDiff) => buildReviewPacket({ diff: chunkDiff, requirement: options.req, impact: impactParts.join("\n"), maxDiffBytes }));
+  const totalRedactions = chunkPackets.reduce((sum, p) => sum + p.redactionCount, 0);
+  const modelLabel = endpoint ? endpoint.model : `${cliBackend}-cli${options.model ? `:${options.model}` : ""}`;
+  const replies = [];
+  for (const chunkPkt of chunkPackets) {
+    const rawReply = endpoint ? await transport(endpoint, chunkPkt) : await cliRunner(cliBackend, options.model, chunkPkt, repoRoot);
+    replies.push(rawReply.trim());
+  }
+  const allLgtm = replies.every((r) => r === "LGTM");
+  const verdict = allLgtm ? "LGTM" : "FINDINGS";
+  const mergedText = allLgtm ? "LGTM" : chunkPackets.length === 1 ? replies[0] || "craft-review: empty response from review model" : replies.map((r, i) => r === "LGTM" ? null : `[chunk ${i + 1}/${chunkPackets.length}]
+${r || "empty response"}`).filter(Boolean).join("\n\n");
+  const diffHash = computeWorkspaceDiffFingerprint(repoRoot) || createHash9("sha256").update(diff).digest("hex").slice(0, 16);
+  persistReviewOutcome(repoRoot, { verdict, model: modelLabel, diffHash, chunks: chunkPackets.length, summary: mergedText.slice(0, 240) });
   recordTrace({
     plugin: "craft-super-code",
     cmd: "review",
-    outcome: isLgtm ? "ok" : "fail",
+    outcome: allLgtm ? "ok" : "fail",
     durationMs: performance.now() - started,
     repoRoot,
     metrics: {
       diff_lines: diffLines,
-      redaction_count: packet.redactionCount,
-      truncated: packet.truncated,
-      model: endpoint.model,
-      verdict: isLgtm ? "LGTM" : "FINDINGS"
+      chunks: chunkPackets.length,
+      redaction_count: totalRedactions,
+      truncated: false,
+      model: modelLabel,
+      verdict
     }
   });
   return {
-    exitCode: isLgtm ? 0 : 1,
-    verdict: isLgtm ? "LGTM" : "FINDINGS",
-    model: endpoint.model,
-    redactionCount: packet.redactionCount,
-    text: reply.trim() || "craft-review: empty response from review model"
+    exitCode: allLgtm ? 0 : 1,
+    verdict,
+    model: modelLabel,
+    chunks: chunkPackets.length,
+    diffHash,
+    redactionCount: totalRedactions,
+    text: mergedText
   };
 }
 async function main(argv = process.argv.slice(2)) {
@@ -892,7 +1109,7 @@ async function main(argv = process.argv.slice(2)) {
     return 2;
   }
   if (options.help) {
-    process.stdout.write("Usage: craft-review [--root DIR] [--base REF|--staged] [--req TEXT] [--model ID] [--dry-run] [--json]\n");
+    process.stdout.write("Usage: craft-review [--root DIR] [--base REF|--staged] [--req TEXT] [--impact TEXT] [--context-file FILE] [--backend auto|api|codex|claude] [--model ID] [--record-verdict LGTM|FINDINGS --summary TEXT] [--dry-run] [--json]\n");
     return 0;
   }
   const result = await runReview(options);
@@ -900,7 +1117,7 @@ async function main(argv = process.argv.slice(2)) {
 `);
   return result.exitCode;
 }
-var invokedDirectly = fs2.existsSync(process.argv[1]) && fs2.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+var invokedDirectly = Boolean(process.argv[1]) && fs2.existsSync(process.argv[1]) && fs2.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) && path2.basename(process.argv[1]) === "craft-review.mjs";
 if (invokedDirectly) {
   process.exitCode = await main();
 }
@@ -908,10 +1125,17 @@ export {
   DEFAULT_MAX_DIFF_BYTES,
   HIGH_RISK_SYSTEM_PROMPT,
   buildReviewPacket,
+  chunkDiffByFiles,
   collectUnifiedDiff,
+  commandExists,
   extractSignaturesFromDiff,
+  filterDiffFiles,
   main,
   parseReviewArgs,
+  persistReviewOutcome,
+  resolveHostCliBackend,
   resolveReviewModel,
-  runReview
+  runHostCliTransport,
+  runReview,
+  splitDiffByFile
 };

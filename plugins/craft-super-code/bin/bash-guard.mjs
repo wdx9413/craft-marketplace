@@ -103,7 +103,7 @@ function recordTrace(input, options = {}) {
 
 // craft-super-code/hooks/bash-guard.mjs
 var STDIN_TIMEOUT_MS = 5e3;
-var GUARDED_TOOLS = /* @__PURE__ */ new Set(["bash", "powershell", "run_command"]);
+var GUARDED_TOOLS = /* @__PURE__ */ new Set(["bash", "powershell", "run_command", "exec", "exec_command", "shell"]);
 var DENY = 2;
 var ASK = 1;
 var SHELLS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "powershell", "pwsh"]);
@@ -744,7 +744,7 @@ function inspect(rawCommand, cwd) {
 }
 function commandOf(toolInput, toolName) {
   if (!toolInput || typeof toolInput !== "object") return "";
-  const command = typeof toolInput.command === "string" ? toolInput.command : typeof toolInput.CommandLine === "string" ? toolInput.CommandLine : "";
+  const command = typeof toolInput.command === "string" ? toolInput.command : typeof toolInput.CommandLine === "string" ? toolInput.CommandLine : typeof toolInput.cmd === "string" ? toolInput.cmd : "";
   if (command.trim()) return command;
   if (toolName.toLowerCase() === "powershell" && typeof toolInput.script === "string") {
     return toolInput.script;
