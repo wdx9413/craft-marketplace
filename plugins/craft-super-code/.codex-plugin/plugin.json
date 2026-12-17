@@ -1,7 +1,7 @@
 {
   "name": "craft-super-code",
-  "version": "0.29.6",
-  "description": "L1/L2/L3 complexity routing, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
+  "version": "0.29.7",
+  "description": "Manual approval by default, task-scoped auto mode, L1/L2/L3 routing, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
   "author": {
     "name": "wdx9413"
   },
@@ -24,7 +24,7 @@
   ],
   "interface": {
     "displayName": "Super Code",
-    "shortDescription": "L1/L2/L3 分级执行、4 语言日志脱水校验（craft-verify）、三振熔断与隔离 Review。",
+    "shortDescription": "默认人工门禁，可显式开启全自动模式。按 L1/L2/L3 分级开发、验证与审查。",
     "longDescription": "用确定性脚本封装构建/测试日志脱水、反作弊门禁、三振熔断器、L3 隔离式高危 Diff 审查与高危命令防护。",
     "developerName": "wdx9413",
     "category": "Coding",

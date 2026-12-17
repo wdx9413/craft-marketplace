@@ -2,6 +2,7 @@
 
 // craft-super-code/scripts/craft-review.mjs
 import { spawnSync } from "node:child_process";
+import fs2 from "node:fs";
 import { homedir as homedir2 } from "node:os";
 
 // ../craft-common/craft-common-base/dist/digest.js
@@ -899,7 +900,7 @@ async function main(argv = process.argv.slice(2)) {
 `);
   return result.exitCode;
 }
-var invokedDirectly = Boolean(process.argv[1]) && path2.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+var invokedDirectly = fs2.existsSync(process.argv[1]) && fs2.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   process.exitCode = await main();
 }

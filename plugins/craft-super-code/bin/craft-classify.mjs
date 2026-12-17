@@ -136,7 +136,7 @@ var STAGE_SIGNALS = [
   { stage: "sc-review", re: /(review|审查|评审|audit)/i }
 ];
 function usage() {
-  return `classify.mjs \u2014 \u5224\u6863\u786E\u5B9A\u6027\u4FE1\u53F7\u91C7\u96C6\uFF08\u4FE1\u53F7\u4EC5\u4F9B\u53C2\u8003\uFF0C\u6863\u4F4D\u5FC5\u987B\u4EBA\u786E\u8BA4\uFF09
+  return `classify.mjs \u2014 \u4EFB\u52A1\u5224\u6863\u548C\u9636\u6BB5\u95E8\u7981
 
 \u7528\u6CD5\uFF1A
   node scripts/classify.mjs [--root DIR] [--json] [--files "a.ts,b.py"] [--keywords "auth,pii"]
@@ -147,18 +147,41 @@ function usage() {
   --json           stdout \u4EC5\u8F93\u51FA\u5355\u884C JSON
   --files LIST     \u9017\u53F7\u5206\u9694\u7684\u5F85\u6539\u6587\u4EF6\u8DEF\u5F84\uFF0C\u7528\u4E8E\u53D7\u4FDD\u62A4\u8DEF\u5F84\u547D\u4E2D
   --keywords LIST  \u9017\u53F7\u5206\u9694\u7684\u9700\u6C42\u5173\u952E\u8BCD\uFF0C\u7528\u4E8E\u98CE\u9669\u4E3B\u9898\u4E0E\u9636\u6BB5\u5EFA\u8BAE
+  --mode manual|auto  \u9ED8\u8BA4 manual\uFF0Cauto \u4EC5\u7528\u4E8E\u7528\u6237\u660E\u786E\u5F00\u542F\u5168\u81EA\u52A8\u7684\u4EFB\u52A1
+  --min-tier L1|L2|L3  \u4FDD\u7559\u4EFB\u52A1\u5DF2\u8FBE\u5230\u7684\u6700\u9AD8\u6863\u4F4D\uFF0C\u53EA\u5347\u4E0D\u964D
+  --gate plan|acceptance  \u5F00\u5DE5\u6216\u9A8C\u6536\u95E8\u7981\u3002\u7701\u7565\u65F6\u53EA\u91C7\u96C6\u5224\u6863\u4FE1\u53F7
+  --verify-exit 0|1|2|3  \u5F53\u524D\u6539\u52A8\u7684\u5B9E\u9645\u9A8C\u8BC1\u9000\u51FA\u7801
+  --review-verdict VALUE  \u53D6\u81EA craft-review --json \u7684 verdict\uFF0CL3 \u53EA\u63A5\u53D7 LGTM
+  --callers N      \u76F4\u63A5\u8C03\u7528\u65B9\u6570\u91CF
+  --public-api-change / --state-or-concurrency  \u6807\u660E\u63A5\u53E3\u53D8\u66F4\u6216\u6838\u5FC3\u72B6\u6001\u5E76\u53D1\u98CE\u9669
   --help           \u663E\u793A\u672C\u5E2E\u52A9
 
 \u8F93\u51FA\uFF1Astack\u3001artifacts\u3001ci\u3001tests\u3001protectedHits\u3001riskHits\u3001tierFloor\u3001
 reasonCodes\u3001nextStageSuggestion\u3001human_confirmation_required\u3002
-tierFloor \u53EA\u6709 L1 \u6216 null\uFF0C\u4E14\u53EA\u662F\u4E0B\u9650\uFF1B\u5FC5\u987B\u4EBA\u5DE5\u786E\u8BA4\u6700\u7EC8\u6863\u4F4D\u3002
+\u6309 recommendedTier \u6267\u884C\u3002\u95E8\u7981\u7ED3\u679C\u89C1 action\uFF0CREADY \u53EA\u8868\u793A\u672C\u5730\u53EF\u4EA4\u4ED8\uFF0C\u4E0D\u6388\u4E88\u5916\u90E8\u64CD\u4F5C\u6743\u9650\u3002
 
 \u9000\u51FA\u7801\uFF1A0 \u6210\u529F\uFF0C1 \u68C0\u67E5\u5931\u8D25/\u62D2\u7EDD\uFF0C2 \u7528\u6CD5/IO \u9519\u8BEF\u3002`;
 }
+var FLOW_OPTIONS = /* @__PURE__ */ new Map([
+  ["--mode", ["manual", "auto"]],
+  ["--min-tier", ["L1", "L2", "L3"]],
+  ["--gate", ["plan", "acceptance"]],
+  ["--verify-exit", ["0", "1", "2", "3"]],
+  ["--review-verdict", ["LGTM", "FINDINGS", "EMPTY", "DRY_RUN", "TRUNCATED", "UNCONFIGURED"]]
+]);
 function parseArgs(argv) {
   const args = { root: process.cwd(), json: false, files: [], keywords: [], help: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (FLOW_OPTIONS.has(arg)) {
+      const key = arg.slice(2);
+      const value = argv[++i];
+      if (Object.hasOwn(args, key) || !FLOW_OPTIONS.get(arg).includes(value)) {
+        throw new UsageError(`invalid or duplicate ${arg}`);
+      }
+      args[key] = value;
+      continue;
+    }
     switch (arg) {
       case "--root":
         args.root = argv[++i];
@@ -199,6 +222,9 @@ function parseArgs(argv) {
         if (arg.startsWith("-")) throw new UsageError(`unknown option: ${arg}`);
         throw new UsageError(`unexpected argument: ${arg}`);
     }
+  }
+  if (args.gate !== "acceptance" && (args["verify-exit"] || args["review-verdict"])) {
+    throw new UsageError("check results require --gate acceptance");
   }
   return args;
 }
@@ -306,6 +332,10 @@ function collectSignals(root, options = {}) {
     recommendedTier = recommendedTier === "L1" ? "L2" : "L3";
   }
   const reasonCodes = [];
+  if (options.minTier > recommendedTier) {
+    recommendedTier = options.minTier;
+    reasonCodes.push("TASK_TIER_FLOOR");
+  }
   if (protectedHits.length > 0) reasonCodes.push("RISK_PATH");
   if (riskHits.length > 0) reasonCodes.push("RISK_TOPIC");
   if (escalationRequired) reasonCodes.push("IMPACT_ESCALATION");
@@ -326,8 +356,21 @@ function collectSignals(root, options = {}) {
     escalationRequired,
     reasonCodes,
     nextStageSuggestion: suggestStage(keywords),
-    human_confirmation_required: true
+    mode: options.mode === "auto" ? "auto" : "manual",
+    human_confirmation_required: options.mode !== "auto"
   };
+}
+function gateAction(report, options) {
+  const manual = report.human_confirmation_required;
+  if (options.gate === "plan") return manual ? "WAIT_PLAN" : "IMPLEMENT";
+  const verify = options["verify-exit"];
+  const review = options["review-verdict"];
+  if (verify === "3") return "STOP_BREAKER";
+  if (verify === "1") return "REPAIR";
+  if (verify !== "0") return "BLOCKED";
+  if (review === "FINDINGS") return "REPAIR";
+  if ((review || report.recommendedTier === "L3") && review !== "LGTM") return "BLOCKED";
+  return manual ? "WAIT_ACCEPTANCE" : "READY";
 }
 function formatText(report) {
   const yesNo = (value) => value ? "YES" : "NO";
@@ -340,8 +383,10 @@ function formatText(report) {
     `riskHits: ${report.riskHits.join(", ") || "(none)"}`,
     `tierFloor: ${report.tierFloor ?? "null"}  reasonCodes: ${report.reasonCodes.join(", ") || "(none)"}`,
     `nextStageSuggestion: ${report.nextStageSuggestion}`,
-    "human_confirmation_required: true\uFF08\u4FE1\u53F7\u4EC5\u4F9B\u53C2\u8003\uFF0C\u6700\u7EC8\u6863\u4F4D\u5FC5\u987B\u7531\u4EBA\u786E\u8BA4\uFF09"
+    `mode: ${report.mode}  recommendedTier: ${report.recommendedTier}`,
+    `human_confirmation_required: ${report.human_confirmation_required}`
   ];
+  if (report.action) lines.push(`action: ${report.action}`);
   return lines.join("\n");
 }
 function main(argv = process.argv.slice(2)) {
@@ -368,12 +413,18 @@ function main(argv = process.argv.slice(2)) {
   }
   const started = performance.now();
   const report = collectSignals(root, {
+    mode: options.mode,
+    minTier: options["min-tier"],
     files: options.files,
     keywords: options.keywords,
     callers: options.callers,
     publicApiChange: options.publicApiChange,
     stateOrConcurrency: options.stateOrConcurrency
   });
+  if (options.gate) {
+    report.action = gateAction(report, options);
+    report.ok = ["IMPLEMENT", "READY"].includes(report.action);
+  }
   recordTrace({
     plugin: "craft-super-code",
     cmd: "classify",
@@ -381,6 +432,8 @@ function main(argv = process.argv.slice(2)) {
     durationMs: performance.now() - started,
     repoRoot: root,
     metrics: {
+      mode: report.mode,
+      action: report.action ?? "CLASSIFY",
       tier: report.recommendedTier,
       file_count: options.files.length,
       callers: report.callers,
@@ -390,9 +443,9 @@ function main(argv = process.argv.slice(2)) {
   });
   if (options.json) console.log(JSON.stringify(report));
   else console.log(formatText(report));
-  return 0;
+  return report.ok ? 0 : 1;
 }
-var invokedDirectly = Boolean(process.argv[1]) && path2.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+var invokedDirectly = fs2.existsSync(process.argv[1]) && fs2.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   try {
     process.exitCode = main();
