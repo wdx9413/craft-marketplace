@@ -820,7 +820,6 @@ function main(argv = process.argv.slice(2)) {
   const diffText = readPatchOrGitDiff(args, root);
   const parsedFiles = parseUnifiedDiff(diffText);
   const findings = analyzeDiff(parsedFiles);
-  const highest = findings.reduce((max, finding) => Math.max(max, SEVERITY_RANK[finding.severity] ?? 0), 0);
   let failed = false;
   let reason = "";
   if (args.strict && findings.length > 0) {
@@ -850,14 +849,14 @@ function scanDiffAntiGaming(diffText) {
   return { ok: findings.length === 0, findings };
 }
 function scanRepoAntiGaming(root) {
-  const res = spawnSync("git", ["diff", "--unified=0"], {
+  const res = spawnSync("git", ["diff", "--unified=0", "HEAD", "--", "."], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 8 * 1024 * 1024,
     windowsHide: true,
     env: { ...process.env, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL ?? "/dev/null" }
   });
-  if (res.error || res.status !== 0) return { ok: true, findings: [] };
+  if (res.error || res.status !== 0) return { ok: false, findings: [], error: "cannot read Git diff against HEAD" };
   return scanDiffAntiGaming(res.stdout || "");
 }
 var invokedDirectly = Boolean(process.argv[1]) && path4.resolve(process.argv[1]) === fileURLToPath(import.meta.url) && path4.basename(process.argv[1]).includes("gate-edit-check");
@@ -904,6 +903,9 @@ function parseVerifyArgs(argv) {
     else if (arg === "--help" || arg === "-h") args.help = true;
     else throw new Error(`unknown option: ${arg}`);
   }
+  if (!["all", "build", "lint", "typecheck", "test"].includes(args.mode)) {
+    throw new Error(`invalid mode: ${args.mode}`);
+  }
   return args;
 }
 function detectDefaultCommands(repoRoot) {
@@ -948,7 +950,15 @@ function resolveVerifyCommands(repoRoot, mode, explicitCmd, craftConfig) {
     } catch {
     }
   }
-  return detectDefaultCommands(repoRoot);
+  if (mode === "all" || mode === "test") return detectDefaultCommands(repoRoot);
+  const pkgPath = path5.join(repoRoot, "package.json");
+  if (!fs5.existsSync(pkgPath)) return [];
+  try {
+    const pkg = JSON.parse(fs5.readFileSync(pkgPath, "utf8"));
+    return pkg?.scripts?.[mode] ? [`npm run ${mode}`] : [];
+  } catch {
+    return [];
+  }
 }
 function defaultExec(command, cwd, timeoutMs) {
   const started = Date.now();
@@ -1078,7 +1088,10 @@ function runVerify(options, deps = {}) {
   }
   if (runAntiGaming) {
     const anti = deps.antiGamingScan ? deps.antiGamingScan(repoRoot) : scanRepoAntiGaming(repoRoot);
-    if (!anti.ok && anti.findings.length > 0) {
+    if (anti.error) {
+      return { exitCode: 2, ok: false, breakerOpen: false, text: `craft-verify: anti-gaming check unavailable: ${anti.error}` };
+    }
+    if (!anti.ok) {
       const detail = anti.findings.slice(0, 10).map((f) => `  ${f.severity.toUpperCase()} ${f.file}:${f.line} [${f.rule}] ${f.evidence}`).join("\n");
       recordTrace({
         plugin: "craft-super-code",

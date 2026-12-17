@@ -1,17 +1,11 @@
 {
   "name": "craft-context",
-  "version": "0.29.5",
+  "version": "0.29.6",
   "description": "Zero-LLM local memory, knowledge, experience, and notes recall/upsert CLI (craft-ctx) with 4 write redlines, consistency check, and auto-stale decay.",
   "author": {
     "name": "wdx9413"
   },
   "license": "MIT",
   "skills": "./skills/",
-  "cli": [
-    {
-      "name": "craft-ctx",
-      "path": "./bin/craft-ctx.mjs"
-    }
-  ],
   "hooks": "./hooks/hooks.json"
 }

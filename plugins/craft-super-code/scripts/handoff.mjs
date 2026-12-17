@@ -1,0 +1,512 @@
+#!/usr/bin/env node
+
+// craft-super-code/scripts/handoff.mjs
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+var SCHEMA = "super-code.handoff.v1";
+var DEFAULT_REASON = "manual";
+var VALID_REASONS = ["context-threshold", "compact", "manual", "handover"];
+var DEFAULT_OUTPUT = path.join(".scratch", "super-code-handoff", "handoff.md");
+var HANDOFF_DIR = path.join(".scratch", "super-code-handoff");
+var ARCHIVE_DIR = path.join(HANDOFF_DIR, "archive");
+var INDEX_PATH = path.join(".super-code", "handoff-index.json");
+var FRESHNESS_MS = 24 * 60 * 60 * 1e3;
+var PLACEHOLDER = "- (\u5F85\u8865\u5145)";
+var SECTION_HEADINGS = {
+  goal: "Goal",
+  done: "Done",
+  next: "Next",
+  decided: "Decided",
+  open: "Open",
+  watch_out: "Watch out"
+};
+var SECTION_ORDER = ["goal", "done", "next", "decided", "open", "watch_out"];
+var REQUIRED_SECTIONS = ["Goal", "Done", "Next", "Decided", "Open", "Watch out", "Context snapshot"];
+var FRONTMATTER_FIELDS = ["schema", "reason", "status", "generated_at", "tier", "branch", "head"];
+var UsageError = class extends Error {
+};
+function usage() {
+  return `handoff.mjs \u2014 \u8DE8 session \u4EA4\u63A5\u6E05\u5355\u5DE5\u5177
+
+Usage:
+  node scripts/handoff.mjs generate --root DIR [--reason REASON] [--data '<json>'] [--output PATH] [--json]
+  node scripts/handoff.mjs validate --root DIR [--input PATH] [--json]
+  node scripts/handoff.mjs resume --root DIR [--json]
+  node scripts/handoff.mjs clear --root DIR [--json]
+  node scripts/handoff.mjs --help
+
+REASON: context-threshold | compact | manual | handover\uFF08\u9ED8\u8BA4 manual\uFF09
+\u9ED8\u8BA4\u8F93\u51FA: <root>/.scratch/super-code-handoff/handoff.md
+\u7D22\u5F15:     <root>/.super-code/handoff-index.json
+
+Exit codes: 0 \u6210\u529F/pass, 1 \u68C0\u67E5\u5931\u8D25\u6216\u62D2\u7EDD, 2 \u7528\u6CD5/IO \u9519\u8BEF\u3002`;
+}
+function parseArgs(argv) {
+  if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h") {
+    return { command: null, root: process.cwd(), reason: DEFAULT_REASON, data: null, output: null, input: null, json: false, help: true };
+  }
+  const [command, ...rest] = argv;
+  const args = { command, root: process.cwd(), reason: DEFAULT_REASON, data: null, output: null, input: null, json: false, help: false };
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i];
+    switch (arg) {
+      case "--root":
+        args.root = rest[++i];
+        if (!args.root) throw new UsageError("--root \u9700\u8981\u4E00\u4E2A\u503C");
+        break;
+      case "--reason":
+        args.reason = rest[++i];
+        if (!args.reason) throw new UsageError("--reason \u9700\u8981\u4E00\u4E2A\u503C");
+        if (!VALID_REASONS.includes(args.reason)) {
+          throw new UsageError(`--reason \u5FC5\u987B\u662F ${VALID_REASONS.join(" | ")} \u4E4B\u4E00`);
+        }
+        break;
+      case "--data":
+        args.data = rest[++i];
+        if (args.data === void 0) throw new UsageError("--data \u9700\u8981\u4E00\u4E2A\u503C");
+        break;
+      case "--output":
+        args.output = rest[++i];
+        if (!args.output) throw new UsageError("--output \u9700\u8981\u4E00\u4E2A\u503C");
+        break;
+      case "--input":
+        args.input = rest[++i];
+        if (!args.input) throw new UsageError("--input \u9700\u8981\u4E00\u4E2A\u503C");
+        break;
+      case "--json":
+        args.json = true;
+        break;
+      case "--help":
+      case "-h":
+        args.help = true;
+        break;
+      default:
+        if (arg.startsWith("-")) throw new UsageError(`\u672A\u77E5\u9009\u9879: ${arg}`);
+        throw new UsageError(`\u591A\u4F59\u7684\u53C2\u6570: ${arg}`);
+    }
+  }
+  return args;
+}
+function parseData(raw) {
+  if (!raw) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new UsageError(`--data \u4E0D\u662F\u5408\u6CD5 JSON: ${err.message}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new UsageError("--data \u5FC5\u987B\u662F\u4E00\u4E2A JSON \u5BF9\u8C61");
+  }
+  return parsed;
+}
+function readJsonFile(filePath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function writeJsonFile(filePath, value) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const temp = `${filePath}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}
+`, "utf8");
+  fs.renameSync(temp, filePath);
+}
+function gitValue(root, args) {
+  try {
+    const result = spawnSync("git", args, {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 5e3,
+      windowsHide: true,
+      maxBuffer: 2 * 1024 * 1024
+    });
+    if (result.error || result.status !== 0) return null;
+    return String(result.stdout || "").trim();
+  } catch {
+    return null;
+  }
+}
+function collectSnapshot(root) {
+  const branch = gitValue(root, ["rev-parse", "--abbrev-ref", "HEAD"]) || "unavailable";
+  const head = gitValue(root, ["rev-parse", "HEAD"]) || "unavailable";
+  const status = gitValue(root, ["status", "--porcelain"]);
+  const uncommitted = status === null ? "unavailable" : status === "" ? "(clean)" : status;
+  const loopState = readJsonFile(path.join(root, ".super-code", "loop", "state.json"));
+  const loop = loopState ? {
+    status: loopState.status ?? "unavailable",
+    iteration: loopState.iteration ?? "unavailable",
+    promise: loopState.completionPromise ?? loopState.promise ?? "unavailable"
+  } : { status: "unavailable", iteration: "unavailable", promise: "unavailable" };
+  const policy = readJsonFile(path.join(root, ".super-code", "policy.json"));
+  const tier = policy && policy.tier ? String(policy.tier) : "unavailable";
+  const presentPaths = [];
+  for (const candidate of ["spec.md", "SPEC.md", "issues", "docs/spec", "spec"]) {
+    if (fs.existsSync(path.join(root, candidate))) presentPaths.push(candidate);
+  }
+  return {
+    branch,
+    head,
+    uncommitted,
+    loop,
+    tier,
+    spec_issues_paths: presentPaths.length > 0 ? presentPaths.join(", ") : "unavailable"
+  };
+}
+function yamlScalar(value) {
+  const text = value === null || value === void 0 ? "" : String(value);
+  return `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n/g, " ")}"`;
+}
+function renderSection(key) {
+  const heading = SECTION_HEADINGS[key];
+  return `## ${heading}
+
+${PLACEHOLDER}`;
+}
+function bodyFromData(data = {}) {
+  const sections = [];
+  for (const key of SECTION_ORDER) {
+    const value = data[key];
+    if (value === void 0 || value === null || value === "" || Array.isArray(value) && value.length === 0) {
+      sections.push(renderSection(key));
+      continue;
+    }
+    const items = Array.isArray(value) ? value : [value];
+    const lines = items.filter((item) => item !== null && item !== void 0 && String(item).trim() !== "").map((item) => String(item).replace(/\r?\n/g, " ").trim());
+    const body = Array.isArray(value) ? lines.map((line) => `- ${line}`).join("\n") : lines.join("\n");
+    sections.push(`## ${SECTION_HEADINGS[key]}
+
+${body || PLACEHOLDER}`);
+  }
+  return sections.join("\n\n");
+}
+function renderSnapshot(snapshot) {
+  const lines = [
+    `- Git \u5206\u652F: ${snapshot.branch}`,
+    `- Git HEAD: ${snapshot.head}`,
+    `- \u672A\u63D0\u4EA4\u6587\u4EF6 (git status --porcelain): ${snapshot.uncommitted}`,
+    `- Loop \u72B6\u6001: ${snapshot.loop.status}; \u8FED\u4EE3: ${snapshot.loop.iteration}; promise: ${snapshot.loop.promise}`,
+    `- Tier: ${snapshot.tier}`,
+    `- spec/issues \u8DEF\u5F84: ${snapshot.spec_issues_paths}`
+  ];
+  return `## Context snapshot
+
+${lines.join("\n")}`;
+}
+function renderHandoff({ root, reason, data = {}, now = () => (/* @__PURE__ */ new Date()).toISOString() }) {
+  const snapshot = collectSnapshot(root);
+  const generatedAt = data.generated_at ? String(data.generated_at) : now();
+  const frontmatter = [
+    "---",
+    `schema: ${yamlScalar(SCHEMA)}`,
+    `reason: ${yamlScalar(reason)}`,
+    `status: ${yamlScalar("active")}`,
+    `generated_at: ${yamlScalar(generatedAt)}`,
+    `tier: ${yamlScalar(data.tier ?? snapshot.tier)}`,
+    `branch: ${yamlScalar(data.branch ?? snapshot.branch)}`,
+    `head: ${yamlScalar(data.head ?? snapshot.head)}`,
+    "---"
+  ];
+  return {
+    content: `${frontmatter.join("\n")}
+
+${bodyFromData(data)}
+
+${renderSnapshot(snapshot)}
+`,
+    generatedAt,
+    snapshot
+  };
+}
+function parseFrontmatter(content) {
+  const lines = String(content || "").split(/\r?\n/);
+  if (lines[0] !== "---") return null;
+  const end = lines.indexOf("---", 1);
+  if (end === -1) return null;
+  const result = {};
+  for (const line of lines.slice(1, end)) {
+    const match = /^([A-Za-z0-9_]+):\s*(.*)$/.exec(line);
+    if (!match) continue;
+    let value = match[2].trim();
+    if (value.startsWith('"') && value.endsWith('"')) {
+      value = value.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+    }
+    result[match[1]] = value;
+  }
+  return result;
+}
+function validateContent(content) {
+  const errors = [];
+  const text = String(content || "");
+  const frontmatter = parseFrontmatter(text);
+  if (!frontmatter) {
+    errors.push("\u7F3A\u5C11 frontmatter\uFF08\u5FC5\u987B\u4EE5 --- \u5305\u88F9\uFF09");
+  } else {
+    for (const field of FRONTMATTER_FIELDS) {
+      if (frontmatter[field] === void 0 || frontmatter[field] === "") {
+        errors.push(`frontmatter \u7F3A\u5C11\u5B57\u6BB5: ${field}`);
+      }
+    }
+    if (frontmatter.schema !== SCHEMA) errors.push(`frontmatter.schema \u5FC5\u987B\u4E3A ${SCHEMA}`);
+    if (frontmatter.status !== "active") errors.push('frontmatter.status \u5FC5\u987B\u4E3A "active"');
+    if (frontmatter.generated_at && Number.isNaN(Date.parse(frontmatter.generated_at))) {
+      errors.push("frontmatter.generated_at \u4E0D\u662F\u5408\u6CD5 ISO \u65F6\u95F4");
+    }
+  }
+  for (const section of REQUIRED_SECTIONS) {
+    const match = new RegExp(`^##\\s+${section.replace(/ /g, "\\s+")}\\s*$`, "m").exec(text);
+    if (!match) {
+      errors.push(`\u7F3A\u5C11\u5FC5\u9700\u8282: ## ${section}`);
+      continue;
+    }
+    const after = text.slice(match.index + match[0].length);
+    const body = after.split(/^##\s+/m)[0].trim();
+    if (!body) errors.push(`\u8282\u5185\u5BB9\u4E3A\u7A7A: ## ${section}`);
+  }
+  return { ok: errors.length === 0, errors };
+}
+function indexFilePath(index, root) {
+  if (index && typeof index.path === "string" && index.path) {
+    return path.isAbsolute(index.path) ? index.path : path.resolve(root, index.path);
+  }
+  return path.join(root, ...DEFAULT_OUTPUT.split("/"));
+}
+function readIndex(root) {
+  return readJsonFile(path.join(root, ...INDEX_PATH.split("/")));
+}
+function writeIndex(root, entry) {
+  writeJsonFile(path.join(root, ...INDEX_PATH.split("/")), entry);
+}
+function readActiveHandoff(root) {
+  const index = readIndex(root);
+  if (!index || index.status !== "active") return null;
+  const filePath = indexFilePath(index, root);
+  if (!fs.existsSync(filePath)) return null;
+  const content = fs.readFileSync(filePath, "utf8");
+  const frontmatter = parseFrontmatter(content);
+  if (!frontmatter || frontmatter.status !== "active") return null;
+  return { filePath, content, frontmatter, index };
+}
+function isFresh(generatedAt, nowMs = Date.now()) {
+  const timestamp = Date.parse(String(generatedAt || ""));
+  if (Number.isNaN(timestamp)) return false;
+  return nowMs - timestamp >= 0 && nowMs - timestamp <= FRESHNESS_MS;
+}
+function hasFreshHandoff(root, nowMs = Date.now()) {
+  const active = readActiveHandoff(root);
+  return Boolean(active && isFresh(active.frontmatter.generated_at, nowMs));
+}
+function emit(result, asJson) {
+  if (asJson) {
+    process.stdout.write(`${JSON.stringify(result)}
+`);
+    return;
+  }
+  if (result && result.ok === false) {
+    for (const error of result.errors || []) console.error(`handoff: ${error}`);
+    return;
+  }
+  if (result === null) {
+    process.stdout.write("null\n");
+    return;
+  }
+  process.stdout.write(`${result.text || JSON.stringify(result)}
+`);
+}
+function cmdGenerate(args) {
+  const data = parseData(args.data);
+  const root = path.resolve(args.root);
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    console.error(`handoff: \u9879\u76EE\u6839\u76EE\u5F55\u4E0D\u5B58\u5728: ${root}`);
+    return 2;
+  }
+  const outputPath = args.output ? path.resolve(args.output) : path.join(root, ...DEFAULT_OUTPUT.split("/"));
+  const insideWorkspace = isWithin(outputPath, path.join(root, ".scratch")) || isWithin(outputPath, path.join(root, ".super-code"));
+  if (!insideWorkspace) {
+    console.error("handoff: --output \u5FC5\u987B\u4F4D\u4E8E <root>/.scratch/ \u6216 <root>/.super-code/ \u4E0B");
+    return 2;
+  }
+  const { content, generatedAt } = renderHandoff({ root, reason: args.reason, data });
+  const check = validateContent(content);
+  if (!check.ok) {
+    console.error(`handoff: \u751F\u6210\u7ED3\u679C\u5185\u90E8\u6821\u9A8C\u5931\u8D25: ${check.errors.join("; ")}`);
+    return 2;
+  }
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  fs.writeFileSync(outputPath, content, "utf8");
+  writeIndex(root, {
+    schema: SCHEMA,
+    path: path.relative(root, outputPath).split(path.sep).join("/"),
+    status: "active",
+    generated_at: generatedAt,
+    reason: args.reason
+  });
+  const relative = path.relative(root, outputPath).split(path.sep).join("/");
+  if (args.json) {
+    emit({ ok: true, path: relative, generated_at: generatedAt, reason: args.reason, validation: check }, true);
+  } else {
+    console.log(`handoff: \u5DF2\u751F\u6210 ${relative}\uFF08generated_at=${generatedAt}, reason=${args.reason}\uFF09`);
+  }
+  return 0;
+}
+function isWithin(target, dir) {
+  const rel = path.relative(dir, target);
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+function cmdValidate(args) {
+  const root = path.resolve(args.root);
+  const inputPath = args.input ? path.resolve(args.input) : indexFilePath(readIndex(root), root);
+  if (!fs.existsSync(inputPath)) {
+    const result2 = { ok: false, path: inputPath, errors: ["\u4EA4\u63A5\u6587\u4EF6\u4E0D\u5B58\u5728"] };
+    emit(result2, args.json);
+    if (!args.json) console.error(`handoff: \u4EA4\u63A5\u6587\u4EF6\u4E0D\u5B58\u5728: ${inputPath}`);
+    return 1;
+  }
+  const content = fs.readFileSync(inputPath, "utf8");
+  const check = validateContent(content);
+  const result = { ok: check.ok, path: path.relative(root, inputPath).split(path.sep).join("/"), errors: check.errors };
+  if (args.json) {
+    emit(result, true);
+  } else if (check.ok) {
+    console.log(`handoff: \u6821\u9A8C\u901A\u8FC7 ${result.path}`);
+  } else {
+    for (const error of check.errors) console.error(`handoff: ${error}`);
+  }
+  return check.ok ? 0 : 1;
+}
+function cmdResume(args) {
+  const root = path.resolve(args.root);
+  const active = readActiveHandoff(root);
+  if (!active) {
+    emit(null, args.json);
+    return 0;
+  }
+  const text = String(active.content);
+  const goal = sectionBody(text, "Goal");
+  const next = sectionBody(text, "Next");
+  const open = sectionBody(text, "Open");
+  const done = sectionBody(text, "Done");
+  const nextLines = next.split(/\r?\n/).filter((line) => line.trim()).slice(0, 3);
+  const doneLines = done === PLACEHOLDER ? [] : done.split(/\r?\n/).filter((line) => /^\s*[-*]\s+/.test(line));
+  const openCount = open === PLACEHOLDER ? 0 : open.split(/\r?\n/).filter((line) => /^\s*[-*]\s+/.test(line)).length;
+  const resumePoint = String(nextLines[0] || "\u5F85\u5B9A").replace(/^\s*[-*]\s+/, "");
+  const relPath = path.relative(root, active.filePath).split(path.sep).join("/");
+  const instruction = [
+    `\u5148\u8BFB\u53D6 ${relPath} \u518D\u7EE7\u7EED\u5DE5\u4F5C\u3002`,
+    `Goal: ${goal.replace(/\r?\n/g, " ")}`,
+    `Done\uFF08\u7EE7\u627F\uFF0C\u4E0D\u8981\u91CD\u505A\uFF09: ${doneLines.length} \u9879${doneLines.length ? "\uFF1A" + doneLines.join(" ").replace(/\r?\n/g, " ") : ""}`,
+    "Next:",
+    ...nextLines.map((line) => `  ${line}`),
+    `Open \u6570\u91CF: ${openCount}`,
+    `Resume point: ${resumePoint}`,
+    "\u7EE7\u627F\u7684\u58F0\u660E\u9700\u5728\u771F\u5B9E\u4EA7\u7269\u4E0A\u518D\u9A8C\u8BC1\uFF0C\u4E0D\u80FD\u53EA\u4FE1\u524D\u4E00\u4F1A\u8BDD\u7684\u81EA\u62A5\u3002"
+  ].join("\n");
+  if (args.json) {
+    emit({
+      instruction,
+      path: relPath,
+      goal,
+      next: nextLines,
+      done_inherited: doneLines,
+      resume_point: nextLines[0] || null,
+      open_count: openCount,
+      generated_at: active.frontmatter.generated_at,
+      reason: active.frontmatter.reason
+    }, true);
+  } else {
+    process.stdout.write(`${instruction}
+`);
+  }
+  return 0;
+}
+function sectionBody(content, heading) {
+  const match = new RegExp(`^##\\s+${heading}\\s*$`, "m").exec(content);
+  if (!match) return PLACEHOLDER;
+  const after = content.slice(match.index + match[0].length);
+  return after.split(/^##\s+/m)[0].trim() || PLACEHOLDER;
+}
+function cmdClear(args) {
+  const root = path.resolve(args.root);
+  const active = readActiveHandoff(root);
+  if (!active) {
+    const result = { ok: false, errors: ["\u6CA1\u6709\u6D3B\u52A8\u4EA4\u63A5\u6E05\u5355\u53EF\u5F52\u6863"] };
+    emit(result, args.json);
+    if (!args.json) console.error("handoff: \u6CA1\u6709\u6D3B\u52A8\u4EA4\u63A5\u6E05\u5355\u53EF\u5F52\u6863");
+    return 1;
+  }
+  const generatedAt = active.frontmatter.generated_at || (/* @__PURE__ */ new Date()).toISOString();
+  const safeStamp = generatedAt.replace(/[^A-Za-z0-9._-]/g, "-");
+  const archivePath = path.join(root, ...ARCHIVE_DIR.split("/"), `${safeStamp}.md`);
+  fs.mkdirSync(path.dirname(archivePath), { recursive: true });
+  fs.writeFileSync(archivePath, active.content, "utf8");
+  fs.rmSync(path.join(root, ...INDEX_PATH.split("/")), { force: true });
+  if (fs.existsSync(path.join(root, ...INDEX_PATH.split("/")))) {
+    console.error("handoff: \u6E05\u9664\u7D22\u5F15\u5931\u8D25");
+    return 2;
+  }
+  const relative = path.relative(root, archivePath).split(path.sep).join("/");
+  if (args.json) {
+    emit({ ok: true, archived: relative }, true);
+  } else {
+    console.log(`handoff: \u5DF2\u5F52\u6863\u81F3 ${relative} \u5E76\u6E05\u9664\u6D3B\u52A8\u7D22\u5F15`);
+  }
+  return 0;
+}
+function main(argv = process.argv.slice(2)) {
+  let args;
+  try {
+    args = parseArgs(argv);
+  } catch (err) {
+    if (err instanceof UsageError) {
+      console.error(`handoff: ${err.message}
+`);
+      console.error(usage());
+      return 2;
+    }
+    throw err;
+  }
+  if (args.help || !args.command) {
+    console.log(usage());
+    return 0;
+  }
+  try {
+    switch (args.command) {
+      case "generate":
+        return cmdGenerate(args);
+      case "validate":
+        return cmdValidate(args);
+      case "resume":
+        return cmdResume(args);
+      case "clear":
+        return cmdClear(args);
+      default:
+        throw new UsageError(`\u672A\u77E5\u5B50\u547D\u4EE4: ${args.command}`);
+    }
+  } catch (err) {
+    if (err instanceof UsageError) {
+      console.error(`handoff: ${err.message}
+`);
+      console.error(usage());
+      return 2;
+    }
+    console.error(`handoff: \u610F\u5916\u9519\u8BEF: ${err && err.stack ? err.stack : err}`);
+    return 2;
+  }
+}
+var invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invokedDirectly) {
+  process.exitCode = main();
+}
+export {
+  collectSnapshot,
+  hasFreshHandoff,
+  main,
+  readActiveHandoff,
+  renderHandoff,
+  validateContent
+};

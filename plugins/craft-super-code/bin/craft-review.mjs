@@ -2,6 +2,96 @@
 
 // craft-super-code/scripts/craft-review.mjs
 import { spawnSync } from "node:child_process";
+import { homedir as homedir2 } from "node:os";
+
+// ../craft-common/craft-common-base/dist/digest.js
+import { createHash } from "node:crypto";
+
+// ../craft-common/craft-common-base/dist/model-compat.js
+function normalizeModelPricing(value) {
+  if (value === void 0)
+    return void 0;
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("model pricing must be an object");
+  const raw = value;
+  if (typeof raw.version !== "string" || !raw.version.trim())
+    throw new Error("model pricing version is required");
+  const pricing = { version: raw.version.trim(), input_usd_per_million: raw.input_usd_per_million, output_usd_per_million: raw.output_usd_per_million };
+  if (raw.cached_input_usd_per_million !== void 0)
+    pricing.cached_input_usd_per_million = raw.cached_input_usd_per_million;
+  for (const [key, rate] of Object.entries(pricing))
+    if (key !== "version" && (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0))
+      throw new Error("model pricing rates must be non-negative finite numbers");
+  return pricing;
+}
+function isLoopbackBaseUrl(value) {
+  try {
+    const host = new URL(value).hostname;
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+// ../craft-common/craft-common-settings/dist/model-config.js
+function text(value, name, fallback) {
+  if (value === void 0)
+    return fallback;
+  if (typeof value !== "string" || !value.trim())
+    throw new Error(`${name} must be a non-empty string`);
+  return value.trim();
+}
+function httpUrl(value, name, fallback) {
+  if (value === void 0)
+    return fallback;
+  const raw = text(value, name, fallback);
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`${name} must be a valid HTTP(S) URL`);
+  }
+  if (!["http:", "https:"].includes(url.protocol))
+    throw new Error(`${name} must be http or https`);
+  return raw.replace(/\/+$/u, "");
+}
+function normalizeModelConfigs(value) {
+  if (value === void 0 || value === null)
+    return [];
+  if (!Array.isArray(value))
+    throw new Error("models must be an array");
+  const seen = /* @__PURE__ */ new Set();
+  return value.map(function(item, index) {
+    if (!item || typeof item !== "object" || Array.isArray(item))
+      throw new Error(`models[${index}] must be an object`);
+    const entry = item;
+    const id = text(entry.id, `models[${index}].id`, `model-${index}`);
+    if (seen.has(id))
+      throw new Error(`Duplicate model id: ${id}`);
+    seen.add(id);
+    const protocol = text(entry.protocol, `models[${index}].protocol`, "openai-compatible");
+    if (protocol !== "openai-compatible" && protocol !== "anthropic")
+      throw new Error(`models[${index}].protocol must be openai-compatible or anthropic`);
+    const supportsTools = entry.supportsTools === void 0 ? true : Boolean(entry.supportsTools);
+    const baseUrl = httpUrl(entry.baseUrl, `models[${index}].baseUrl`, "https://api.openai.com/v1");
+    const apiKey = entry.apiKey === void 0 ? void 0 : text(entry.apiKey, `models[${index}].apiKey`, "");
+    if (apiKey !== void 0 && !isLoopbackBaseUrl(baseUrl))
+      throw new Error(`models[${index}].apiKey is only allowed for a loopback baseUrl; use apiKeyEnv instead`);
+    return {
+      id,
+      name: text(entry.name, `models[${index}].name`, id),
+      protocol,
+      baseUrl,
+      model: text(entry.model, `models[${index}].model`, "gpt-4o-mini"),
+      apiKeyEnv: text(entry.apiKeyEnv, `models[${index}].apiKeyEnv`, "CRAFT_API_KEY"),
+      supportsTools,
+      ...entry.pricing === void 0 ? {} : { pricing: normalizeModelPricing(entry.pricing) },
+      ...apiKey === void 0 ? {} : { apiKey }
+    };
+  });
+}
+
+// craft-super-code/scripts/craft-review.mjs
 import path2 from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -76,8 +166,8 @@ function parseScalar(raw) {
   }
   return trimmed;
 }
-function parseSimpleYaml(text) {
-  const lines = text.replace(/\r\n/gu, "\n").split("\n").map(stripInlineComment).filter((line) => line.trim().length > 0 && !line.trim().startsWith("#"));
+function parseSimpleYaml(text2) {
+  const lines = text2.replace(/\r\n/gu, "\n").split("\n").map(stripInlineComment).filter((line) => line.trim().length > 0 && !line.trim().startsWith("#"));
   const root = {};
   const stack = [
     { indent: -1, container: root }
@@ -315,7 +405,7 @@ import { readFile as readFile2 } from "node:fs/promises";
 
 // ../craft-common/craft-common-store-local/dist/store.js
 import { closeSync as closeSync3, constants as constants3, existsSync as existsSync7, fstatSync as fstatSync3, fsyncSync as fsyncSync3, lstatSync as lstatSync6, mkdirSync as mkdirSync7, openSync as openSync3, readFileSync as readFileSync5, readdirSync as readdirSync2, realpathSync as realpathSync2, renameSync as renameSync2, statSync as statSync2, unlinkSync as unlinkSync4, writeFileSync as writeFileSync4 } from "node:fs";
-import { createHash as createHash6, randomUUID as randomUUID4 } from "node:crypto";
+import { createHash as createHash7, randomUUID as randomUUID4 } from "node:crypto";
 import { backup, DatabaseSync as DatabaseSync4 } from "node:sqlite";
 import { performance as performance2 } from "node:perf_hooks";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -326,7 +416,7 @@ import { mkdirSync } from "node:fs";
 import { basename, join as join2 } from "node:path";
 
 // ../craft-common/craft-common-store-local/dist/paths.js
-import { createHash, randomUUID } from "node:crypto";
+import { createHash as createHash2, randomUUID } from "node:crypto";
 import { chmod, mkdir, open, rename, unlink } from "node:fs/promises";
 import { appendFileSync, closeSync, constants, existsSync as existsSync3, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync2, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -377,14 +467,14 @@ async function atomicPrivateJson(path3, value, platform = process.platform) {
 }
 
 // ../craft-common/craft-common-store-local/dist/content-store.js
-import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { existsSync as existsSync4, linkSync as linkSync2, lstatSync as lstatSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync3, readdirSync, renameSync, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname as dirname2, isAbsolute, join as join4, relative, resolve as resolve2, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // ../craft-common/craft-common-store-local/dist/record-files.js
-import { createHash as createHash3, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash4, randomUUID as randomUUID3 } from "node:crypto";
 import { closeSync as closeSync2, constants as constants2, fstatSync as fstatSync2, fsyncSync as fsyncSync2, linkSync as linkSync3, lstatSync as lstatSync3, mkdirSync as mkdirSync4, openSync as openSync2, readFileSync as readFileSync4, readSync, unlinkSync as unlinkSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname3, isAbsolute as isAbsolute2, join as join5, relative as relative2, resolve as resolve3, sep as sep2 } from "node:path";
 var KIND_FIELDS = new Map(Object.entries({
@@ -423,7 +513,7 @@ var PROSE_FIELDS = new Map(Object.entries({
 }));
 
 // ../craft-common/craft-common-store-local/dist/trace-shards.js
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 import { existsSync as existsSync5, lstatSync as lstatSync4, mkdirSync as mkdirSync5 } from "node:fs";
 import { dirname as dirname4, join as join6 } from "node:path";
 import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
@@ -431,7 +521,7 @@ var TRACE_KINDS = /* @__PURE__ */ new Set(["trace", "trace_event", "trace_feedba
 var TRACE_SHARDED_KINDS = /* @__PURE__ */ new Set([...TRACE_KINDS, "codex_hook_turn", "codex_hook_signal", "context_hook_session"]);
 
 // ../craft-common/craft-common-store-local/dist/codebase-shards.js
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import { existsSync as existsSync6, lstatSync as lstatSync5, mkdirSync as mkdirSync6 } from "node:fs";
 import { dirname as dirname5, join as join7 } from "node:path";
 import { DatabaseSync as DatabaseSync3 } from "node:sqlite";
@@ -493,8 +583,8 @@ function enabledBuiltinRules(names) {
   return DEFAULT_RULES.map((rule) => requested.includes(rule.name) ? { ...rule, enabled: true } : rule);
 }
 var FULLWIDTH = /[０-９＠]/;
-function fold(text) {
-  return text.replace(/[０-９＠]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 65248));
+function fold(text2) {
+  return text2.replace(/[０-９＠]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 65248));
 }
 var TOKEN_PATTERN = new RegExp(`\\[${TOKEN_PREFIX}[a-z0-9_]+_[a-f0-9]{32}\\]`, "g");
 var Sanitizer = class {
@@ -519,10 +609,10 @@ var Sanitizer = class {
     if (!this.rules.length)
       throw new Error("No rules enabled");
   }
-  text(text) {
-    if (text.length > MAX_SCAN_CHARS)
+  text(text2) {
+    if (text2.length > MAX_SCAN_CHARS)
       throw new Error("Text exceeds the redaction scan limit");
-    const subject = FULLWIDTH.test(text) ? fold(text) : text;
+    const subject = FULLWIDTH.test(text2) ? fold(text2) : text2;
     const hasAt = subject.includes("@");
     const protectedRanges = [...subject.matchAll(TOKEN_PATTERN)].filter((match) => this.isProtected === void 0 || this.isProtected(match[0])).map((match) => [match.index, match.index + match[0].length]);
     const matches = [];
@@ -540,20 +630,20 @@ var Sanitizer = class {
     for (const match of matches) {
       if (match.start < end || protectedRanges.some(([start, stop]) => match.start < stop && match.end > start))
         continue;
-      const value = text.slice(match.start, match.end);
+      const value = text2.slice(match.start, match.end);
       const candidate = subject.slice(match.start, match.end);
       if (match.name === "email" && !/^[^@]+@[^@]+$/.test(candidate))
         throw new Error("Invalid email rule match");
       if (match.name !== "email" && this.bypass?.(match.name, value))
         continue;
       const replacement = match.name === "email" ? `${candidate[0]}*@${candidate.slice(candidate.indexOf("@") + 1)}` : this.token(match.name, value);
-      result += text.slice(end, match.start) + replacement;
+      result += text2.slice(end, match.start) + replacement;
       end = match.end;
       this.count++;
       this.names.add(match.name);
       this.values.push({ name: match.name, value });
     }
-    return result + text.slice(end);
+    return result + text2.slice(end);
   }
   value(value, depth = 0) {
     if (depth > 64)
@@ -613,6 +703,7 @@ function parseReviewArgs(argv) {
     else if (arg === "--help" || arg === "-h") args.help = true;
     else throw new Error(`unknown option: ${arg}`);
   }
+  if (args.staged && args.base) throw new Error("--base and --staged are mutually exclusive");
   return args;
 }
 function extractSignaturesFromDiff(diffText) {
@@ -649,7 +740,7 @@ function collectUnifiedDiff(repoRoot, options = {}) {
 function buildReviewPacket({ diff, requirement, maxDiffBytes = DEFAULT_MAX_DIFF_BYTES }) {
   const rawDiff = String(diff || "");
   const truncated = Buffer.byteLength(rawDiff, "utf8") > maxDiffBytes;
-  const boundedDiff = truncated ? `${rawDiff.slice(0, maxDiffBytes)}
+  const boundedDiff = truncated ? `${Buffer.from(rawDiff).subarray(0, maxDiffBytes).toString("utf8").replace(/\uFFFD$/u, "")}
 ... [diff truncated at ${maxDiffBytes} bytes]` : rawDiff;
   const signatures = extractSignaturesFromDiff(boundedDiff);
   const reqSummary = String(requirement || "").trim().split(/\r?\n/u).slice(0, 5).join("\n");
@@ -668,7 +759,7 @@ function buildReviewPacket({ diff, requirement, maxDiffBytes = DEFAULT_MAX_DIFF_
     systemPrompt: HIGH_RISK_SYSTEM_PROMPT,
     userPrompt: redacted.text,
     redactionCount: redacted.count,
-    signatures,
+    signatures: signatures.map((signature) => redactOutboundText(signature).text),
     truncated
   };
 }
@@ -681,17 +772,19 @@ function resolveReviewModel(repoRoot, requestedModel, env = process.env) {
   if (baseUrl && model) {
     return { protocol, baseUrl: baseUrl.replace(/\/+$/u, ""), model, apiKeyEnv, apiKey: env[apiKeyEnv] || "" };
   }
-  const settings = new LocalJsonSettingsSource().read();
+  const file = path2.join(env.HOME || homedir2(), ".craft_data", "settings.json");
+  const settings = new LocalJsonSettingsSource(file).loadSync();
   const list = Array.isArray(settings?.models) ? settings.models : [];
-  const chosen = (requestedModel ? list.find((m) => m.id === requestedModel || m.model === requestedModel) : null) || list[0];
-  if (chosen && chosen.baseUrl && chosen.model) {
-    const keyEnv = chosen.apiKeyEnv || apiKeyEnv;
+  if (!model && list.length !== 1) return null;
+  const selected = model ? list.find((entry) => entry?.id === model || entry?.model === model) : list[0];
+  if (selected?.baseUrl && selected.model) {
+    const [chosen] = normalizeModelConfigs([selected]);
     return {
-      protocol: chosen.protocol === "anthropic" ? "anthropic" : "openai-compatible",
-      baseUrl: String(chosen.baseUrl).replace(/\/+$/u, ""),
-      model: String(chosen.model),
-      apiKeyEnv: keyEnv,
-      apiKey: chosen.apiKey || env[keyEnv] || ""
+      protocol: chosen.protocol,
+      baseUrl: chosen.baseUrl,
+      model: chosen.model,
+      apiKeyEnv: chosen.apiKeyEnv,
+      apiKey: chosen.apiKey || env[chosen.apiKeyEnv] || ""
     };
   }
   return null;
@@ -713,8 +806,8 @@ async function runReview(options, deps = {}) {
   const diff = deps.diff !== void 0 ? deps.diff : collectUnifiedDiff(repoRoot, options);
   const diffLines = diff ? diff.split("\n").length : 0;
   if (!diff.trim()) {
-    recordTrace({ plugin: "craft-super-code", cmd: "review", outcome: "skipped", durationMs: performance.now() - started, repoRoot, metrics: { diff_lines: 0, verdict: "LGTM" } });
-    return { exitCode: 0, verdict: "LGTM", text: "LGTM (empty diff)", redactionCount: 0 };
+    recordTrace({ plugin: "craft-super-code", cmd: "review", outcome: "skipped", durationMs: performance.now() - started, repoRoot, metrics: { diff_lines: 0, verdict: "EMPTY" } });
+    return { exitCode: 2, verdict: "EMPTY", text: "craft-review: empty diff. Check --staged, --base or untracked files.", redactionCount: 0 };
   }
   const craftCfg = loadCraftConfig(repoRoot).review;
   const packet = buildReviewPacket({
@@ -742,6 +835,10 @@ async function runReview(options, deps = {}) {
 ${packet.userPrompt}`
     };
   }
+  if (packet.truncated) {
+    recordTrace({ plugin: "craft-super-code", cmd: "review", outcome: "skipped", durationMs: performance.now() - started, repoRoot, metrics: { diff_lines: diffLines, verdict: "TRUNCATED" } });
+    return { exitCode: 2, verdict: "TRUNCATED", text: "craft-review: diff exceeds max_diff_bytes. Split the change or adjust the review limit.", redactionCount: packet.redactionCount };
+  }
   const endpoint = deps.endpoint !== void 0 ? deps.endpoint : resolveReviewModel(repoRoot, options.model);
   if (!endpoint) {
     recordTrace({
@@ -761,7 +858,7 @@ ${packet.userPrompt}`
   }
   const transport = deps.transport ?? defaultTransport;
   const reply = await transport(endpoint, packet);
-  const isLgtm = /^LGTM\b/u.test(reply.trim());
+  const isLgtm = reply.trim() === "LGTM";
   recordTrace({
     plugin: "craft-super-code",
     cmd: "review",
@@ -781,7 +878,7 @@ ${packet.userPrompt}`
     verdict: isLgtm ? "LGTM" : "FINDINGS",
     model: endpoint.model,
     redactionCount: packet.redactionCount,
-    text: reply.trim() || "LGTM"
+    text: reply.trim() || "craft-review: empty response from review model"
   };
 }
 async function main(argv = process.argv.slice(2)) {

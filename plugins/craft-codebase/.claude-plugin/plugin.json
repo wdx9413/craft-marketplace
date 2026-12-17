@@ -1,16 +1,10 @@
 {
   "name": "craft-codebase",
-  "version": "0.29.5",
+  "version": "0.29.6",
   "description": "Symbol-level code slicing, outline, and bounded impact CLI (craft-cb) for Java, TS/JS, Python, Go.",
   "author": {
     "name": "wdx9413"
   },
   "license": "MIT",
-  "skills": "./skills/",
-  "cli": [
-    {
-      "name": "craft-cb",
-      "path": "./bin/craft-cb.mjs"
-    }
-  ]
+  "skills": "./skills/"
 }

@@ -47,7 +47,7 @@ node scripts/clean-history.mjs --apply    # 重写历史（随后仍需你决定
 
 ## 安装
 
-将本仓库作为 Git Marketplace 添加到 Host。本仓库发布 `craft-context`（Knowledge/Memory/Experience）、只读 token 统计插件 `craft-usage`、Super Code Skill 包 `craft-super-code`，以及本地文本脱敏插件 `craft-datasec`。
+将本仓库作为 Git Marketplace 添加到 Host。本仓库发布代码检索插件 `craft-codebase`、`craft-context`（Knowledge/Memory/Experience）、只读 token 统计插件 `craft-usage`、Super Code Skill 包 `craft-super-code`，以及本地文本脱敏插件 `craft-datasec`。
 
 ### Claude Code
 
@@ -59,25 +59,36 @@ node scripts/clean-history.mjs --apply    # 重写历史（随后仍需你决定
 /plugin install craft-datasec@craft-marketplace
 ```
 
-`craft-datasec` 只注册同步脱敏 hook，不依赖 `craft-context`、MCP 或本地模型；说明见 [craft-datasec](plugins/craft-datasec/README.md)。Codex 可用 `codex plugin add craft-datasec@craft-marketplace` 安装。安装后需新建会话确认 hook 已加载。
+`craft-datasec` 只注册同步脱敏 hook，不依赖 `craft-context`、MCP 或本地模型；说明见 [craft-datasec](plugins/craft-datasec/skills/craft-datasec/SKILL.md)。Codex 可用 `codex plugin add craft-datasec@craft-marketplace` 安装。安装后需新建会话确认 hook 已加载。
 
-`craft-context` 是 Knowledge、Memory、Experience 三层的统一入口，并提供统一的上下文预算与来源回执；Codex/Claude 插件提供一个共享 Hook，在提示阶段形成统一的上下文回执。Codebase 已从 Context 中拆出，当前暂不经本发布仓分发，不会由 `craft-context` 组合、代理或自动索引。
+`craft-context` 是 Knowledge、Memory、Experience 三层的统一入口，并提供统一的上下文预算与来源回执；Codex/Claude 插件提供一个共享 Hook，在提示阶段形成统一的上下文回执。代码检索由独立插件 `craft-codebase` 提供。
 
 - `craft-context`：统一上下文预算、来源回执，并提供 Knowledge、Memory、Experience 各层的完整工具能力。
-- `craft-usage`：只读统计 Claude Code 与 Codex 的 token 用量，按模型、插件和指令文件注入分桶。
-- `craft-super-code`：轻量、分层的开发流程 Skill 包（classify → grill → model → spec → tickets → tdd → review → audit → loop → orchestrate → retro → learn）。
+- `craft-usage`：只读统计 Claude Code、Antigravity 与 Codex 的 token 用量，按模型、插件和指令文件注入分桶。
+- `craft-super-code`：按 L1/L2/L3 分级执行开发、验证和审查。优先遵循用户指定的分支或目录，否则优先使用独立 Git worktree。分支选择由 Agent 执行，插件不会强制切换分支。
 - `craft-datasec`：本地文本脱敏 hook。
 
-分层源码和内部组件继续保留在 Craft 源码仓库中；本发布仓不再分别分发 `craft-knowledge`、`craft-memory` 或 `craft-experience` 插件，`craft-codebase` 也暂不进入发布清单。
+分层源码和内部组件继续保留在 Craft 源码仓库中；本发布仓不再分别分发 `craft-knowledge`、`craft-memory` 或 `craft-experience` 插件。
 
 插件自包含：MCP 入口、Hook 与分析器只引用各自插件目录内的资源。
+
+### Antigravity CLI
+
+在市场仓库根目录执行 `agy plugin install ./plugins/craft-super-code`，将末尾的插件名换成其他插件即可分别安装。用 `agy plugin list` 核对版本和启用状态。Antigravity 读取各插件的 `.antigravity-plugin/plugin.json`，请对插件目录执行 `agy plugin validate`。
+
+## 0.29.6 验收说明
+
+- `craft-verify --mode lint|build|typecheck` 只运行对应检查。无法找到命令或反作弊检查无法读取 HEAD 时返回 2。反作弊检查覆盖已暂存和未暂存的受跟踪改动，另行检查未跟踪文件。
+- `craft-review` 默认检查未暂存的受跟踪改动。暂存区用 `--staged`，已提交差异用 `--base REF`。空差异、超出配置上限、未配置模型均返回 2。仅完整回复 `LGTM` 表示通过。
+- 使用本地设置中的多个模型时，通过 `--model ID` 指定获准接收差异的模型。可先用 `--dry-run` 在本地预览。
+- Codex 和 Claude Code 的 PreCompact 钩子随包提供交接脚本。Antigravity 使用根目录的 hooks.json。
 
 ## 发布来源
 
 - Craft 源码仓库：[wdx9413/craft](https://github.com/wdx9413/craft)
 - Source revision/state and working-tree digest：见 `release.json`
 - Capability 源码参照见 `release.json` 的 `build_inputs`。Context bundle 的实际依赖包版本和文件摘要见 `component_releases.craft-context.build_inputs`。
-- Craft version：`0.29.5`
+- Craft version：`0.29.6`
 
 发布前应从源码仓库运行打包与 MCP smoke 检查；不要在本仓库手工修改 bundle。 修改打包配置、插件入口或随包资源时，用受影响的宿主加载本次生成的发布包，调用一次改动涉及的功能，记录宿主、包版本和实际结果。
 
@@ -117,7 +128,7 @@ craft capability enable <id>
 craft capability uninstall <id>
 ```
 
-默认能力清单由内核源码管理，后续可增减；本发布仓发布 `craft-context`、`craft-datasec`、`craft-usage`、`craft-super-code` 四个插件包。
+默认能力清单由内核源码管理，后续可增减；本发布仓发布 `craft-codebase`、`craft-context`、`craft-datasec`、`craft-usage`、`craft-super-code` 五个插件包。
 
 ## 领航员模式边界
 
@@ -140,7 +151,7 @@ Craft 内置 runtime 使用。原生驱动仅在 `settings.runtimeDependencies.e
 
 `catalog/recommended-plugins.json` 按风险分层，目录项只是推荐引用，不是随包内置：
 
-- `bundled`：随本仓库发布的 Craft 自有插件。`craft-context`、`craft-datasec` 默认安装；`craft-codebase` 暂不随本仓库发布。
+- `bundled`：随本仓库发布的 Craft 自有插件。`craft-context`、`craft-datasec` 默认安装；`craft-codebase` 可独立安装。
 - `recommended`：通用只读/本地插件，建议安装（context7、github、playwright/agent-browser、
   playwright-cli、chrome-devtools、serena、lsp、code-review、security-review、
   frontend-design、hookify、skill-creator、sentry），以及 `cli_tools`（gh/rg/fd/jq/git）。

@@ -1232,12 +1232,15 @@ async function runCraftUsage(argv, env = process.env) {
     if (arg === "--help" || arg === "-h") {
       return {
         exitCode: 0,
-        output: "Usage: craft-usage [summary|trace] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec] [--root DIR] [--json]"
+        output: "Usage: craft-usage [summary|trace] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-usage] [--root DIR] [--json]"
       };
     } else if (arg === "summary" || arg === "trace") {
       subcmd = arg;
     } else if (arg === "--days") {
-      days = Math.max(1, Number(argv[++i] ?? 7));
+      days = Number(argv[++i]);
+      if (!Number.isSafeInteger(days) || days < 1 || !Number.isFinite(new Date(Date.now() - days * 864e5).getTime())) {
+        return { exitCode: 2, output: "craft-usage: --days requires a positive integer within the date range" };
+      }
     } else if (arg === "--host") {
       const h = argv[++i] ?? "all";
       if (h !== "all" && h !== "claude" && h !== "codex" && h !== "antigravity") {
@@ -1245,7 +1248,10 @@ async function runCraftUsage(argv, env = process.env) {
       }
       host = h;
     } else if (arg === "--plugin") {
-      plugin = argv[++i] ?? "all";
+      const value = argv[++i];
+      const supported = ["all", "craft-codebase", "craft-super-code", "craft-context", "craft-datasec", "craft-usage"];
+      if (!supported.includes(value)) return { exitCode: 2, output: "craft-usage: invalid --plugin" };
+      plugin = value;
     } else if (arg === "--root") {
       root = argv[++i] ?? "";
     } else if (arg === "--trace-dir") {
