@@ -1,6 +1,6 @@
 {
   "name": "craft-slim",
-  "version": "0.30.0",
+  "version": "0.30.1",
   "description": "Zero-dependency live-zone tool output dehydrator (RTK-style) that shrinks noisy command output before entering context while preserving prompt cache and saving lossless raw logs.",
   "author": {
     "name": "wdx9413"
