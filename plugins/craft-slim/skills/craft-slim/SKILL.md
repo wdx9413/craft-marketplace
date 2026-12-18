@@ -13,4 +13,4 @@ Shrink noisy command outputs (`git diff/log/status`, `rg/grep`, `find/ls`, large
 node "<plugin_root>/bin/craft-slim.mjs" -- git diff HEAD
 npm test | node "<plugin_root>/bin/craft-slim.mjs" --hint log
 ```
-- Small outputs (`<=80` lines & `<=6000` chars) pass through untouched; compressed outputs save full lossless raw logs under `.craft/tmp/slim/`.
+- Logs are private, bounded by age and count. Small outputs (`<=80` lines & `<=6000` chars) pass through untouched; compressed outputs save full lossless raw logs under `.craft/tmp/slim/`.

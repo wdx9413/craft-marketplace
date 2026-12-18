@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
 // craft-codebase/cli.ts
-import path4 from "node:path";
-import { fileURLToPath } from "node:url";
+import path5 from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
 
-// ../craft-common/craft-common-base/dist/craft-config.js
+// ../../../craft-common/craft-common-base/dist/craft-config.js
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 function stripInlineComment(raw) {
@@ -212,7 +212,7 @@ function loadCraftConfig(repoRoot) {
   return normalizeConfig({}, null);
 }
 
-// ../craft-common/craft-common-base/dist/trace.js
+// ../../../craft-common/craft-common-base/dist/trace.js
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -309,12 +309,13 @@ function recordTrace(input, options = {}) {
 }
 
 // craft-codebase/structural-index.ts
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs2 from "node:fs";
 import path3 from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-// ../craft-common/craft-common-base/dist/compact-output.js
+// ../../../craft-common/craft-common-base/dist/compact-output.js
 var DEFAULT_MAX_IMPACT_ITEMS = 15;
 var HARD_MAX_IMPACT_ITEMS = 20;
 var DEFAULT_MAX_OUTPUT_LINES = 150;
@@ -406,56 +407,315 @@ function expandLeadingContext(lines, startLine, language) {
   }
   return idx + 1;
 }
-function findBraceBlockEnd(lines, startIdx) {
+function findBraceBlockEnd(lines, startIdx, language) {
   let depth = 0;
   let seenOpen = false;
+  let inBlockComment = false;
+  let inBacktick = false;
+  const templateExprBraces = [];
   for (let i = startIdx; i < lines.length; i += 1) {
     const line = lines[i];
     let quote = null;
     for (let c = 0; c < line.length; c += 1) {
       const ch = line[c];
       const next = line[c + 1];
+      if (inBlockComment) {
+        if (ch === "*" && next === "/") {
+          inBlockComment = false;
+          c += 1;
+        }
+        continue;
+      }
       if (quote) {
-        if (ch === "\\" && c + 1 < line.length) {
+        if (ch === "\\") {
           c += 1;
           continue;
         }
         if (ch === quote) quote = null;
         continue;
       }
+      if (inBacktick) {
+        if (language !== "go" && ch === "\\") {
+          c += 1;
+          continue;
+        }
+        if (language !== "go" && ch === "$" && next === "{") {
+          inBacktick = false;
+          templateExprBraces.push(0);
+          c += 1;
+          continue;
+        }
+        if (ch === "`") inBacktick = false;
+        continue;
+      }
       if (ch === "/" && next === "/") break;
-      if (ch === '"' || ch === "'" || ch === "`") {
+      if (ch === "/" && next === "*") {
+        inBlockComment = true;
+        c += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
         quote = ch;
         continue;
       }
+      if (ch === "`") {
+        inBacktick = true;
+        continue;
+      }
       if (ch === "{") {
-        depth += 1;
-        seenOpen = true;
+        if (templateExprBraces.length > 0) {
+          templateExprBraces[templateExprBraces.length - 1] += 1;
+        } else {
+          depth += 1;
+          seenOpen = true;
+        }
       } else if (ch === "}") {
-        depth -= 1;
-        if (seenOpen && depth <= 0) return i + 1;
+        if (templateExprBraces.length > 0) {
+          const top = templateExprBraces[templateExprBraces.length - 1];
+          if (top > 0) {
+            templateExprBraces[templateExprBraces.length - 1] = top - 1;
+          } else {
+            templateExprBraces.pop();
+            inBacktick = true;
+          }
+        } else {
+          depth -= 1;
+          if (seenOpen && depth <= 0) return i + 1;
+        }
       }
     }
-    if (!seenOpen && line.trim().endsWith(";")) return i + 1;
+    if (!seenOpen && !inBlockComment && !inBacktick && line.trim().endsWith(";")) return i + 1;
   }
   return startIdx + 1;
+}
+function scanPythonTripleQuoteState(line, current) {
+  let state = current;
+  let singleQuote = null;
+  for (let c = 0; c < line.length; c += 1) {
+    const ch = line[c];
+    if (state) {
+      if (ch === "\\") {
+        c += 1;
+        continue;
+      }
+      if (line.startsWith(state, c)) {
+        state = null;
+        c += 2;
+      }
+      continue;
+    }
+    if (singleQuote) {
+      if (ch === "\\") {
+        c += 1;
+        continue;
+      }
+      if (ch === singleQuote) singleQuote = null;
+      continue;
+    }
+    if (ch === "#") break;
+    if (line.startsWith('"""', c)) {
+      state = '"""';
+      c += 2;
+    } else if (line.startsWith("'''", c)) {
+      state = "'''";
+      c += 2;
+    } else if (ch === '"' || ch === "'") {
+      singleQuote = ch;
+    }
+  }
+  return state;
 }
 function findPythonBlockEnd(lines, startIdx) {
   const baseLine = lines[startIdx];
   const baseIndent = baseLine.length - baseLine.trimStart().length;
   let end = startIdx + 1;
+  let tripleQuote = null;
   for (let i = startIdx + 1; i < lines.length; i += 1) {
     const raw = lines[i];
+    if (tripleQuote) {
+      end = i + 1;
+      tripleQuote = scanPythonTripleQuoteState(raw, tripleQuote);
+      continue;
+    }
     const trimmed = raw.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
     const indent = raw.length - raw.trimStart().length;
     if (indent <= baseIndent) break;
     end = i + 1;
+    tripleQuote = scanPythonTripleQuoteState(raw, null);
   }
   return end;
 }
 function cleanSignature(line) {
   return line.trim().replace(/\s*\{\s*$/u, "").replace(/\s*:\s*$/u, "").replace(/\s+/gu, " ");
+}
+function stripCCommentsPreservingLines(content) {
+  const out = [];
+  let inBlock = false;
+  let quote = null;
+  for (let i = 0; i < content.length; i += 1) {
+    const ch = content[i];
+    const next = content[i + 1];
+    if (inBlock) {
+      if (ch === "\n") {
+        out.push("\n");
+      } else if (ch === "*" && next === "/") {
+        inBlock = false;
+        out.push("  ");
+        i += 1;
+      } else {
+        out.push(" ");
+      }
+      continue;
+    }
+    if (quote) {
+      out.push(ch);
+      if (ch === "\\" && i + 1 < content.length) {
+        out.push(content[i + 1]);
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < content.length && content[i] !== "\n") {
+        out.push(" ");
+        i += 1;
+      }
+      if (i < content.length) out.push("\n");
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      inBlock = true;
+      out.push("  ");
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+    }
+    out.push(ch);
+  }
+  return out.join("");
+}
+function lineNumberAt(text, index) {
+  let line = 1;
+  for (let i = 0; i < index; i += 1) {
+    if (text[i] === "\n") line += 1;
+  }
+  return line;
+}
+var TS_IMPORT_FROM_RE = /\bimport\s+(?:type\s+)?[^;'"`]+?\s+from\s+["']([^"'\n]+)["']/gu;
+var TS_SIDE_EFFECT_IMPORT_RE = /(?:^|[;\n])\s*import\s+["']([^"'\n]+)["']/gu;
+var TS_EXPORT_FROM_RE = /\bexport\s+(?:type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{[^{};'"]*\})\s+from\s+["']([^"'\n]+)["']/gu;
+var TS_REQUIRE_RE = /\brequire\s*\(\s*["']([^"'\n]+)["']\s*\)/gu;
+var TS_DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*["']([^"'\n]+)["']\s*\)/gu;
+var GO_IMPORT_SINGLE_RE = /^\s*import\s+(?:(?:[A-Za-z_]\w*|_|\.)\s+)?"([^"]+)"/u;
+var GO_IMPORT_ENTRY_RE = /^\s*(?:(?:[A-Za-z_]\w*|_|\.)\s+)?"([^"]+)"/u;
+var JAVA_IMPORT_RE = /^\s*import\s+(?:static\s+)?([A-Za-z_][\w.*]*)\s*;/u;
+function extractImports(content, language) {
+  const normalized = content.replace(/\r\n/gu, "\n");
+  const imports = [];
+  const seen = /* @__PURE__ */ new Set();
+  const add = (target, kind, line) => {
+    const cleaned = target.trim();
+    if (!cleaned) return;
+    const key = `${line}\0${kind}\0${cleaned}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    imports.push({ target: cleaned, kind, line });
+  };
+  if (language === "typescript" || language === "javascript") {
+    const stripped = stripCCommentsPreservingLines(normalized);
+    const collect = (re, kind) => {
+      re.lastIndex = 0;
+      for (const m of stripped.matchAll(re)) {
+        add(m[1], kind, lineNumberAt(stripped, m.index));
+      }
+    };
+    collect(TS_IMPORT_FROM_RE, "es");
+    collect(TS_SIDE_EFFECT_IMPORT_RE, "es");
+    collect(TS_EXPORT_FROM_RE, "reexport");
+    collect(TS_REQUIRE_RE, "require");
+    collect(TS_DYNAMIC_IMPORT_RE, "dynamic");
+    return imports.sort((a, b) => a.line - b.line || a.target.localeCompare(b.target));
+  }
+  if (language === "python") {
+    const lines2 = normalized.split("\n");
+    let tripleQuote = null;
+    for (let i = 0; i < lines2.length; i += 1) {
+      const raw = lines2[i];
+      if (tripleQuote) {
+        tripleQuote = scanPythonTripleQuoteState(raw, tripleQuote);
+        continue;
+      }
+      tripleQuote = scanPythonTripleQuoteState(raw, null);
+      const code = raw.replace(/#.*$/u, "").trim();
+      if (!code) continue;
+      const impMatch = code.match(/^import\s+(.+)$/u);
+      if (impMatch) {
+        for (const part of impMatch[1].split(",")) {
+          const mod = part.trim().split(/\s+as\s+/u)[0].trim();
+          if (mod) add(mod, "python", i + 1);
+        }
+        continue;
+      }
+      const fromMatch = code.match(/^from\s+(\.+[A-Za-z_][\w.]*|\.+|[A-Za-z_][\w.]*)\s+import\s+(.+)$/u);
+      if (fromMatch) {
+        const mod = fromMatch[1];
+        let namesSpec = fromMatch[2];
+        const startLine = i + 1;
+        if (namesSpec.includes("(") && !namesSpec.includes(")")) {
+          while (i + 1 < lines2.length) {
+            i += 1;
+            const nextCode = lines2[i].replace(/#.*$/u, "").trim();
+            namesSpec += ` ${nextCode}`;
+            if (nextCode.includes(")")) break;
+          }
+        }
+        if (/^\.+$/u.test(mod)) {
+          const inner = namesSpec.replace(/[()]/gu, "");
+          for (const part of inner.split(",")) {
+            const sym = part.trim().split(/\s+as\s+/u)[0].trim();
+            if (sym && sym !== "*") add(`${mod}${sym}`, "python", startLine);
+          }
+        } else {
+          add(mod, "python", startLine);
+        }
+      }
+    }
+    return imports;
+  }
+  if (language === "go") {
+    const lines2 = stripCCommentsPreservingLines(normalized).split("\n");
+    let inImportGroup = false;
+    for (let i = 0; i < lines2.length; i += 1) {
+      const line = lines2[i];
+      if (inImportGroup) {
+        if (/^\s*\)/u.test(line)) {
+          inImportGroup = false;
+          continue;
+        }
+        const entry = line.match(GO_IMPORT_ENTRY_RE);
+        if (entry) add(entry[1], "go", i + 1);
+        continue;
+      }
+      if (/^\s*import\s*\(/u.test(line)) {
+        inImportGroup = true;
+        continue;
+      }
+      const single = line.match(GO_IMPORT_SINGLE_RE);
+      if (single) add(single[1], "go", i + 1);
+    }
+    return imports;
+  }
+  const lines = stripCCommentsPreservingLines(normalized).split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = lines[i].match(JAVA_IMPORT_RE);
+    if (m) add(m[1], "java", i + 1);
+  }
+  return imports;
 }
 var JAVA_TYPE_RE = /^\s*(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed)\s+)*(class|interface|record|enum)\s+([A-Za-z_][\w$]*)/u;
 var JAVA_METHOD_RE = /^\s*(?:(?:public|protected|private|static|final|abstract|synchronized|native|default)\s+)+(?:<[^>]+>\s+)?(?:[\w$<>,.?[\]\s]+?\s+)?([A-Za-z_][\w$]*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\s*(?:\{|;)?\s*$/u;
@@ -515,7 +775,9 @@ function extractReferences(lines, declNamesByLine) {
 function parseSourceStructure(filePath, content, language) {
   const lang = language ?? detectLanguage(filePath);
   if (!lang) throw new Error(`unsupported language for ${filePath}`);
-  const lines = content.replace(/\r\n/gu, "\n").split("\n");
+  const normalized = content.replace(/\r\n/gu, "\n");
+  const lines = normalized.split("\n");
+  const codeLines = lang === "python" ? lines : stripCCommentsPreservingLines(normalized).split("\n");
   const symbols = [];
   const declNamesByLine = /* @__PURE__ */ new Map();
   const recordDecl = (lineNo, name) => {
@@ -523,17 +785,25 @@ function parseSourceStructure(filePath, content, language) {
     set.add(name);
     declNamesByLine.set(lineNo, set);
   };
+  let pyTripleQuote = null;
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
+    const line = codeLines[i];
+    if (lang === "python") {
+      if (pyTripleQuote) {
+        pyTripleQuote = scanPythonTripleQuoteState(line, pyTripleQuote);
+        continue;
+      }
+      pyTripleQuote = scanPythonTripleQuoteState(line, null);
+    }
     const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
+    if (!trimmed || trimmed.startsWith("#")) continue;
     const lineNo = i + 1;
     if (lang === "java") {
       const typeMatch = line.match(JAVA_TYPE_RE);
       if (typeMatch) {
         const kind = typeMatch[1];
         const name = typeMatch[2];
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         recordDecl(lineNo, name);
         continue;
       }
@@ -541,7 +811,7 @@ function parseSourceStructure(filePath, content, language) {
       if (methodMatch && !JAVA_CONTROL.has(methodMatch[1])) {
         const name = methodMatch[1];
         const kind = /^[A-Z]/u.test(name) ? "constructor" : "method";
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         recordDecl(lineNo, name);
       }
       continue;
@@ -551,21 +821,21 @@ function parseSourceStructure(filePath, content, language) {
       if (declMatch) {
         const kind = declMatch[1];
         const name = declMatch[2];
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         recordDecl(lineNo, name);
         continue;
       }
       const arrowMatch = line.match(TS_ARROW_RE);
       if (arrowMatch) {
         const name = arrowMatch[1];
-        symbols.push({ name, kind: "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        symbols.push({ name, kind: "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         recordDecl(lineNo, name);
         continue;
       }
       const methodMatch = line.match(TS_METHOD_RE);
       if (methodMatch && !TS_CONTROL.has(methodMatch[1])) {
         const name = methodMatch[1];
-        symbols.push({ name, kind: "method", startLine: lineNo, endLine: findBraceBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        symbols.push({ name, kind: "method", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         recordDecl(lineNo, name);
       }
       continue;
@@ -592,7 +862,7 @@ function parseSourceStructure(filePath, content, language) {
       if (typeMatch) {
         const name = typeMatch[1];
         const kind = typeMatch[2];
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         recordDecl(lineNo, name);
         continue;
       }
@@ -600,12 +870,17 @@ function parseSourceStructure(filePath, content, language) {
       if (funcMatch) {
         const name = funcMatch[1];
         const isMethod = /^\s*func\s*\(/u.test(line);
-        symbols.push({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        symbols.push({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         recordDecl(lineNo, name);
       }
     }
   }
-  return { language: lang, symbols, references: extractReferences(lines, declNamesByLine) };
+  return {
+    language: lang,
+    symbols,
+    references: extractReferences(lines, declNamesByLine),
+    imports: extractImports(normalized, lang)
+  };
 }
 var defaultStructuralBackend = {
   name: "craft-structural-v1",
@@ -630,6 +905,164 @@ var DEFAULT_EXCLUDES = /* @__PURE__ */ new Set([
   ".next"
 ]);
 var TEST_FILE_PATTERN = /(?:Test\.java$|\.test\.[tj]sx?$|\.spec\.[tj]sx?$|^test_.*\.py$|_test\.py$|_test\.go$|(?:^|\/)(?:tests?|__tests__)\/)/iu;
+var JS_TS_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+var JS_TO_TS_SWAP = [
+  [".js", [".ts", ".tsx"]],
+  [".jsx", [".tsx", ".ts"]],
+  [".mjs", [".mts"]],
+  [".cjs", [".cts"]]
+];
+function normalizePosixPath(p) {
+  return p.split(path3.sep).join("/");
+}
+function readGoModuleName(repoRoot) {
+  const goModPath = path3.join(repoRoot, "go.mod");
+  if (!fs2.existsSync(goModPath)) return null;
+  const text = fs2.readFileSync(goModPath, "utf8");
+  const m = text.match(/^\s*module\s+(\S+)/mu);
+  return m ? m[1] : null;
+}
+function resolveImportTargets(fromRelPath, target, kind, repoFiles, goModule = null) {
+  if (kind === "es" || kind === "reexport" || kind === "require" || kind === "dynamic") {
+    if (!target.startsWith(".")) return [];
+    const fromDir = path3.posix.dirname(fromRelPath);
+    const base = path3.posix.normalize(path3.posix.join(fromDir, target));
+    if (repoFiles.has(base)) return [base];
+    for (const [jsExt, tsExts] of JS_TO_TS_SWAP) {
+      if (base.endsWith(jsExt)) {
+        const stem = base.slice(0, -jsExt.length);
+        for (const tsExt of tsExts) {
+          if (repoFiles.has(`${stem}${tsExt}`)) return [`${stem}${tsExt}`];
+        }
+      }
+    }
+    for (const ext of JS_TS_EXTENSIONS) {
+      if (repoFiles.has(`${base}${ext}`)) return [`${base}${ext}`];
+    }
+    for (const ext of JS_TS_EXTENSIONS) {
+      if (repoFiles.has(`${base}/index${ext}`)) return [`${base}/index${ext}`];
+    }
+    return [];
+  }
+  if (kind === "python") {
+    if (target.startsWith(".")) {
+      const dots = target.match(/^\.+/u)[0].length;
+      const rest = target.slice(dots).replace(/\./gu, "/");
+      let dir = path3.posix.dirname(fromRelPath);
+      for (let i = 1; i < dots; i += 1) {
+        dir = path3.posix.dirname(dir);
+      }
+      const base = dir === "." ? rest : rest ? path3.posix.join(dir, rest) : dir;
+      if (repoFiles.has(`${base}.py`)) return [`${base}.py`];
+      if (repoFiles.has(`${base}/__init__.py`)) return [`${base}/__init__.py`];
+      return [];
+    }
+    const modPath = target.replace(/\./gu, "/");
+    for (const candidate of [`${modPath}.py`, `${modPath}/__init__.py`, `src/${modPath}.py`, `src/${modPath}/__init__.py`]) {
+      if (repoFiles.has(candidate)) return [candidate];
+    }
+    return [];
+  }
+  if (kind === "go") {
+    const goFilesByDir = /* @__PURE__ */ new Map();
+    for (const f of repoFiles) {
+      if (!f.endsWith(".go") || f.endsWith("_test.go")) continue;
+      const d = path3.posix.dirname(f);
+      const list = goFilesByDir.get(d) ?? [];
+      list.push(f);
+      goFilesByDir.set(d, list);
+    }
+    if (goModule && target.startsWith(`${goModule}/`)) {
+      const relDir = target.slice(goModule.length + 1);
+      return (goFilesByDir.get(relDir) ?? []).sort();
+    }
+    if (target.includes("/")) {
+      const segments = target.split("/");
+      for (let i = 1; i < segments.length; i += 1) {
+        const suffix = segments.slice(i).join("/");
+        const matched = goFilesByDir.get(suffix);
+        if (matched) return matched.sort();
+      }
+    }
+    return [];
+  }
+  const javaFiles = [...repoFiles].filter((f) => f.endsWith(".java"));
+  if (target.endsWith(".*")) {
+    const pkgDir = target.slice(0, -2).replace(/\./gu, "/");
+    return javaFiles.filter((f) => {
+      const dir = path3.posix.dirname(f);
+      return dir === pkgDir || dir.endsWith(`/${pkgDir}`);
+    }).sort();
+  }
+  const exactSuffix = `${target.replace(/\./gu, "/")}.java`;
+  const direct = javaFiles.filter((f) => f === exactSuffix || f.endsWith(`/${exactSuffix}`));
+  if (direct.length > 0) return direct.sort();
+  const lastDot = target.lastIndexOf(".");
+  if (lastDot > 0) {
+    const parentSuffix = `${target.slice(0, lastDot).replace(/\./gu, "/")}.java`;
+    return javaFiles.filter((f) => f === parentSuffix || f.endsWith(`/${parentSuffix}`)).sort();
+  }
+  return [];
+}
+function parseUnifiedDiff(diffText) {
+  const results = [];
+  const lines = diffText.replace(/\r\n/gu, "\n").split("\n");
+  let current = null;
+  const flush = () => {
+    if (!current) return;
+    const status = current.isAdded ? "added" : current.isDeleted ? "deleted" : current.oldPath && current.newPath && current.oldPath !== current.newPath ? "renamed" : "modified";
+    results.push({
+      oldPath: current.oldPath,
+      newPath: current.newPath,
+      status,
+      oldRanges: current.oldRanges,
+      newRanges: current.newRanges
+    });
+  };
+  for (const line of lines) {
+    const header = line.match(/^diff --git a\/(.+) b\/(.+)$/u);
+    if (header) {
+      flush();
+      current = {
+        oldPath: header[1],
+        newPath: header[2],
+        isAdded: false,
+        isDeleted: false,
+        oldRanges: [],
+        newRanges: []
+      };
+      continue;
+    }
+    if (!current) continue;
+    if (line === "--- /dev/null") {
+      current.isAdded = true;
+      current.oldPath = null;
+      continue;
+    }
+    if (line === "+++ /dev/null") {
+      current.isDeleted = true;
+      current.newPath = null;
+      continue;
+    }
+    const hunk = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u);
+    if (hunk) {
+      const oldStart = Number(hunk[1]);
+      const oldCount = hunk[2] === void 0 ? 1 : Number(hunk[2]);
+      const newStart = Number(hunk[3]);
+      const newCount = hunk[4] === void 0 ? 1 : Number(hunk[4]);
+      if (oldCount > 0) current.oldRanges.push({ start: oldStart, end: oldStart + oldCount - 1 });
+      if (newCount > 0) current.newRanges.push({ start: newStart, end: newStart + newCount - 1 });
+    }
+  }
+  flush();
+  return results;
+}
+function overlapsAny(startLine, endLine, ranges) {
+  for (const r of ranges) {
+    if (startLine <= r.end && endLine >= r.start) return true;
+  }
+  return false;
+}
 var StructuralCodebaseIndex = class {
   repoRoot;
   dbPath;
@@ -652,7 +1085,8 @@ var StructuralCodebaseIndex = class {
         language TEXT NOT NULL,
         mtime_ms REAL NOT NULL,
         size INTEGER NOT NULL,
-        sha256 TEXT NOT NULL
+        sha256 TEXT NOT NULL,
+        imports_indexed INTEGER NOT NULL DEFAULT 1
       );
       CREATE TABLE IF NOT EXISTS symbols (
         rel_path TEXT NOT NULL,
@@ -673,7 +1107,19 @@ var StructuralCodebaseIndex = class {
       );
       CREATE INDEX IF NOT EXISTS idx_refs_name ON refs(symbol_name);
       CREATE INDEX IF NOT EXISTS idx_refs_path ON refs(rel_path);
+      CREATE TABLE IF NOT EXISTS imports (
+        rel_path TEXT NOT NULL,
+        target TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        line INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_imports_path ON imports(rel_path);
+      CREATE INDEX IF NOT EXISTS idx_imports_target ON imports(target);
     `);
+    const cols = this.#db.prepare("PRAGMA table_info(files)").all();
+    if (!cols.some((c) => c.name === "imports_indexed")) {
+      this.#db.exec("ALTER TABLE files ADD COLUMN imports_indexed INTEGER NOT NULL DEFAULT 0");
+    }
   }
   close() {
     this.#db.close();
@@ -683,7 +1129,7 @@ var StructuralCodebaseIndex = class {
     if (!fs2.existsSync(startDir)) return [];
     const stat = fs2.statSync(startDir);
     if (stat.isFile()) {
-      const rel = path3.relative(this.repoRoot, startDir).split(path3.sep).join("/");
+      const rel = normalizePosixPath(path3.relative(this.repoRoot, startDir));
       return detectLanguage(rel) ? [rel] : [];
     }
     const found = [];
@@ -696,22 +1142,24 @@ var StructuralCodebaseIndex = class {
         if (entry.isDirectory()) {
           stack.push(full);
         } else if (entry.isFile() && detectLanguage(entry.name)) {
-          found.push(path3.relative(this.repoRoot, full).split(path3.sep).join("/"));
+          found.push(normalizePosixPath(path3.relative(this.repoRoot, full)));
         }
       }
     }
     return found.sort();
   }
-  /** Incrementally refresh files whose `mtime_ms` + `size` + `sha256` changed. */
+  /** Incrementally refresh files whose `mtime_ms` + `size` + `sha256` changed, or backfill legacy DB imports. */
   sync(scopeRel) {
     const diskFiles = this.walkSourceFiles(scopeRel);
     const diskSet = new Set(diskFiles);
-    const getFile = this.#db.prepare("SELECT mtime_ms, size, sha256 FROM files WHERE rel_path = ?");
-    const upsertFile = this.#db.prepare("INSERT OR REPLACE INTO files (rel_path, language, mtime_ms, size, sha256) VALUES (?, ?, ?, ?, ?)");
+    const getFile = this.#db.prepare("SELECT mtime_ms, size, sha256, imports_indexed FROM files WHERE rel_path = ?");
+    const upsertFile = this.#db.prepare("INSERT OR REPLACE INTO files (rel_path, language, mtime_ms, size, sha256, imports_indexed) VALUES (?, ?, ?, ?, ?, 1)");
     const deleteSymbols = this.#db.prepare("DELETE FROM symbols WHERE rel_path = ?");
     const deleteRefs = this.#db.prepare("DELETE FROM refs WHERE rel_path = ?");
+    const deleteImports = this.#db.prepare("DELETE FROM imports WHERE rel_path = ?");
     const insertSymbol = this.#db.prepare("INSERT INTO symbols (rel_path, name, kind, start_line, end_line, doc_start_line, signature) VALUES (?, ?, ?, ?, ?, ?, ?)");
     const insertRef = this.#db.prepare("INSERT INTO refs (rel_path, symbol_name, line, snippet) VALUES (?, ?, ?, ?)");
+    const insertImport = this.#db.prepare("INSERT INTO imports (rel_path, target, kind, line) VALUES (?, ?, ?, ?)");
     let parsed = 0;
     let reused = 0;
     let removed = 0;
@@ -721,27 +1169,31 @@ var StructuralCodebaseIndex = class {
         const full = path3.join(this.repoRoot, rel);
         const st = fs2.statSync(full);
         const existing = getFile.get(rel);
-        if (existing && existing.mtime_ms === st.mtimeMs && existing.size === st.size) {
+        if (existing && existing.imports_indexed === 1 && existing.mtime_ms === st.mtimeMs && existing.size === st.size) {
           reused += 1;
           continue;
         }
         const content = fs2.readFileSync(full, "utf8");
         const sha = createHash("sha256").update(content, "utf8").digest("hex");
-        if (existing && existing.sha256 === sha) {
-          upsertFile.run(rel, detectLanguage(rel), st.mtimeMs, st.size, sha);
+        const language = detectLanguage(rel);
+        if (existing && existing.imports_indexed === 1 && existing.sha256 === sha) {
+          upsertFile.run(rel, language, st.mtimeMs, st.size, sha);
           reused += 1;
           continue;
         }
-        const language = detectLanguage(rel);
         const result = this.#backend.parse(rel, content, language);
         upsertFile.run(rel, language, st.mtimeMs, st.size, sha);
         deleteSymbols.run(rel);
         deleteRefs.run(rel);
+        deleteImports.run(rel);
         for (const sym of result.symbols) {
           insertSymbol.run(rel, sym.name, sym.kind, sym.startLine, sym.endLine, sym.docStartLine, sym.signature);
         }
         for (const ref of result.references) {
           insertRef.run(rel, ref.symbolName, ref.line, ref.snippet);
+        }
+        for (const imp of result.imports) {
+          insertImport.run(rel, imp.target, imp.kind, imp.line);
         }
         parsed += 1;
       }
@@ -753,6 +1205,7 @@ var StructuralCodebaseIndex = class {
             delFile.run(row.rel_path);
             deleteSymbols.run(row.rel_path);
             deleteRefs.run(row.rel_path);
+            deleteImports.run(row.rel_path);
             removed += 1;
           }
         }
@@ -766,21 +1219,33 @@ var StructuralCodebaseIndex = class {
   }
   /** Command 1: `craft-cb outline <file>` — pipe-delimited skeleton without bodies. */
   outline(fileRel) {
-    const rel = path3.relative(this.repoRoot, path3.resolve(this.repoRoot, fileRel)).split(path3.sep).join("/");
+    const rel = normalizePosixPath(path3.relative(this.repoRoot, path3.resolve(this.repoRoot, fileRel)));
     this.sync(rel);
     const rows = this.#db.prepare(
       "SELECT rel_path, kind, start_line, end_line, signature FROM symbols WHERE rel_path = ? ORDER BY start_line ASC"
     ).all(rel);
     return capOutputLines(rows.map((r) => formatPipeLine(`${r.rel_path}:${r.start_line}-${r.end_line}`, r.kind, r.signature)));
   }
-  /** Command 2: `craft-cb symbol <name> [scope]` — locate symbol definitions in pipe format. */
-  symbol(name, scopeRel) {
+  /** Structured symbol definition lookup used by `symbol` and `--lsp` positioning. */
+  findSymbolLocations(name, scopeRel) {
     this.sync(scopeRel);
     const rows = this.#db.prepare(
-      "SELECT rel_path, kind, start_line, end_line, signature FROM symbols WHERE name = ? ORDER BY rel_path ASC, start_line ASC"
+      "SELECT rel_path, name, kind, start_line, end_line, signature FROM symbols WHERE name = ? ORDER BY rel_path ASC, start_line ASC"
     ).all(name);
     const filtered = scopeRel ? rows.filter((r) => r.rel_path === scopeRel || r.rel_path.startsWith(`${scopeRel.replace(/\/+$/u, "")}/`)) : rows;
-    return capOutputLines(filtered.map((r) => formatPipeLine(`${r.rel_path}:${r.start_line}-${r.end_line}`, r.kind, r.signature)));
+    return filtered.map((r) => ({
+      relPath: r.rel_path,
+      name: r.name,
+      kind: r.kind,
+      startLine: r.start_line,
+      endLine: r.end_line,
+      signature: r.signature
+    }));
+  }
+  /** Command 2: `craft-cb symbol <name> [scope]` — locate symbol definitions in pipe format. */
+  symbol(name, scopeRel) {
+    const locs = this.findSymbolLocations(name, scopeRel);
+    return capOutputLines(locs.map((r) => formatPipeLine(`${r.relPath}:${r.startLine}-${r.endLine}`, r.kind, r.signature)));
   }
   /**
    * Command 3: `craft-cb read <file:start-end>` — slice code block while
@@ -790,7 +1255,7 @@ var StructuralCodebaseIndex = class {
   readSlice(spec, maxLines = 150) {
     const match = spec.match(/^(.+):(\d+)-(\d+)$/u);
     if (!match) throw new Error(`read expects <file:start-end>, got: ${spec}`);
-    const rel = path3.relative(this.repoRoot, path3.resolve(this.repoRoot, match[1])).split(path3.sep).join("/");
+    const rel = normalizePosixPath(path3.relative(this.repoRoot, path3.resolve(this.repoRoot, match[1])));
     const reqStart = Math.max(1, Number(match[2]));
     const reqEnd = Math.max(reqStart, Number(match[3]));
     const fullPath = path3.join(this.repoRoot, rel);
@@ -848,12 +1313,421 @@ var StructuralCodebaseIndex = class {
       summary: bounded.summary
     };
   }
+  /**
+   * Command 5: `craft-cb deps <file>` — forward imports (local + external) and
+   * reverse `importedBy` files across TS/JS, Python, Go, and Java.
+   */
+  deps(fileRel) {
+    const rel = normalizePosixPath(path3.relative(this.repoRoot, path3.resolve(this.repoRoot, fileRel)));
+    if (!fs2.existsSync(path3.join(this.repoRoot, rel))) {
+      throw new Error(`file not found: ${rel}`);
+    }
+    this.sync();
+    const allFileRows = this.#db.prepare("SELECT rel_path FROM files").all();
+    const repoFiles = new Set(allFileRows.map((r) => r.rel_path));
+    const goModule = readGoModuleName(this.repoRoot);
+    const forwardRows = this.#db.prepare(
+      "SELECT target, kind, line FROM imports WHERE rel_path = ? ORDER BY line ASC, target ASC"
+    ).all(rel);
+    const imports = forwardRows.map((row) => {
+      const resolved = resolveImportTargets(rel, row.target, row.kind, repoFiles, goModule);
+      return {
+        target: row.target,
+        resolvedPath: resolved[0] ?? null,
+        kind: row.kind,
+        line: row.line,
+        external: resolved.length === 0
+      };
+    });
+    const otherRows = this.#db.prepare(
+      "SELECT rel_path, target, kind, line FROM imports WHERE rel_path != ? ORDER BY rel_path ASC, line ASC"
+    ).all(rel);
+    const importedBy = [];
+    for (const row of otherRows) {
+      const resolved = resolveImportTargets(row.rel_path, row.target, row.kind, repoFiles, goModule);
+      if (resolved.includes(rel)) {
+        importedBy.push({
+          file: row.rel_path,
+          target: row.target,
+          kind: row.kind,
+          line: row.line
+        });
+      }
+    }
+    const lines = [
+      ...imports.map(
+        (imp) => formatPipeLine(
+          `${rel}:${imp.line}`,
+          "import",
+          imp.resolvedPath ? `${imp.target} -> ${imp.resolvedPath}` : `${imp.target} (external)`
+        )
+      ),
+      ...importedBy.map(
+        (rev) => formatPipeLine(`${rev.file}:${rev.line}`, "imported_by", rev.target)
+      )
+    ];
+    return {
+      file: rel,
+      imports,
+      importedBy,
+      lines: capOutputLines(lines)
+    };
+  }
+  readGitText(args) {
+    return execFileSync("git", [...args], {
+      cwd: this.repoRoot,
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"]
+    });
+  }
+  readOldFileAtRef(ref, relPath) {
+    try {
+      return this.readGitText(["show", `${ref}:${relPath}`]);
+    } catch {
+      return null;
+    }
+  }
+  /**
+   * Command 6: `craft-cb diff-impact [--base REF] [--staged]` — maps changed
+   * line ranges (plus old-version symbols for deletions/renames) to direct
+   * callers, distinguishing import-resolved calls from syntactic text candidates.
+   */
+  diffImpact(options = {}) {
+    const baseRef = options.baseRef ?? "HEAD";
+    const staged = Boolean(options.staged);
+    this.sync();
+    const diffArgs = staged ? ["diff", "--cached", "--unified=0", "--no-color", "--no-ext-diff"] : ["diff", "--unified=0", "--no-color", "--no-ext-diff", baseRef];
+    const diffText = this.readGitText(diffArgs);
+    const fileDiffs = parseUnifiedDiff(diffText);
+    const seenNewPaths = new Set(fileDiffs.map((d) => d.newPath).filter((p) => Boolean(p)));
+    if (!staged) {
+      const untrackedRaw = this.readGitText(["ls-files", "--others", "--exclude-standard"]);
+      for (const rawLine of untrackedRaw.split("\n")) {
+        const rel = rawLine.trim();
+        if (!rel || seenNewPaths.has(rel) || !detectLanguage(rel)) continue;
+        fileDiffs.push({
+          oldPath: null,
+          newPath: rel,
+          status: "added",
+          oldRanges: [],
+          newRanges: [{ start: 1, end: Number.MAX_SAFE_INTEGER }]
+        });
+      }
+    }
+    const oldVersionRef = staged ? "HEAD" : baseRef;
+    const changedFiles = [];
+    const changedSymbols = [];
+    const deletedFiles = /* @__PURE__ */ new Set();
+    const getCurSymbols = this.#db.prepare(
+      "SELECT name, kind, start_line, end_line, doc_start_line FROM symbols WHERE rel_path = ? ORDER BY start_line ASC"
+    );
+    for (const diff of fileDiffs) {
+      const displayPath = diff.newPath ?? diff.oldPath;
+      const lang = detectLanguage(displayPath);
+      if (!lang) continue;
+      changedFiles.push(displayPath);
+      if (diff.status === "deleted" && diff.oldPath) deletedFiles.add(diff.oldPath);
+      const curRows = diff.newPath ? getCurSymbols.all(diff.newPath) : [];
+      const curByName = new Map(curRows.map((s) => [s.name, s]));
+      let oldSymbols = [];
+      if (diff.oldPath && diff.status !== "added") {
+        const oldContent = this.readOldFileAtRef(oldVersionRef, diff.oldPath);
+        if (oldContent !== null) {
+          oldSymbols = this.#backend.parse(diff.oldPath, oldContent, lang).symbols;
+        }
+      }
+      const oldByName = new Map(oldSymbols.map((s) => [s.name, s]));
+      const removedOld = oldSymbols.filter((s) => !curByName.has(s.name));
+      const matchedRemoved = /* @__PURE__ */ new Set();
+      for (const cur of curRows) {
+        const touched = diff.status === "added" || overlapsAny(cur.doc_start_line, cur.end_line, diff.newRanges);
+        if (!touched) continue;
+        if (oldByName.has(cur.name)) {
+          changedSymbols.push({
+            file: diff.newPath,
+            name: cur.name,
+            kind: cur.kind,
+            status: "modified",
+            startLine: cur.start_line,
+            endLine: cur.end_line
+          });
+          continue;
+        }
+        const renameCandidate = removedOld.find(
+          (old) => !matchedRemoved.has(old.name) && old.kind === cur.kind && overlapsAny(old.docStartLine, old.endLine, diff.oldRanges)
+        );
+        if (renameCandidate) {
+          matchedRemoved.add(renameCandidate.name);
+          changedSymbols.push({
+            file: diff.newPath,
+            name: cur.name,
+            kind: cur.kind,
+            status: "renamed",
+            renamedFrom: renameCandidate.name,
+            startLine: cur.start_line,
+            endLine: cur.end_line
+          });
+        } else {
+          changedSymbols.push({
+            file: diff.newPath,
+            name: cur.name,
+            kind: cur.kind,
+            status: "added",
+            startLine: cur.start_line,
+            endLine: cur.end_line
+          });
+        }
+      }
+      for (const old of removedOld) {
+        if (matchedRemoved.has(old.name)) continue;
+        changedSymbols.push({
+          file: diff.oldPath,
+          name: old.name,
+          kind: old.kind,
+          status: "deleted",
+          startLine: old.startLine,
+          endLine: old.endLine
+        });
+      }
+    }
+    const allFileRows = this.#db.prepare("SELECT rel_path FROM files").all();
+    const repoFiles = /* @__PURE__ */ new Set([...allFileRows.map((r) => r.rel_path), ...deletedFiles]);
+    const goModule = readGoModuleName(this.repoRoot);
+    const allImportRows = this.#db.prepare("SELECT rel_path, target, kind FROM imports").all();
+    const importedFilesByFile = /* @__PURE__ */ new Map();
+    for (const row of allImportRows) {
+      const targets = resolveImportTargets(row.rel_path, row.target, row.kind, repoFiles, goModule);
+      if (targets.length === 0) continue;
+      const set = importedFilesByFile.get(row.rel_path) ?? /* @__PURE__ */ new Set();
+      for (const t of targets) set.add(t);
+      importedFilesByFile.set(row.rel_path, set);
+    }
+    const queryRefs = this.#db.prepare(
+      "SELECT rel_path, line, snippet FROM refs WHERE symbol_name = ? ORDER BY rel_path ASC, line ASC"
+    );
+    const resolvedCalls = [];
+    const textCandidates = [];
+    const tests = [];
+    const seenSites = /* @__PURE__ */ new Set();
+    const testFiles = /* @__PURE__ */ new Set();
+    const collectForSymbol = (symbolName, definedIn) => {
+      const refRows = queryRefs.all(symbolName);
+      for (const row of refRows) {
+        const siteKey = `${symbolName}\0${row.rel_path}\0${row.line}`;
+        if (seenSites.has(siteKey)) continue;
+        seenSites.add(siteKey);
+        if (TEST_FILE_PATTERN.test(row.rel_path)) {
+          testFiles.add(row.rel_path);
+          tests.push({ symbol: symbolName, definedIn, file: row.rel_path, line: row.line, snippet: row.snippet, classification: "test" });
+          continue;
+        }
+        const isResolved = row.rel_path === definedIn || Boolean(importedFilesByFile.get(row.rel_path)?.has(definedIn));
+        if (isResolved) {
+          resolvedCalls.push({ symbol: symbolName, definedIn, file: row.rel_path, line: row.line, snippet: row.snippet, classification: "resolved" });
+        } else {
+          textCandidates.push({ symbol: symbolName, definedIn, file: row.rel_path, line: row.line, snippet: row.snippet, classification: "candidate" });
+        }
+      }
+      const stem = symbolName.toLowerCase();
+      for (const f of allFileRows) {
+        if (TEST_FILE_PATTERN.test(f.rel_path) && f.rel_path.toLowerCase().includes(stem) && !testFiles.has(f.rel_path)) {
+          testFiles.add(f.rel_path);
+          tests.push({
+            symbol: symbolName,
+            definedIn,
+            file: f.rel_path,
+            line: 1,
+            snippet: `related test for ${symbolName}`,
+            classification: "test"
+          });
+        }
+      }
+    };
+    for (const sym of changedSymbols) {
+      collectForSymbol(sym.name, sym.file);
+      if (sym.renamedFrom) collectForSymbol(sym.renamedFrom, sym.file);
+    }
+    const boundedItems = [
+      ...resolvedCalls.map((c) => ({
+        path: c.file,
+        line: formatPipeLine(`${c.file}:${c.line}`, "resolved_call", `${c.symbol} | ${c.snippet}`)
+      })),
+      ...textCandidates.map((c) => ({
+        path: c.file,
+        line: formatPipeLine(`${c.file}:${c.line}`, "text_candidate", `${c.symbol} | ${c.snippet}`)
+      })),
+      ...tests.map((c) => ({
+        path: c.file,
+        line: formatPipeLine(`${c.file}:${c.line}`, "test", `${c.symbol} | ${c.snippet}`)
+      }))
+    ];
+    const bounded = formatBoundedList(boundedItems, { maxItems: options.maxItems ?? DEFAULT_MAX_IMPACT_ITEMS });
+    const symbolLines = changedSymbols.map(
+      (s) => formatPipeLine(
+        `${s.file}:${s.startLine}-${s.endLine}`,
+        `symbol:${s.status}`,
+        s.renamedFrom ? `${s.renamedFrom} -> ${s.name}` : s.name
+      )
+    );
+    const callerCount = resolvedCalls.length + textCandidates.length;
+    return {
+      baseRef,
+      staged,
+      changedFiles,
+      changedSymbols,
+      resolvedCalls,
+      textCandidates,
+      tests,
+      callerCount,
+      testCount: testFiles.size,
+      escalate: callerCount > 5,
+      truncated: bounded.truncated,
+      summary: bounded.summary,
+      lines: [...symbolLines, ...bounded.lines]
+    };
+  }
 };
 
 // craft-codebase/lsp-broker.ts
 import { spawn } from "node:child_process";
-var DEFAULT_LSP_IDLE_TIMEOUT_MS = 10 * 60 * 1e3;
-var DEFAULT_LSP_QUERY_TIMEOUT_MS = 3e3;
+import fs3 from "node:fs";
+import path4 from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+var DEFAULT_LSP_QUERY_TIMEOUT_MS = 5e3;
+var LspRpcError = class extends Error {
+  status;
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+};
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+function maskInlineCommentsPreservingUtf16(line) {
+  let out = "";
+  let inBlock = false;
+  let quote = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    const next = line[i + 1];
+    if (inBlock) {
+      if (ch === "*" && next === "/") {
+        inBlock = false;
+        out += "  ";
+        i += 1;
+      } else {
+        out += " ";
+      }
+      continue;
+    }
+    if (quote) {
+      out += ch;
+      if (ch === "\\" && i + 1 < line.length) {
+        out += line[i + 1];
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      out += " ".repeat(line.length - i);
+      break;
+    }
+    if (ch === "/" && next === "*") {
+      inBlock = true;
+      out += "  ";
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+    out += ch;
+  }
+  return out;
+}
+function utf16OffsetToPositionCharacter(lineText, utf16Offset, encoding) {
+  const clamped = Math.max(0, Math.min(utf16Offset, lineText.length));
+  if (encoding === "utf-8") {
+    return Buffer.byteLength(lineText.slice(0, clamped), "utf8");
+  }
+  return clamped;
+}
+function positionCharacterToColumn1Based(lineText, character, encoding) {
+  const safeChar = Math.max(0, Math.trunc(character));
+  if (encoding === "utf-8" && lineText.length > 0) {
+    const buf = Buffer.from(lineText, "utf8");
+    const clamped = Math.min(safeChar, buf.length);
+    return buf.subarray(0, clamped).toString("utf8").length + 1;
+  }
+  return safeChar + 1;
+}
+function findSymbolIdentifierPosition(content, line1Based, symbolName, encoding) {
+  const lines = content.replace(/\r\n/gu, "\n").split("\n");
+  const lineIdx = Math.max(0, Math.min(line1Based - 1, lines.length - 1));
+  const lineText = lines[lineIdx] ?? "";
+  const masked = maskInlineCommentsPreservingUtf16(lineText);
+  const re = new RegExp(`(?<![\\w$])${escapeRegExp(symbolName)}(?![\\w$])`, "u");
+  const match = masked.match(re);
+  const utf16Offset = match?.index ?? 0;
+  return {
+    line: lineIdx,
+    character: utf16OffsetToPositionCharacter(lineText, utf16Offset, encoding)
+  };
+}
+function safeRealpath(targetPath) {
+  try {
+    return fs3.realpathSync(targetPath);
+  } catch {
+    return path4.resolve(targetPath);
+  }
+}
+function uriToPaths(uri, cwd) {
+  if (!uri.startsWith("file://")) {
+    return { absPath: null, relPath: uri };
+  }
+  const fsPath = fileURLToPath(uri);
+  const realCwd = safeRealpath(cwd);
+  const realTarget = safeRealpath(fsPath);
+  const rel = path4.relative(realCwd, realTarget).split(path4.sep).join("/");
+  if (!rel.startsWith("..") && !path4.isAbsolute(rel)) {
+    return { absPath: realTarget, relPath: rel };
+  }
+  return { absPath: realTarget, relPath: fsPath.split(path4.sep).join("/") };
+}
+function readCachedLine(absPath, line0, cache) {
+  if (!absPath) return "";
+  let lines = cache.get(absPath);
+  if (lines === void 0) {
+    lines = fs3.existsSync(absPath) ? fs3.readFileSync(absPath, "utf8").replace(/\r\n/gu, "\n").split("\n") : null;
+    cache.set(absPath, lines);
+  }
+  return lines?.[line0] ?? "";
+}
+function normalizeLspLocations(raw, kind, cwd, encoding, fileLinesCache = /* @__PURE__ */ new Map()) {
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const items = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const entry of list) {
+    if (!entry || typeof entry !== "object") continue;
+    const obj = entry;
+    const uri = typeof obj.uri === "string" ? obj.uri : typeof obj.targetUri === "string" ? obj.targetUri : null;
+    if (!uri) continue;
+    const range = obj.targetSelectionRange ?? obj.targetRange ?? obj.range;
+    const line0 = typeof range?.start?.line === "number" ? Math.max(0, Math.trunc(range.start.line)) : typeof obj.line === "number" ? Math.max(0, Math.trunc(obj.line) - 1) : 0;
+    const char0 = typeof range?.start?.character === "number" ? Math.max(0, Math.trunc(range.start.character)) : 0;
+    const { absPath, relPath } = uriToPaths(uri, cwd);
+    const lineText = readCachedLine(absPath, line0, fileLinesCache);
+    const line1 = line0 + 1;
+    const col1 = positionCharacterToColumn1Based(lineText, char0, encoding);
+    const location = `${relPath}:${line1}:${col1}`;
+    const dedupKey = `${kind}\0${location}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    items.push({ kind, relPath, line: line1, column: col1, location, uri });
+  }
+  return items;
+}
 function encodeLspMessage(payload) {
   const body = Buffer.from(JSON.stringify(payload), "utf8");
   return Buffer.concat([Buffer.from(`Content-Length: ${body.length}\r
@@ -868,56 +1742,155 @@ function defaultSpawn(spec) {
     windowsHide: true
   });
 }
+function classifyError(error) {
+  if (error instanceof LspRpcError) {
+    return { status: error.status, message: error.message };
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  const errCode = typeof error?.code === "number" ? error.code : null;
+  if (errCode === -32601 || /unsupported|method not found/iu.test(message)) {
+    return { status: "unsupported", message };
+  }
+  if (/timed out/iu.test(message)) {
+    return { status: "timeout", message };
+  }
+  return { status: "error", message };
+}
+var SingleShotLspClient = class {
+  #child;
+  #pending = /* @__PURE__ */ new Map();
+  #nextId = 1;
+  #buffer = Buffer.alloc(0);
+  #closedError = null;
+  constructor(child) {
+    this.#child = child;
+    child.stdin.on("error", () => {
+    });
+    child.stderr.resume();
+    child.on("error", (err) => {
+      this.failAll(new LspRpcError("error", `LSP spawn failed: ${err.message}`));
+    });
+    child.on("close", (code, signal) => {
+      this.failAll(new LspRpcError("error", `LSP server exited unexpectedly (code=${String(code)}, signal=${signal ?? "none"})`));
+    });
+    child.stdout.on("data", (chunk) => this.onData(chunk));
+  }
+  failAll(error) {
+    if (this.#closedError) return;
+    this.#closedError = error;
+    for (const req of this.#pending.values()) {
+      clearTimeout(req.timer);
+      req.reject(error);
+    }
+    this.#pending.clear();
+  }
+  write(payload) {
+    if (!this.#child.stdin.destroyed && this.#child.stdin.writable) {
+      this.#child.stdin.write(encodeLspMessage(payload));
+    }
+  }
+  onData(chunk) {
+    this.#buffer = Buffer.concat([this.#buffer, chunk]);
+    while (true) {
+      const sep = this.#buffer.indexOf("\r\n\r\n");
+      if (sep === -1) return;
+      const header = this.#buffer.subarray(0, sep).toString("ascii");
+      const lenMatch = header.match(/Content-Length:\s*(\d+)/iu);
+      if (!lenMatch) {
+        this.#buffer = this.#buffer.subarray(sep + 4);
+        continue;
+      }
+      const len = Number(lenMatch[1]);
+      const bodyEnd = sep + 4 + len;
+      if (this.#buffer.length < bodyEnd) return;
+      const jsonText = this.#buffer.subarray(sep + 4, bodyEnd).toString("utf8");
+      this.#buffer = this.#buffer.subarray(bodyEnd);
+      const msg = JSON.parse(jsonText);
+      if (msg.id !== void 0 && msg.method !== void 0) {
+        this.write({ jsonrpc: "2.0", id: msg.id, result: null });
+        continue;
+      }
+      if (typeof msg.id === "number") {
+        const req = this.#pending.get(msg.id);
+        if (!req) continue;
+        this.#pending.delete(msg.id);
+        clearTimeout(req.timer);
+        if (msg.error) {
+          const isUnsupported = msg.error.code === -32601 || /unsupported|method not found/iu.test(msg.error.message ?? "");
+          req.reject(new LspRpcError(isUnsupported ? "unsupported" : "error", msg.error.message ?? `LSP error ${String(msg.error.code)}`));
+        } else {
+          req.resolve(msg.result);
+        }
+      }
+    }
+  }
+  notify(method, params) {
+    this.write({ jsonrpc: "2.0", method, params });
+  }
+  request(method, params, timeoutMs) {
+    if (this.#closedError) return Promise.reject(this.#closedError);
+    const id = this.#nextId++;
+    return new Promise((resolve, reject) => {
+      const boundedMs = Math.max(10, timeoutMs);
+      const timer = setTimeout(() => {
+        this.#pending.delete(id);
+        reject(new LspRpcError("timeout", `LSP ${method} timed out after ${boundedMs}ms`));
+      }, boundedMs);
+      timer.unref?.();
+      this.#pending.set(id, { method, resolve, reject, timer });
+      this.write({ jsonrpc: "2.0", id, method, params });
+    });
+  }
+  async shutdownAndClose(graceful) {
+    if (graceful && !this.#closedError && this.#child.exitCode === null) {
+      try {
+        await this.request("shutdown", {}, 300);
+      } catch {
+      }
+      this.notify("exit", {});
+    }
+    this.#child.stdin.end();
+    if (this.#child.exitCode === null) {
+      await new Promise((resolve) => {
+        const killTimer = setTimeout(() => {
+          if (this.#child.exitCode === null && !this.#child.killed) {
+            this.#child.kill("SIGTERM");
+          }
+          resolve();
+        }, graceful ? 200 : 10);
+        killTimer.unref?.();
+        this.#child.once("close", () => {
+          clearTimeout(killTimer);
+          resolve();
+        });
+      });
+    }
+  }
+};
 var LazyLspBroker = class {
-  #sessions = /* @__PURE__ */ new Map();
+  #activeChildren = /* @__PURE__ */ new Set();
   #spawnFn;
   #transport;
   constructor(options = {}) {
     this.#spawnFn = options.spawn ?? defaultSpawn;
     this.#transport = options.transport;
   }
-  /** Number of currently active warm language server sessions. */
+  /** Number of currently running single-shot language server processes (0 once queries complete). */
   activeCount() {
-    return this.#sessions.size;
+    return this.#activeChildren.size;
   }
-  scheduleIdleRecycle(key, entry) {
-    if (entry.timer) clearTimeout(entry.timer);
-    const idleMs = Math.max(20, entry.spec.idleTimeoutMs ?? DEFAULT_LSP_IDLE_TIMEOUT_MS);
-    entry.timer = setTimeout(() => {
-      this.stop(key);
-    }, idleMs);
-    entry.timer.unref?.();
-  }
-  ensureSession(spec) {
-    const key = `${spec.language}:${spec.cwd}`;
-    const existing = this.#sessions.get(key);
-    if (existing) {
-      existing.lastUsedAt = Date.now();
-      this.scheduleIdleRecycle(key, existing);
-      return existing;
-    }
-    const child = this.#transport ? null : this.#spawnFn(spec);
-    const entry = {
-      spec,
-      process: child,
-      lastUsedAt: Date.now(),
-      timer: null,
-      nextId: 1
-    };
-    this.#sessions.set(key, entry);
-    this.scheduleIdleRecycle(key, entry);
-    return entry;
-  }
-  /** Execute one bounded LSP semantic query; falls back to `[syntactic]` on timeout or error. */
+  /**
+   * Low-level single method query (primarily used with the injected `transport`
+   * seam or custom LSP method invocations).
+   */
   async query(spec, method, params) {
     const timeoutMs = Math.max(20, spec.queryTimeoutMs ?? DEFAULT_LSP_QUERY_TIMEOUT_MS);
-    const entry = this.ensureSession(spec);
-    const key = `${spec.language}:${spec.cwd}`;
-    try {
-      const items = await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`LSP query timed out after ${timeoutMs}ms`)), timeoutMs);
-        timer.unref?.();
-        if (this.#transport) {
+    const kind = method.includes("reference") ? "reference" : "implementation";
+    if (this.#transport) {
+      try {
+        const raw = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new LspRpcError("timeout", `LSP query timed out after ${timeoutMs}ms`)), timeoutMs);
+          timer.unref?.();
           this.#transport(spec, method, params, timeoutMs).then((res) => {
             clearTimeout(timer);
             resolve(res);
@@ -925,58 +1898,236 @@ var LazyLspBroker = class {
             clearTimeout(timer);
             reject(err);
           });
-          return;
-        }
-        const child = entry.process;
-        const reqId = entry.nextId++;
-        let buffer = Buffer.alloc(0);
-        const onData = (chunk) => {
-          buffer = Buffer.concat([buffer, chunk]);
-          const sep = buffer.indexOf("\r\n\r\n");
-          if (sep === -1) return;
-          const header = buffer.slice(0, sep).toString("ascii");
-          const lenMatch = header.match(/Content-Length:\s*(\d+)/iu);
-          if (!lenMatch) return;
-          const len = Number(lenMatch[1]);
-          if (buffer.length < sep + 4 + len) return;
-          const jsonText = buffer.slice(sep + 4, sep + 4 + len).toString("utf8");
-          cleanup();
-          const parsed = JSON.parse(jsonText);
-          resolve(Array.isArray(parsed.result) ? parsed.result : parsed.result ? [parsed.result] : []);
+        });
+        const rawItems = Array.isArray(raw) ? raw : raw ? [raw] : [];
+        const items = normalizeLspLocations(raw, kind, spec.cwd, "utf-16");
+        return { mode: "lsp", status: "ok", language: spec.language, positionEncoding: "utf-16", reason: null, items, rawItems };
+      } catch (error) {
+        const classified = classifyError(error);
+        return {
+          mode: "syntactic_fallback",
+          status: classified.status,
+          language: spec.language,
+          positionEncoding: "utf-16",
+          reason: classified.message,
+          items: [],
+          rawItems: []
         };
-        const onError = (err) => {
-          cleanup();
-          reject(err);
-        };
-        const cleanup = () => {
-          clearTimeout(timer);
-          child.stdout.off("data", onData);
-          child.off("error", onError);
-        };
-        child.stdout.on("data", onData);
-        child.once("error", onError);
-        child.stdin.write(encodeLspMessage({ jsonrpc: "2.0", id: reqId, method, params }));
-      });
-      this.scheduleIdleRecycle(key, entry);
-      return { mode: "lsp", language: spec.language, reason: null, items };
+      }
+    }
+    const child = this.#spawnFn(spec);
+    this.#activeChildren.add(child);
+    const client = new SingleShotLspClient(child);
+    let graceful = true;
+    try {
+      const rootUri = pathToFileURL(safeRealpath(spec.cwd)).href;
+      const initResult = await client.request("initialize", {
+        processId: process.pid,
+        rootUri,
+        capabilities: { general: { positionEncodings: ["utf-16", "utf-8"] } }
+      }, timeoutMs);
+      const encoding = initResult?.capabilities?.positionEncoding === "utf-8" ? "utf-8" : "utf-16";
+      client.notify("initialized", {});
+      const raw = await client.request(method, params, timeoutMs);
+      const rawItems = Array.isArray(raw) ? raw : raw ? [raw] : [];
+      const items = normalizeLspLocations(raw, kind, spec.cwd, encoding);
+      return { mode: "lsp", status: "ok", language: spec.language, positionEncoding: encoding, reason: null, items, rawItems };
     } catch (error) {
+      const classified = classifyError(error);
+      if (classified.status === "timeout") graceful = false;
       return {
         mode: "syntactic_fallback",
+        status: classified.status,
         language: spec.language,
-        reason: error instanceof Error ? error.message : String(error),
-        items: []
+        positionEncoding: "utf-16",
+        reason: classified.message,
+        items: [],
+        rawItems: []
       };
+    } finally {
+      await client.shutdownAndClose(graceful);
+      this.#activeChildren.delete(child);
     }
   }
-  stop(key) {
-    const entry = this.#sessions.get(key);
-    if (!entry) return;
-    if (entry.timer) clearTimeout(entry.timer);
-    if (entry.process && !entry.process.killed) entry.process.kill();
-    this.#sessions.delete(key);
+  /**
+   * Full single-shot LSP 3.17 query for a symbol declaration:
+   * `initialize` -> `initialized` -> `textDocument/didOpen` ->
+   * `textDocument/implementation` and/or `textDocument/references` ->
+   * `shutdown` -> `exit` -> process termination.
+   */
+  async querySymbol(spec, target, options = {}) {
+    const timeoutMs = Math.max(20, spec.queryTimeoutMs ?? DEFAULT_LSP_QUERY_TIMEOUT_MS);
+    const methods = options.methods ?? ["implementation", "references"];
+    const fullPath = path4.resolve(spec.cwd, target.relPath);
+    const content = target.content ?? fs3.readFileSync(fullPath, "utf8");
+    const fileUri = pathToFileURL(safeRealpath(fullPath)).href;
+    const languageId = target.languageId ?? spec.language;
+    if (this.#transport) {
+      const position = findSymbolIdentifierPosition(content, target.line, target.symbolName, "utf-16");
+      const allItems = [];
+      const allRaw = [];
+      let unsupportedCount = 0;
+      let lastUnsupportedReason = null;
+      const fileCache = /* @__PURE__ */ new Map();
+      for (const reqKind of methods) {
+        const rpcMethod = reqKind === "implementation" ? "textDocument/implementation" : "textDocument/references";
+        const params = reqKind === "references" ? { textDocument: { uri: fileUri }, position, context: { includeDeclaration: false } } : { textDocument: { uri: fileUri }, position };
+        const res = await this.query(spec, rpcMethod, params);
+        if (res.status === "ok") {
+          allRaw.push(...res.rawItems);
+          allItems.push(...normalizeLspLocations(res.rawItems, reqKind === "implementation" ? "implementation" : "reference", spec.cwd, "utf-16", fileCache));
+        } else if (res.status === "unsupported") {
+          unsupportedCount += 1;
+          lastUnsupportedReason = res.reason;
+        } else {
+          return res;
+        }
+      }
+      if (unsupportedCount === methods.length) {
+        return {
+          mode: "syntactic_fallback",
+          status: "unsupported",
+          language: spec.language,
+          positionEncoding: "utf-16",
+          reason: lastUnsupportedReason ?? "LSP server does not support requested methods",
+          items: [],
+          rawItems: []
+        };
+      }
+      return {
+        mode: "lsp",
+        status: "ok",
+        language: spec.language,
+        positionEncoding: "utf-16",
+        reason: null,
+        items: allItems,
+        rawItems: allRaw
+      };
+    }
+    const child = this.#spawnFn(spec);
+    this.#activeChildren.add(child);
+    const client = new SingleShotLspClient(child);
+    const deadline = Date.now() + timeoutMs;
+    const remainingMs = () => Math.max(10, deadline - Date.now());
+    let graceful = true;
+    let encoding = "utf-16";
+    try {
+      const rootUri = pathToFileURL(safeRealpath(spec.cwd)).href;
+      const initResult = await client.request(
+        "initialize",
+        {
+          processId: process.pid,
+          rootUri,
+          workspaceFolders: [{ uri: rootUri, name: path4.basename(spec.cwd) }],
+          capabilities: {
+            general: { positionEncodings: ["utf-16", "utf-8"] },
+            textDocument: {
+              implementation: { linkSupport: true },
+              references: {}
+            }
+          }
+        },
+        remainingMs()
+      );
+      const caps = initResult?.capabilities ?? {};
+      encoding = caps.positionEncoding === "utf-8" ? "utf-8" : "utf-16";
+      const supportedMethods = methods.filter(
+        (m) => m === "implementation" ? Boolean(caps.implementationProvider) : Boolean(caps.referencesProvider)
+      );
+      client.notify("initialized", {});
+      if (supportedMethods.length === 0) {
+        return {
+          mode: "syntactic_fallback",
+          status: "unsupported",
+          language: spec.language,
+          positionEncoding: encoding,
+          reason: `LSP server does not advertise ${methods.join(" or ")} capability`,
+          items: [],
+          rawItems: []
+        };
+      }
+      client.notify("textDocument/didOpen", {
+        textDocument: {
+          uri: fileUri,
+          languageId,
+          version: 1,
+          text: content
+        }
+      });
+      const position = findSymbolIdentifierPosition(content, target.line, target.symbolName, encoding);
+      const fileCache = /* @__PURE__ */ new Map();
+      const allItems = [];
+      const allRaw = [];
+      let unsupportedCount = 0;
+      let lastUnsupportedReason = null;
+      for (const reqKind of supportedMethods) {
+        const rpcMethod = reqKind === "implementation" ? "textDocument/implementation" : "textDocument/references";
+        const params = reqKind === "references" ? { textDocument: { uri: fileUri }, position, context: { includeDeclaration: false } } : { textDocument: { uri: fileUri }, position };
+        try {
+          const raw = await client.request(rpcMethod, params, remainingMs());
+          const rawList = Array.isArray(raw) ? raw : raw ? [raw] : [];
+          allRaw.push(...rawList);
+          allItems.push(
+            ...normalizeLspLocations(
+              raw,
+              reqKind === "implementation" ? "implementation" : "reference",
+              spec.cwd,
+              encoding,
+              fileCache
+            )
+          );
+        } catch (error) {
+          const classified = classifyError(error);
+          if (classified.status === "unsupported" || reqKind === "implementation" && classified.status === "error" && supportedMethods.includes("references")) {
+            unsupportedCount += 1;
+            lastUnsupportedReason = classified.message;
+            continue;
+          }
+          throw error;
+        }
+      }
+      if (unsupportedCount === supportedMethods.length) {
+        return {
+          mode: "syntactic_fallback",
+          status: "unsupported",
+          language: spec.language,
+          positionEncoding: encoding,
+          reason: lastUnsupportedReason ?? "LSP server rejected requested method as unsupported",
+          items: [],
+          rawItems: []
+        };
+      }
+      return {
+        mode: "lsp",
+        status: "ok",
+        language: spec.language,
+        positionEncoding: encoding,
+        reason: null,
+        items: allItems,
+        rawItems: allRaw
+      };
+    } catch (error) {
+      const classified = classifyError(error);
+      if (classified.status === "timeout") graceful = false;
+      return {
+        mode: "syntactic_fallback",
+        status: classified.status,
+        language: spec.language,
+        positionEncoding: encoding,
+        reason: classified.message,
+        items: [],
+        rawItems: []
+      };
+    } finally {
+      await client.shutdownAndClose(graceful);
+      this.#activeChildren.delete(child);
+    }
   }
   dispose() {
-    for (const key of [...this.#sessions.keys()]) this.stop(key);
+    for (const child of this.#activeChildren) {
+      if (child.exitCode === null && !child.killed) child.kill("SIGTERM");
+    }
+    this.#activeChildren.clear();
   }
 };
 
@@ -984,6 +2135,7 @@ var LazyLspBroker = class {
 function parseCraftCbArgs(argv, defaultRoot) {
   let root = defaultRoot;
   let maxItems;
+  let baseRef = "HEAD", staged = false;
   let useLsp = false;
   let json = false;
   let help = false;
@@ -991,6 +2143,10 @@ function parseCraftCbArgs(argv, defaultRoot) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--root") root = argv[++i] ?? "";
+    else if (arg === "--base") {
+      baseRef = argv[++i] ?? "";
+      if (!baseRef || baseRef.startsWith("-")) throw new Error("invalid base");
+    } else if (arg === "--staged") staged = true;
     else if (arg === "--max") maxItems = Number(argv[++i]);
     else if (arg === "--lsp") useLsp = true;
     else if (arg === "--json") json = true;
@@ -998,7 +2154,7 @@ function parseCraftCbArgs(argv, defaultRoot) {
     else if (arg.startsWith("-")) throw new Error(`unknown option ${arg}`);
     else positional.push(arg);
   }
-  return { root, maxItems, useLsp, json, help, positional };
+  return { root, baseRef, staged, maxItems, useLsp, json, help, positional };
 }
 function runCraftCb(argv, defaultRoot = process.cwd()) {
   let opts;
@@ -1010,17 +2166,30 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
   if (opts.help) {
     return {
       exitCode: 0,
-      output: "Usage: craft-cb <outline|symbol|read|impact> <target> [scope] [--root DIR] [--max N] [--lsp] [--json]"
+      output: "Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact> <target> [scope] [--root DIR] [--max N] [--lsp] [--json]"
     };
   }
   const cmd = opts.positional[0];
-  const target = opts.positional[1];
+  const target = opts.positional[1] ?? (cmd === "diff-impact" ? opts.baseRef : "");
   if (!cmd || !target) {
-    return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact> and <target>" };
+    return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact|deps|diff-impact> and <target>" };
   }
   const started = performance.now();
   const index = new StructuralCodebaseIndex(opts.root);
   try {
+    if (cmd === "deps" || cmd === "diff-impact") {
+      const result = cmd === "deps" ? index.deps(target) : index.diffImpact(opts);
+      const output = opts.json ? JSON.stringify(result) : result.lines.join("\n");
+      recordTrace({
+        plugin: "craft-codebase",
+        cmd,
+        outcome: "ok",
+        repoRoot: opts.root,
+        durationMs: performance.now() - started,
+        metrics: { output_chars: output.length }
+      });
+      return { exitCode: 0, output };
+    }
     if (cmd === "outline") {
       const lines = index.outline(target);
       const output = opts.json ? JSON.stringify({ lines }) : lines.join("\n") || "(no symbols)";
@@ -1112,35 +2281,38 @@ async function runCraftCbAsync(argv, defaultRoot = process.cwd(), broker = new L
   if (base.exitCode !== 0) return base;
   const index = new StructuralCodebaseIndex(opts.root);
   let lang = null;
+  let definition;
+  let locations = [];
   try {
-    const defLines = index.symbol(target);
-    const firstFile = defLines[0]?.split(":")[0];
-    if (firstFile) lang = detectLanguage(firstFile);
+    const defs = index.findSymbolLocations(target, opts.positional[2]);
+    if (defs.length === 1) {
+      definition = defs[0];
+      lang = detectLanguage(definition.relPath);
+    }
   } finally {
     index.close();
   }
   const lspStarted = performance.now();
-  const lspCfg = lang ? loadCraftConfig(path4.resolve(opts.root)).codebase.lsp?.[lang] : void 0;
+  const lspCfg = lang ? loadCraftConfig(path5.resolve(opts.root)).codebase.lsp?.[lang] : void 0;
   let lspNote;
   let lspMode = "fallback";
-  if (!lang || !lspCfg) {
+  if (!definition || !lang || !lspCfg) {
     lspNote = `[syntactic] LSP not configured for ${lang ?? "unknown"} in .craft/config.yaml`;
   } else {
-    const res = await broker.query(
+    const res = await broker.querySymbol(
       {
         language: lang,
         command: lspCfg.command,
         args: lspCfg.args,
-        cwd: path4.resolve(opts.root),
-        idleTimeoutMs: lspCfg.idleTimeoutMs,
+        cwd: path5.resolve(opts.root),
         queryTimeoutMs: lspCfg.queryTimeoutMs
       },
-      "textDocument/implementation",
-      { symbol: target }
+      { relPath: definition.relPath, line: definition.startLine, symbolName: target }
     );
+    locations = res.items;
     broker.dispose();
     lspMode = res.mode === "lsp" ? "lsp" : "fallback";
-    lspNote = res.mode === "lsp" ? `[lsp:${lang}] ${res.items.length} semantic implementation/reference item(s)` : `[syntactic] LSP fallback (${res.reason ?? "unavailable"})`;
+    lspNote = res.mode === "lsp" ? `[lsp:${lang}] ${res.items.length} semantic implementation/reference item(s) ${res.items.map((i) => i.location).join(", ")}` : `[syntactic] LSP fallback (${res.reason ?? "unavailable"})`;
   }
   recordTrace({
     plugin: "craft-codebase",
@@ -1152,12 +2324,12 @@ async function runCraftCbAsync(argv, defaultRoot = process.cwd(), broker = new L
   });
   if (opts.json) {
     const parsed = JSON.parse(base.output);
-    return { exitCode: 0, output: JSON.stringify({ ...parsed, lsp: lspNote }) };
+    return { exitCode: 0, output: JSON.stringify({ ...parsed, lsp: lspNote, locations }) };
   }
   return { exitCode: 0, output: `${base.output}
 ${lspNote}` };
 }
-var invokedDirectly = Boolean(process.argv[1]) && path4.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+var invokedDirectly = Boolean(process.argv[1]) && path5.resolve(process.argv[1]) === fileURLToPath2(import.meta.url);
 if (invokedDirectly) {
   const result = await runCraftCbAsync(process.argv.slice(2));
   process.stdout.write(`${result.output}

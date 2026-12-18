@@ -5,4 +5,4 @@ description: Local zero-dependency sensitive text redaction hook (craft-datasec)
 
 # craft-datasec
 
-Local synchronous redaction hook protecting outbound model prompts and durable context writes.
+Local hook. Only phone and email rules enabled by default. Other built-in rules are opt-in.

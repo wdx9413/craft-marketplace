@@ -42,7 +42,7 @@ test("sync-from-capability validates tri-host manifests, rejects test leakage, a
   try {
     const src = path.join(tmp, "src");
     const mkt = path.join(tmp, "mkt");
-    for (const name of ["craft-codebase", "craft-super-code", "craft-context", "craft-datasec", "craft-usage"]) {
+    for (const name of ["craft-codebase", "craft-super-code", "craft-context", "craft-datasec", "craft-slim", "craft-usage"]) {
       makePlugin(src, name, 120);
     }
 
@@ -52,10 +52,10 @@ test("sync-from-capability validates tri-host manifests, rejects test leakage, a
     assert.ok(leaked.some((e) => e.includes("forbidden test/eval/design artifact")));
     fs.rmSync(path.join(src, "craft-super-code", "test-bad.mjs"));
 
-    // Clean sync applies all 5 plugins and passes token budget
+    // Clean sync applies all 6 plugins and passes token budget
     const synced = syncFromCapability(src, mkt, { apply: true });
     assert.equal(synced.ok, true);
-    assert.equal(synced.synced.length, 5);
+    assert.equal(synced.synced.length, 6);
     assert.equal(fs.existsSync(path.join(mkt, "plugins", "craft-codebase", ".antigravity-plugin", "plugin.json")), true);
     assert.equal(fs.existsSync(path.join(mkt, "plugins", "craft-usage", ".antigravity-plugin", "plugin.json")), true);
   } finally {
@@ -65,7 +65,7 @@ test("sync-from-capability validates tri-host manifests, rejects test leakage, a
 
 test("shipped marketplace plugins include datasec/super-code/context hooks, references, and tri-host usage CLI", () => {
   const pluginsRoot = path.resolve(import.meta.dirname, "..", "plugins");
-  for (const name of ["craft-codebase", "craft-super-code", "craft-context", "craft-datasec", "craft-usage"]) {
+  for (const name of ["craft-codebase", "craft-super-code", "craft-context", "craft-datasec", "craft-slim", "craft-usage"]) {
     for (const host of [".claude-plugin", ".codex-plugin", ".antigravity-plugin"]) {
       assert.equal(fs.existsSync(path.join(pluginsRoot, name, host, "plugin.json")), true, `missing ${name}/${host}/plugin.json`);
     }

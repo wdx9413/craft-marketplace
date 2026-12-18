@@ -16,6 +16,7 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
 - Symbol definitions, interface implementations, call impact, large-file slices: use `craft-cb.mjs`.
 
 ## Commands (Pipe-Delimited Output)
+- deps <file> shows imports and reverse edges. diff-impact [--base REF] [--staged] reports symbols, calls and tests. Single-shot --lsp closes after each query.
 - `outline <file>` — class/method signatures & line ranges (no bodies).
 - `symbol <name> [scope]` — locate symbol declarations.
 - `read <file:start-end>` — read slice with contiguous Javadoc/JSDoc & annotations (`@Transactional`, `@Async`).
