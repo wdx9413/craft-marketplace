@@ -1,6 +1,6 @@
 ---
 name: craft-context
-description: Cross-session memory, knowledge, experience, and device/repo notes via craft-ctx. Recall top 2-3 notes at task start; upsert only verified non-static lessons after real troubleshooting.
+description: Cross-session local memory, knowledge, experience, repo/device notes, 3-layer distillation, anti-injection scout validation, and AGENTS.md/CLAUDE.md quality auditing via craft-ctx. Use at task start to recall top notes, after verified troubleshooting to record durable lessons, or when auditing project memory/instruction docs.
 ---
 
 # craft-context
@@ -8,7 +8,7 @@ description: Cross-session memory, knowledge, experience, and device/repo notes 
 Invoke the bundled CLI directly from this plugin's root (`<plugin_root>` is two directories above this `SKILL.md`, i.e. `../../bin/craft-ctx.mjs`; on Claude Code `${CLAUDE_PLUGIN_ROOT}/bin/craft-ctx.mjs`; on Codex `${PLUGIN_ROOT}/bin/craft-ctx.mjs`):
 
 ```bash
-node "<plugin_root>/bin/craft-ctx.mjs" <search|show|upsert|note|use|feedback|check|maintain|distill|promote|history|revoke|forget|migrate> ...
+node "<plugin_root>/bin/craft-ctx.mjs" <search|show|upsert|note|use|feedback|check|maintain|distill|promote|history|revoke|forget|audit-docs|validate-scout|migrate> ...
 ```
 
 ## Commands
@@ -17,4 +17,4 @@ node "<plugin_root>/bin/craft-ctx.mjs" <search|show|upsert|note|use|feedback|che
 - Task start: `search "<keywords>" [--path <dir>] [--error <sig>] [--all-projects]` — zero-LLM weighted recall (strictly isolates foreign `project/*` scopes by default; auto-surfaces `--always-top` memory, error-fingerprint experience, and directory notes).
 - After verified troubleshooting: `upsert --member <memory|knowledge|experience|notes> --kind <fact|rule|decision|term|preference|procedure> --scope <global|team|local> --scope-tag <tag> --tags <a,b> --summary <...> --conclusion <...> --boundary <...> --verify <...> [--path <file>] [--scenario KEY] [--always-top] --verified` (when `SIMILAR` includes an `active` or `stale` note, re-run with `--action update|supersede --target <id>`).
 - Device/dir/file notes: `note --subject <device|directory|file> --path <p> --scope <global|team|local> --summary <...> --conclusion <...> --boundary <...> --verify <...> --verified`.
-- Self-evolution feedback & distillation: `feedback --from-verify [--ids <a,b>]` / `feedback --from-session --outcome <hit|fail>`; `distill` (extracts candidate lessons from verify drafts & handoff decisions without auto-writing); `maintain [--stale-days 180] [--apply]`; `check`; `migrate --from ~/.craft_data --scope global`.
+- Self-evolution & governance: `feedback --from-verify [--ids <a,b>]` / `feedback --from-session --outcome <hit|fail>`; `distill` (3-layer Raw->Fact->Knowledge confidence grading without auto-writing); `audit-docs [--root DIR] [--json]` (6-dimension AGENTS.md/CLAUDE.md quality score); `validate-scout --input '<json>' [--root DIR]` (anti-injection strict contract for external PR/commit scouts); `maintain [--stale-days 180] [--apply]` (auto-detects deleted Git branches, removed worktrees, changed target files, and unused stale notes); `check`; `migrate --from ~/.craft_data --scope global`.

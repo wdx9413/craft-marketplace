@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 // craft-usage/transcripts.ts
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 var CRAFT_CONTEXT = "craft-context";
@@ -175,12 +175,12 @@ function parseClaudeLine(line) {
     const parsed = [];
     for (const raw of attachment.files) {
       if (!isRecord(raw)) continue;
-      const path6 = asString(raw.path);
-      if (!path6) continue;
+      const path8 = asString(raw.path);
+      if (!path8) continue;
       parsed.push({
         host: "claude",
         at,
-        path: path6,
+        path: path8,
         kind: asString(raw.type) ?? "Unknown",
         chars: typeof raw.content === "string" ? raw.content.length : 0
       });
@@ -395,26 +395,30 @@ async function collectJsonlFiles(root, unavailable, host) {
     return found;
   }
   for (const entry of entries) {
-    const path6 = join(root, entry.name);
+    const path8 = join(root, entry.name);
     if (entry.isDirectory()) {
       if (entry.name.endsWith(".jsonl")) {
-        found.push(path6);
+        found.push(path8);
         continue;
       }
-      found.push(...await collectJsonlFiles(path6, unavailable, host));
+      found.push(...await collectJsonlFiles(path8, unavailable, host));
     } else if (entry.name.endsWith(".jsonl")) {
-      found.push(path6);
+      found.push(path8);
     } else if (entry.name.endsWith(".jsonl.zst")) {
-      unavailable.push({ host, path: path6, reason: "compressed rollout (.jsonl.zst) is not read" });
+      unavailable.push({ host, path: path8, reason: "compressed rollout (.jsonl.zst) is not read" });
     }
   }
   return found;
 }
-async function readLines(path6, unavailable, host) {
+async function readLines(path8, unavailable, host, fromMs) {
   try {
-    return (await readFile(path6, "utf8")).split("\n");
+    if (fromMs !== void 0) {
+      const st = await stat(path8);
+      if (st.isFile() && st.mtimeMs < fromMs - 864e5) return [];
+    }
+    return (await readFile(path8, "utf8")).split("\n");
   } catch (error) {
-    unavailable.push({ host, path: path6, reason: `unreadable: ${error.message}` });
+    unavailable.push({ host, path: path8, reason: `unreadable: ${error.message}` });
     return void 0;
   }
 }
@@ -442,8 +446,8 @@ async function readHostLogs(roots, range) {
   const craftToolIds = /* @__PURE__ */ new Set();
   const craftCodebaseToolIds = /* @__PURE__ */ new Set();
   for (const root of roots.claude) {
-    for (const path6 of await collectJsonlFiles(root, unavailable, "claude")) {
-      const lines = await readLines(path6, unavailable, "claude");
+    for (const path8 of await collectJsonlFiles(root, unavailable, "claude")) {
+      const lines = await readLines(path8, unavailable, "claude", fromMs);
       if (!lines) continue;
       const parsed = parseClaudeLines(lines);
       for (const block of parsed.usage) {
@@ -474,8 +478,8 @@ async function readHostLogs(roots, range) {
   const codexUsage2 = [];
   const codexInstructions = [];
   for (const root of roots.codex) {
-    for (const path6 of await collectJsonlFiles(root, unavailable, "codex")) {
-      const lines = await readLines(path6, unavailable, "codex");
+    for (const path8 of await collectJsonlFiles(root, unavailable, "codex")) {
+      const lines = await readLines(path8, unavailable, "codex", fromMs);
       if (!lines) continue;
       const parsed = parseCodexLines(lines);
       for (const block of parsed.usage) if (inRange(block.at, fromMs, toMs)) codexUsage2.push(block);
@@ -492,7 +496,7 @@ async function readHostLogs(roots, range) {
 }
 
 // craft-usage/antigravity-transcripts.ts
-import { readdir as readdir2, readFile as readFile2 } from "node:fs/promises";
+import { readdir as readdir2, readFile as readFile2, stat as stat2 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
 import { join as join2 } from "node:path";
 function resolveAntigravityLogRoots(env = process.env) {
@@ -593,7 +597,8 @@ function parseAntigravityLines(lines, conversationId = "") {
     instructions
   };
 }
-async function readAntigravityLogs(roots) {
+async function readAntigravityLogs(roots, range) {
+  const fromMs = range?.from ? Date.parse(range.from) : void 0;
   const allUsage = [];
   const allCosts = [];
   const allInstructions = [];
@@ -609,6 +614,10 @@ async function readAntigravityLogs(roots) {
     for (const convId of entries) {
       const logPath = join2(root, convId, ".system_generated", "logs", "transcript.jsonl");
       try {
+        if (fromMs !== void 0 && Number.isFinite(fromMs)) {
+          const st = await stat2(logPath);
+          if (st.isFile() && st.mtimeMs < fromMs - 864e5) continue;
+        }
         const content = await readFile2(logPath, "utf8");
         const parsed = parseAntigravityLines(content.split(/\r?\n/u), convId);
         allUsage.push(...parsed.usage);
@@ -678,8 +687,8 @@ function findLatestSessionFile(host, env = process.env, project) {
 }
 
 // craft-usage/cli.ts
-import fs5 from "node:fs";
-import path5 from "node:path";
+import fs7 from "node:fs";
+import path7 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // craft-usage/session-audit.ts
@@ -707,6 +716,44 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
   let contextWindow = 2e5;
   let totalInput = 0;
   let totalCacheRead = 0;
+  let totalAllTokens = 0;
+  let turnIndex = 0;
+  let prevTurnHitRate = null;
+  const cacheBreaks = [];
+  const promptBuckets = [];
+  const subagentTypes = {};
+  let lastSubagentType = null;
+  const recordTurnUsage = (uncachedInput, cachedInput, totalTurnTokens) => {
+    turnIndex += 1;
+    totalAllTokens += totalTurnTokens;
+    const denom = uncachedInput + cachedInput;
+    if (denom >= 2e3) {
+      const hitPct = Number((cachedInput / denom * 100).toFixed(1));
+      if (prevTurnHitRate !== null && prevTurnHitRate >= 70 && hitPct < prevTurnHitRate - 25) {
+        cacheBreaks.push({
+          turnIndex,
+          hitRatePct: hitPct,
+          previousHitRatePct: prevTurnHitRate,
+          uncachedInputTokens: uncachedInput
+        });
+      }
+      prevTurnHitRate = hitPct;
+    }
+    if (promptBuckets.length === 0) {
+      promptBuckets.push({ promptIndex: 1, preview: "(initial turn)", totalTokens: 0 });
+    }
+    promptBuckets[promptBuckets.length - 1].totalTokens += totalTurnTokens;
+    if (lastSubagentType && subagentTypes[lastSubagentType]) {
+      subagentTypes[lastSubagentType].tokens += totalTurnTokens;
+      lastSubagentType = null;
+    }
+  };
+  const trackSubagentType = (rawName, extra) => {
+    const key = (extra || rawName || "subagent").slice(0, 60);
+    if (!subagentTypes[key]) subagentTypes[key] = { calls: 0, tokens: 0 };
+    subagentTypes[key].calls += 1;
+    lastSubagentType = key;
+  };
   for (const line of lines) {
     let obj;
     try {
@@ -722,6 +769,17 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
       else if (type === "PLANNER_RESPONSE" || type === "USER_INPUT") host = "antigravity";
       else if (obj.message && typeof obj.message === "object") host = "claude";
     }
+    if (type === "USER_INPUT" || type === "user" && typeof obj.content === "string" || obj.message && typeof obj.message === "object" && obj.message.role === "user") {
+      const msgObj = obj.message && typeof obj.message === "object" ? obj.message : null;
+      const userText = toStr(obj.text) || toStr(obj.content) || (typeof msgObj?.content === "string" ? msgObj.content : "");
+      if (userText.trim()) {
+        promptBuckets.push({
+          promptIndex: promptBuckets.length + 1,
+          preview: userText.replace(/\s+/gu, " ").trim().slice(0, 120),
+          totalTokens: 0
+        });
+      }
+    }
     if (type === "compacted" || toStr(obj.content).includes("<CONTEXT_SUMMARY>")) {
       compactions += 1;
     }
@@ -734,8 +792,10 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
       if (tot > peakTokens) peakTokens = tot;
       const win = toNum(info.model_context_window);
       if (win > 0) contextWindow = win;
-      totalInput += Math.max(0, inp - cached);
+      const uncached = Math.max(0, inp - cached);
+      totalInput += uncached;
       totalCacheRead += cached;
+      recordTurnUsage(uncached, cached, tot);
     } else if (typeof obj.input_tokens === "number" || typeof obj.cache_read_tokens === "number") {
       const inp = toNum(obj.input_tokens);
       const cached = toNum(obj.cache_read_tokens);
@@ -743,6 +803,7 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
       if (tot > peakTokens) peakTokens = tot;
       totalInput += inp;
       totalCacheRead += cached;
+      recordTurnUsage(inp, cached, tot);
     } else if (obj.message && typeof obj.message === "object") {
       const msg = obj.message;
       const usage = msg.usage && typeof msg.usage === "object" ? msg.usage : null;
@@ -753,17 +814,26 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
         if (tot > peakTokens) peakTokens = tot;
         totalInput += inp;
         totalCacheRead += cached;
+        recordTurnUsage(inp, cached, tot);
       }
     }
     if (payloadType === "function_call" || payloadType === "custom_tool_call") {
       toolCalls += 1;
       const toolName = toStr(payload?.name);
       const bodyStr = toStr(payload?.input) || toStr(payload?.arguments);
-      if (SUBAGENT_TOOL_RE.test(toolName) || /spawn_agent\(/u.test(bodyStr)) subagentCalls += 1;
+      if (SUBAGENT_TOOL_RE.test(toolName) || /spawn_agent\(/u.test(bodyStr)) {
+        subagentCalls += 1;
+        trackSubagentType(toolName);
+      }
     } else if (Array.isArray(obj.tool_calls)) {
       for (const tc of obj.tool_calls) {
         toolCalls += 1;
-        if (SUBAGENT_TOOL_RE.test(toStr(tc?.name))) subagentCalls += 1;
+        const name = toStr(tc?.name);
+        if (SUBAGENT_TOOL_RE.test(name)) {
+          subagentCalls += 1;
+          const args = tc?.args && typeof tc.args === "object" ? tc.args : null;
+          trackSubagentType(name, toStr(args?.TypeName) || toStr(args?.subagent_type));
+        }
       }
     } else if (obj.message && typeof obj.message === "object") {
       const content = obj.message.content;
@@ -771,7 +841,12 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
         for (const block of content) {
           if (block?.type === "tool_use") {
             toolCalls += 1;
-            if (SUBAGENT_TOOL_RE.test(toStr(block.name))) subagentCalls += 1;
+            const name = toStr(block.name);
+            if (SUBAGENT_TOOL_RE.test(name)) {
+              subagentCalls += 1;
+              const inp = block.input && typeof block.input === "object" ? block.input : null;
+              trackSubagentType(name, toStr(inp?.subagent_type) || toStr(inp?.TypeName));
+            }
           }
         }
       }
@@ -794,16 +869,30 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
   } else if (subagentCalls >= 4 && toolCalls <= 15) {
     subagentVerdict = "OVERUSED";
   }
+  const topPrompts = promptBuckets.filter((b) => b.totalTokens > 0).map((b) => ({
+    promptIndex: b.promptIndex,
+    preview: b.preview,
+    totalTokens: b.totalTokens,
+    pctOfSession: totalAllTokens > 0 ? Number((b.totalTokens / totalAllTokens * 100).toFixed(1)) : 0
+  })).sort((a, b) => b.totalTokens - a.totalTokens).slice(0, 10);
   const recommendations = [];
   if (unmarked) recommendations.push(`${unmarked} truncated outputs without [craft-slim] marker. Check hook activity.`);
   if (cacheDenom > 0 && cacheHitRatePct < 20) recommendations.push("Cache hit rate below 20%. Check prompt stability.");
   if (peakUsagePct >= 75 || compactions > 0) {
     recommendations.push(`Context peaked at ${peakUsagePct}% (${compactions} compactions): trigger craft-handoff.mjs rollover at 75% to avoid compaction dilution.`);
   }
+  if (cacheDenom >= 5e3 && cacheHitRatePct < 85) {
+    recommendations.push(`Low prompt cache hit rate (${cacheHitRatePct}%, ${cacheBreaks.length} cache breaks): avoid mutating historical turns or prefix prompts mid-session.`);
+  }
   if (subagentVerdict === "UNDERUSED") {
     recommendations.push("Subagents UNDERUSED (0 calls on heavy session): delegate noisy multi-repo exploration and independent Verifier review to read-only subagents.");
   } else if (subagentVerdict === "OVERUSED") {
     recommendations.push("Subagents OVERUSED on a small task: keep L1/simple single-repo work in the main loop to save 3-10x tokens.");
+  }
+  for (const [sType, stats] of Object.entries(subagentTypes)) {
+    if (stats.calls > 0 && stats.tokens / stats.calls > 1e6) {
+      recommendations.push(`Expensive subagent type "${sType}" averaged ${Math.round(stats.tokens / stats.calls)} tokens/call: narrow its prompt & file scope.`);
+    }
   }
   if (truncatedOutputs >= 5) {
     recommendations.push(`${truncatedOutputs} truncated tool outputs detected: enable craft-slim and prefer craft-cb outline/read for large files.`);
@@ -824,6 +913,9 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
     contextWindow,
     peakUsagePct,
     cacheHitRatePct,
+    cacheBreaks: cacheBreaks.slice(0, 100),
+    topPrompts,
+    subagentTypes,
     subagentVerdict,
     recommendations
   };
@@ -836,8 +928,12 @@ function auditSessionFile(filePath) {
 function formatSessionAudit(report) {
   const out = [
     `SESSION AUDIT | host=${report.host} | lines=${report.lines} | tools=${report.toolCalls} | subagents=${report.subagentCalls} (${report.subagentVerdict})`,
-    `CONTEXT | peak=${report.peakTokens}/${report.contextWindow} (${report.peakUsagePct}%) | compactions=${report.compactions} | cache_hit=${report.cacheHitRatePct}% | truncated=${report.truncatedOutputs} | hooks=${report.hookEvents}`
+    `CONTEXT | peak=${report.peakTokens}/${report.contextWindow} (${report.peakUsagePct}%) | compactions=${report.compactions} | cache_hit=${report.cacheHitRatePct}% | cache_breaks=${report.cacheBreaks.length} | truncated=${report.truncatedOutputs} | hooks=${report.hookEvents}`
   ];
+  if (report.topPrompts.length > 0) {
+    const top = report.topPrompts[0];
+    out.push(`TOP_PROMPT | #${top.promptIndex} ${top.pctOfSession}% (${top.totalTokens} tok): ${top.preview}`);
+  }
   for (const rec of report.recommendations) out.push(`  REC | ${rec}`);
   if (report.recommendations.length === 0) out.push("  REC | healthy session; no action needed");
   return out.join("\n");
@@ -1444,6 +1540,241 @@ function formatTraceHealthReport(report) {
   return lines.join("\n");
 }
 
+// craft-usage/git-receipt.ts
+import { spawnSync } from "node:child_process";
+import fs5 from "node:fs";
+import path5 from "node:path";
+function runGit(repoRoot, args) {
+  const res = spawnSync("git", args, {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 5e3,
+    maxBuffer: 4 * 1024 * 1024,
+    windowsHide: true,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }
+  });
+  return {
+    ok: !res.error && res.status === 0,
+    stdout: res.stdout || "",
+    stderr: res.stderr || res.error?.message || ""
+  };
+}
+function sanitizeRepoLabel(rawPath) {
+  const base = path5.basename(path5.resolve(rawPath)) || "workspace";
+  return base.replace(/[\r\n\t<>`]+/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 80) || "workspace";
+}
+function collectGitReceipt(repoRoot, options) {
+  const absRoot = path5.resolve(repoRoot);
+  const repoLabel = sanitizeRepoLabel(absRoot);
+  const footnotes = [
+    "commitsWithOurWork \u6309\u63D0\u4EA4 SHA \u53BB\u91CD\uFF1B\u8DE8 worktree \u6216\u8DE8\u9879\u76EE\u7684 session/activeDays \u4E0D\u53EF\u76F4\u63A5\u9010\u884C\u76F8\u52A0\u3002",
+    "\u4EC5\u7EDF\u8BA1\u672C\u5730 git \u5386\u53F2\uFF08\u96F6\u7F51\u7EDC\u8BF7\u6C42\uFF09\uFF1BgitUnavailable=true \u65F6\u4EE5 `?` \u8868\u793A\u672A\u77E5\u800C\u975E 0\u3002"
+  ];
+  if (!fs5.existsSync(absRoot)) {
+    return {
+      repoRoot: absRoot,
+      repoLabel,
+      isRepo: false,
+      gitUnavailable: true,
+      commitsWithOurWork: null,
+      totalAuthorCommits: null,
+      gitActiveDayOverlap: null,
+      activeDaysInWindow: 0,
+      matchedCommitShas: [],
+      footnotes
+    };
+  }
+  const probe = runGit(absRoot, ["rev-parse", "--is-inside-work-tree"]);
+  if (!probe.ok) {
+    const notRepo = /not a git repository/iu.test(probe.stderr);
+    return {
+      repoRoot: absRoot,
+      repoLabel,
+      isRepo: false,
+      gitUnavailable: !notRepo,
+      commitsWithOurWork: null,
+      totalAuthorCommits: null,
+      gitActiveDayOverlap: null,
+      activeDaysInWindow: 0,
+      matchedCommitShas: [],
+      footnotes
+    };
+  }
+  const author = options.author || runGit(absRoot, ["config", "user.email"]).stdout.trim() || runGit(absRoot, ["config", "user.name"]).stdout.trim();
+  const sinceArg = `--since=${Math.max(1, options.days)} days ago`;
+  const logArgs = ["log", sinceArg, "--name-only", "--format=@@COMMIT@@%H|%ad", "--date=short"];
+  if (author) logArgs.push(`--author=${author}`);
+  const logRes = runGit(absRoot, logArgs);
+  if (!logRes.ok) {
+    return {
+      repoRoot: absRoot,
+      repoLabel,
+      isRepo: true,
+      gitUnavailable: true,
+      commitsWithOurWork: null,
+      totalAuthorCommits: null,
+      gitActiveDayOverlap: null,
+      activeDaysInWindow: 0,
+      matchedCommitShas: [],
+      footnotes
+    };
+  }
+  const touchedSet = options.touchedFiles && options.touchedFiles.length > 0 ? new Set(options.touchedFiles.map((f) => f.replace(/\\/gu, "/").replace(/^\.\//u, ""))) : null;
+  const activeDateSet = options.activeDates && options.activeDates.length > 0 ? new Set(options.activeDates) : null;
+  const seenAuthorShas = /* @__PURE__ */ new Set();
+  const matchedShas = /* @__PURE__ */ new Set();
+  const matchedDates = /* @__PURE__ */ new Set();
+  let curSha = "";
+  let curDate = "";
+  let curFiles = [];
+  const flush = () => {
+    if (!curSha) return;
+    seenAuthorShas.add(curSha);
+    const hit = !touchedSet || curFiles.some((f) => touchedSet.has(f));
+    if (hit) {
+      matchedShas.add(curSha);
+      if (curDate) matchedDates.add(curDate);
+    }
+    curSha = "";
+    curDate = "";
+    curFiles = [];
+  };
+  for (const rawLine of logRes.stdout.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith("@@COMMIT@@")) {
+      flush();
+      const [sha, date] = line.slice("@@COMMIT@@".length).split("|");
+      curSha = (sha || "").trim();
+      curDate = (date || "").trim();
+    } else {
+      curFiles.push(line.replace(/\\/gu, "/"));
+    }
+  }
+  flush();
+  const overlap = activeDateSet ? [...matchedDates].filter((d) => activeDateSet.has(d)).length : matchedDates.size;
+  return {
+    repoRoot: absRoot,
+    repoLabel,
+    isRepo: true,
+    gitUnavailable: false,
+    commitsWithOurWork: matchedShas.size,
+    totalAuthorCommits: seenAuthorShas.size,
+    gitActiveDayOverlap: overlap,
+    activeDaysInWindow: matchedDates.size,
+    matchedCommitShas: [...matchedShas],
+    footnotes
+  };
+}
+
+// craft-usage/html-report.ts
+import fs6 from "node:fs";
+import path6 from "node:path";
+function escapeHtml(text) {
+  return String(text || "").replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;").replace(/"/gu, "&quot;");
+}
+function safeJsonForScript(data) {
+  return JSON.stringify(data).replace(/</gu, "\\u003c").replace(/>/gu, "\\u003e");
+}
+function renderUsageHtmlReport(options) {
+  const findings = options.findings ?? [];
+  const csvText = (options.csvRows ?? []).map((row) => row.map((cell) => `"${String(cell ?? "").replace(/"/gu, '""')}"`).join(",")).join("\n");
+  const findingsHtml = findings.length === 0 ? '<div class="take info"><div class="fig">OK</div><div class="txt">No significant anomalies detected in this window.</div></div>' : findings.map(
+    (f) => `<div class="take ${escapeHtml(f.kind)}"><div class="fig">${escapeHtml(f.figure)}</div><div class="txt">${escapeHtml(f.text)}</div></div>`
+  ).join("\n");
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${escapeHtml(options.title)}</title>
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --fg:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --bad:#ef4444; --good:#22c55e; --border:#334155; }
+  body { margin:0; padding:24px; font:14px/1.5 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif; background:var(--bg); color:var(--fg); }
+  .wrap { max-width:1080px; margin:0 auto; }
+  h1 { margin:0 0 4px; font-size:22px; }
+  .sub { color:var(--muted); margin-bottom:20px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; margin-bottom:20px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px; }
+  .take { display:flex; align-items:center; gap:12px; padding:10px 12px; border-radius:8px; margin-bottom:8px; border-left:4px solid var(--accent); background:var(--card); }
+  .take.bad { border-left-color:var(--bad); }
+  .take.good { border-left-color:var(--good); }
+  .fig { font-weight:700; min-width:68px; font-size:15px; }
+  table { width:100%; border-collapse:collapse; margin-top:12px; background:var(--card); border-radius:8px; overflow:hidden; }
+  th, td { padding:8px 10px; border-bottom:1px solid var(--border); text-align:left; font-size:13px; }
+  th { color:var(--muted); font-weight:600; }
+  pre { background:#020617; padding:12px; border-radius:8px; overflow:auto; max-height:360px; font-size:12px; }
+  button { background:var(--accent); color:#0f172a; border:none; border-radius:6px; padding:7px 12px; font-weight:600; cursor:pointer; }
+  .toolbar { display:flex; justify-content:space-between; align-items:center; margin:16px 0 8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>${escapeHtml(options.title)}</h1>
+  <div class="sub">${escapeHtml(options.subtitle)}</div>
+  <section id="findings">
+    ${findingsHtml}
+  </section>
+  <div class="toolbar">
+    <strong>Structured Report Data</strong>
+    ${csvText ? '<button id="export-csv" type="button">Export CSV</button>' : ""}
+  </div>
+  <div id="tables"></div>
+  <details style="margin-top:16px"><summary>Raw JSON Payload</summary><pre id="raw-json"></pre></details>
+</div>
+<script id="report-data" type="application/json">${safeJsonForScript(options.data)}</script>
+<script id="report-csv" type="text/plain">${escapeHtml(csvText)}</script>
+<script>
+(() => {
+  const data = JSON.parse(document.getElementById("report-data").textContent || "{}");
+  document.getElementById("raw-json").textContent = JSON.stringify(data, null, 2);
+  const host = document.getElementById("tables");
+  if (Array.isArray(data.by_model) && data.by_model.length > 0) {
+    const tbl = document.createElement("table");
+    const thead = document.createElement("thead");
+    const hrow = document.createElement("tr");
+    for (const label of ["Host", "Model", "Requests", "Input", "Output", "Cache Read", "Est USD"]) {
+      const th = document.createElement("th");
+      th.textContent = label;
+      hrow.appendChild(th);
+    }
+    thead.appendChild(hrow);
+    tbl.appendChild(thead);
+    const tb = document.createElement("tbody");
+    tbl.appendChild(tb);
+    for (const r of data.by_model) {
+      const tr = document.createElement("tr");
+      const t = r.tokens || {};
+      const cells = [r.host, r.model, r.requests, t.input_tokens ?? 0, t.output_tokens ?? 0, t.cache_read_tokens ?? 0, r.est_usd === null ? "unpriced" : "$" + Number(r.est_usd).toFixed(4)];
+      for (const c of cells) { const td = document.createElement("td"); td.textContent = String(c); tr.appendChild(td); }
+      tb.appendChild(tr);
+    }
+    host.appendChild(tbl);
+  }
+  const btn = document.getElementById("export-csv");
+  if (btn) {
+    btn.addEventListener("click", () => {
+      const csv = document.getElementById("report-csv").textContent || "";
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "craft-usage-report.csv";
+      a.click();
+    });
+  }
+})();
+</script>
+</body>
+</html>
+`;
+}
+function writeUsageHtmlReport(outPath, html) {
+  const abs = path6.resolve(outPath);
+  fs6.mkdirSync(path6.dirname(abs), { recursive: true });
+  fs6.writeFileSync(abs, html, "utf8");
+  return abs;
+}
+
 // craft-usage/cli.ts
 function summarizeByModel(groups, pricing) {
   const grouped = /* @__PURE__ */ new Map();
@@ -1492,13 +1823,15 @@ async function runCraftUsage(argv, env = process.env) {
   let plugin = "all";
   let root;
   let traceDir;
+  let htmlPath;
+  let withGit = false;
   let json = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--help" || arg === "-h") {
       return {
         exitCode: 0,
-        output: "Usage: craft-usage [summary|trace|audit <session.jsonl|--latest>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--json]"
+        output: "Usage: craft-usage [summary|trace|audit <session.jsonl|--latest>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--with-git] [--html FILE] [--json]"
       };
     } else if (arg === "summary" || arg === "trace" || arg === "audit") {
       subcmd = arg;
@@ -1524,6 +1857,11 @@ async function runCraftUsage(argv, env = process.env) {
       root = argv[++i] ?? "";
     } else if (arg === "--trace-dir") {
       traceDir = argv[++i] ?? "";
+    } else if (arg === "--with-git") {
+      withGit = true;
+    } else if (arg === "--html") {
+      htmlPath = argv[++i] ?? "";
+      if (!htmlPath) return { exitCode: 2, output: "craft-usage: --html requires an output path" };
     } else if (arg === "--json") {
       json = true;
     } else if (subcmd === "audit" && !arg.startsWith("-") && !auditFile) {
@@ -1536,10 +1874,26 @@ async function runCraftUsage(argv, env = process.env) {
     if (latest && auditFile) return { exitCode: 2, output: "choose --latest or a session file" };
     const selected = latest ? findLatestSessionFile(host, env, root) : void 0;
     if (selected) auditFile = selected.file;
-    if (!auditFile || !fs5.existsSync(path5.resolve(auditFile))) {
+    if (!auditFile || !fs7.existsSync(path7.resolve(auditFile))) {
       return { exitCode: 2, output: `craft-usage audit: session file not found: ${auditFile || "(missing)"}` };
     }
     const report = { ...auditSessionFile(auditFile), ...selected ? { selectedBy: selected.source } : {} };
+    if (htmlPath) {
+      const findings = report.recommendations.map((rec) => ({
+        kind: rec.includes("healthy") ? "good" : "bad",
+        figure: `${report.cacheHitRatePct}%`,
+        text: rec
+      }));
+      writeUsageHtmlReport(
+        htmlPath,
+        renderUsageHtmlReport({
+          title: `Craft Session Audit \u2014 ${path7.basename(report.file)}`,
+          subtitle: `host=${report.host} | peak=${report.peakUsagePct}% | cache_hit=${report.cacheHitRatePct}% | cache_breaks=${report.cacheBreaks.length}`,
+          data: report,
+          findings
+        })
+      );
+    }
     return { exitCode: 0, output: json ? JSON.stringify(report, null, 2) : formatSessionAudit(report) + (selected ? "\nSelected by " + selected.source : "") };
   }
   if (subcmd === "trace") {
@@ -1551,7 +1905,7 @@ async function runCraftUsage(argv, env = process.env) {
   const pricing = loadPricingTable(env);
   const roots = resolveHostLogRoots(env);
   const logs = host === "antigravity" ? { claude: { usage: [], contextCosts: [], toolResults: [], instructions: [] }, codex: { usage: [], instructions: [] }, unavailable: [] } : await readHostLogs(roots, { from });
-  const agy = host === "claude" || host === "codex" ? { parsed: { usage: [], contextCosts: [], instructions: [] }, unavailable: [] } : await readAntigravityLogs(resolveAntigravityLogRoots(env));
+  const agy = host === "claude" || host === "codex" ? { parsed: { usage: [], contextCosts: [], instructions: [] }, unavailable: [] } : await readAntigravityLogs(resolveAntigravityLogRoots(env), { from });
   const ccReport = buildUsageReport({
     logs,
     host: host === "claude" || host === "codex" ? host : "both",
@@ -1576,6 +1930,7 @@ async function runCraftUsage(argv, env = process.env) {
   );
   const costTotals = sumEstimatedUsd(byModel);
   const permissionDenied = [...logs.unavailable, ...agy.unavailable].filter((u) => /EPERM|EACCES|operation not permitted|permission denied/iu.test(u.reason));
+  const gitReceipt = withGit ? collectGitReceipt(root ?? process.cwd(), { days }) : null;
   const summary = {
     days,
     host,
@@ -1595,14 +1950,55 @@ async function runCraftUsage(argv, env = process.env) {
       craft_codebase: totalTokens(agyCodebase),
       craft_super_code: totalTokens(agySuperCode)
     },
+    ...gitReceipt ? { git_receipt: gitReceipt } : {},
     ...permissionDenied.length > 0 ? { permission_denied_roots: permissionDenied.map((u) => u.path) } : {}
   };
+  if (htmlPath) {
+    const csvRows = [
+      ["host", "model", "requests", "input_tokens", "output_tokens", "cache_read_tokens", "est_usd"],
+      ...byModel.map((m) => [
+        m.host,
+        m.model,
+        String(m.requests),
+        String(m.tokens.input_tokens ?? 0),
+        String(m.tokens.output_tokens ?? 0),
+        String(m.tokens.cache_read_tokens ?? 0),
+        m.est_usd === null ? "unpriced" : m.est_usd.toFixed(4)
+      ])
+    ];
+    const htmlFindings = [];
+    if (gitReceipt) {
+      const commitLabel = gitReceipt.gitUnavailable ? "?" : gitReceipt.commitsWithOurWork === null ? "\u2013" : String(gitReceipt.commitsWithOurWork);
+      htmlFindings.push({
+        kind: gitReceipt.gitUnavailable ? "bad" : "good",
+        figure: commitLabel,
+        text: `Git receipt for ${gitReceipt.repoLabel}: ${commitLabel} commits in ${days}d window (${gitReceipt.gitActiveDayOverlap ?? "?"} active commit days).`
+      });
+    }
+    writeUsageHtmlReport(
+      htmlPath,
+      renderUsageHtmlReport({
+        title: `Craft Usage Report (${days}d, host=${host})`,
+        subtitle: `Models=${byModel.length} | Est USD=$${summary.estimated_usd_total.toFixed(4)} | Self-contained local report (zero network calls)`,
+        data: summary,
+        findings: htmlFindings,
+        csvRows
+      })
+    );
+  }
   if (json) return { exitCode: 0, output: JSON.stringify(summary, null, 2) };
   const lines = [
     `craft-usage (${days}d, host=${host}, est_usd=$${summary.estimated_usd_total.toFixed(4)})`,
     `claude+codex | total: ${fmtTokens(summary.claude_codex.total)} | ctx: in=${summary.claude_codex.craft_context.input_tokens ?? 0} cb: in=${summary.claude_codex.craft_codebase.input_tokens ?? 0} sc: in=${summary.claude_codex.craft_super_code.input_tokens ?? 0}`,
     `antigravity  | responses=${summary.antigravity.responses} | total: ${fmtTokens(summary.antigravity.total)} | ctx: in=${summary.antigravity.craft_context.input_tokens ?? 0} cb: in=${summary.antigravity.craft_codebase.input_tokens ?? 0} sc: in=${summary.antigravity.craft_super_code.input_tokens ?? 0}`
   ];
+  if (gitReceipt) {
+    const commitDisplay = gitReceipt.gitUnavailable ? "?" : gitReceipt.commitsWithOurWork === null ? "\u2013" : String(gitReceipt.commitsWithOurWork);
+    lines.push(`git_receipt  | repo=${gitReceipt.repoLabel} | commits=${commitDisplay} | active_commit_days=${gitReceipt.gitActiveDayOverlap ?? (gitReceipt.gitUnavailable ? "?" : "\u2013")}`);
+  }
+  if (htmlPath) {
+    lines.push(`html_report  | ${path7.resolve(htmlPath)}`);
+  }
   if (byModel.length > 0) {
     lines.push("by_model:");
     for (const m of byModel.slice(0, 12)) {
@@ -1615,7 +2011,7 @@ async function runCraftUsage(argv, env = process.env) {
   }
   return { exitCode: 0, output: lines.join("\n") };
 }
-var invokedDirectly = Boolean(process.argv[1]) && path5.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+var invokedDirectly = Boolean(process.argv[1]) && path7.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   const res = await runCraftUsage(process.argv.slice(2));
   process.stdout.write(`${res.output}

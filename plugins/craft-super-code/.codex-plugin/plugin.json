@@ -34,6 +34,18 @@
       "path": "./bin/craft-review.mjs"
     },
     {
+      "name": "craft-security",
+      "path": "./bin/craft-security.mjs"
+    },
+    {
+      "name": "craft-ddl-check",
+      "path": "./bin/craft-ddl-check.mjs"
+    },
+    {
+      "name": "craft-worktree",
+      "path": "./bin/craft-worktree.mjs"
+    },
+    {
       "name": "craft-classify",
       "path": "./bin/craft-classify.mjs"
     },
