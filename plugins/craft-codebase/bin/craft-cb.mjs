@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // craft-codebase/cli.ts
-import path5 from "node:path";
+import path6 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // ../../../craft-common/craft-common-base/dist/craft-config.js
@@ -1079,6 +1079,7 @@ var StructuralCodebaseIndex = class {
     this.#db = new DatabaseSync(this.dbPath);
     this.#db.exec(`
       PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
       PRAGMA busy_timeout = 3000;
       CREATE TABLE IF NOT EXISTS files (
         rel_path TEXT PRIMARY KEY,
@@ -1122,6 +1123,10 @@ var StructuralCodebaseIndex = class {
     }
   }
   close() {
+    try {
+      this.#db.exec("PRAGMA wal_checkpoint(PASSIVE);");
+    } catch {
+    }
     this.#db.close();
   }
   walkSourceFiles(scopeRel) {
@@ -2131,6 +2136,83 @@ var LazyLspBroker = class {
   }
 };
 
+// craft-codebase/arch-hotspots.ts
+import { spawnSync } from "node:child_process";
+import fs4 from "node:fs";
+import path5 from "node:path";
+function scanArchHotspots(repoRoot, options = {}) {
+  const absRoot = path5.resolve(repoRoot);
+  const maxCommits = Math.max(10, options.maxCommits ?? 100);
+  const maxCandidates = Math.max(1, options.maxCandidates ?? 10);
+  const hasGlossary = fs4.existsSync(path5.join(absRoot, "GLOSSARY.md"));
+  const adrDir = path5.join(absRoot, "docs", "adr");
+  const adrCount = fs4.existsSync(adrDir) && fs4.statSync(adrDir).isDirectory() ? fs4.readdirSync(adrDir).filter((f) => f.endsWith(".md")).length : 0;
+  const git = spawnSync("git", ["log", `-n`, String(maxCommits), "--name-only", "--pretty=format:"], {
+    cwd: absRoot,
+    encoding: "utf8",
+    timeout: 5e3,
+    maxBuffer: 4 * 1024 * 1024,
+    windowsHide: true,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }
+  });
+  const freq = /* @__PURE__ */ new Map();
+  if (git.status === 0 && git.stdout) {
+    for (const rawLine of git.stdout.split(/\r?\n/u)) {
+      const rel = rawLine.trim().replace(/\\/gu, "/");
+      if (!rel || !detectLanguage(rel)) continue;
+      if (/(?:^|\/)(?:tests?|__tests__|fixtures?)\/|(?:\.test\.|\.spec\.|_test\.)/iu.test(rel)) continue;
+      if (!fs4.existsSync(path5.join(absRoot, rel))) continue;
+      freq.set(rel, (freq.get(rel) ?? 0) + 1);
+    }
+  }
+  const ranked = [...freq.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, maxCandidates * 2);
+  const index = new StructuralCodebaseIndex(absRoot);
+  const candidates = [];
+  try {
+    for (const [file, commits] of ranked) {
+      const absFile = path5.join(absRoot, file);
+      const raw = fs4.readFileSync(absFile, "utf8");
+      const lines = raw.split(/\r?\n/u).length;
+      const outline = index.outline(file);
+      const symbols = outline.length;
+      const linesPerSymbol = symbols > 0 ? Number((lines / symbols).toFixed(1)) : lines;
+      const tooFragmented = symbols >= 5 && linesPerSymbol <= 12;
+      const oversizedChurn = lines >= 350 && commits >= 3;
+      const shallowSignal = tooFragmented || oversizedChurn;
+      let strength = "Speculative";
+      let reason = `changed ${commits}x (${lines} lines, ${symbols} symbols)`;
+      if (commits >= 3 && tooFragmented) {
+        strength = "Strong";
+        reason = `high-churn shallow wrappers (${commits} commits, ${symbols} symbols averaging ${linesPerSymbol} lines/symbol)`;
+      } else if (oversizedChurn) {
+        strength = "Strong";
+        reason = `high-churn large module (${commits} commits, ${lines} lines across ${symbols} symbols)`;
+      } else if (commits >= 2 || shallowSignal) {
+        strength = "Worth exploring";
+        reason = `recurring hotspot (${commits} commits, ${lines} lines, ${symbols} symbols)`;
+      }
+      candidates.push({ file, commits, lines, symbols, linesPerSymbol, shallowSignal, strength, reason });
+      if (candidates.length >= maxCandidates) break;
+    }
+  } finally {
+    index.close();
+  }
+  return { repoRoot: absRoot, hasGlossary, adrCount, candidates };
+}
+function formatArchHotspots(report) {
+  const lines = [
+    `HOTSPOTS | candidates=${report.candidates.length} | glossary=${report.hasGlossary ? "present" : "missing"} | adrs=${report.adrCount}`
+  ];
+  if (report.candidates.length === 0) {
+    lines.push("  (no source code git hotspots found)");
+    return lines.join("\n");
+  }
+  for (const c of report.candidates) {
+    lines.push(`  [${c.strength}] ${c.file} | commits=${c.commits} lines=${c.lines} symbols=${c.symbols} (${c.linesPerSymbol}L/sym) \u2014 ${c.reason}`);
+  }
+  return lines.join("\n");
+}
+
 // craft-codebase/cli.ts
 function parseCraftCbArgs(argv, defaultRoot) {
   let root = defaultRoot;
@@ -2166,13 +2248,27 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
   if (opts.help) {
     return {
       exitCode: 0,
-      output: "Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact> <target> [scope] [--root DIR] [--max N] [--lsp] [--json]"
+      output: "Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]"
     };
   }
   const cmd = opts.positional[0];
   const target = opts.positional[1] ?? (cmd === "diff-impact" ? opts.baseRef : "");
+  if (cmd === "hotspots") {
+    const started2 = performance.now();
+    const report = scanArchHotspots(opts.root, { maxCandidates: opts.maxItems });
+    const output = opts.json ? JSON.stringify(report, null, 2) : formatArchHotspots(report);
+    recordTrace({
+      plugin: "craft-codebase",
+      cmd: "hotspots",
+      outcome: "ok",
+      durationMs: performance.now() - started2,
+      repoRoot: opts.root,
+      metrics: { candidates: report.candidates.length, output_chars: output.length }
+    });
+    return { exitCode: 0, output };
+  }
   if (!cmd || !target) {
-    return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact|deps|diff-impact> and <target>" };
+    return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots> and <target>" };
   }
   const started = performance.now();
   const index = new StructuralCodebaseIndex(opts.root);
@@ -2293,7 +2389,7 @@ async function runCraftCbAsync(argv, defaultRoot = process.cwd(), broker = new L
     index.close();
   }
   const lspStarted = performance.now();
-  const lspCfg = lang ? loadCraftConfig(path5.resolve(opts.root)).codebase.lsp?.[lang] : void 0;
+  const lspCfg = lang ? loadCraftConfig(path6.resolve(opts.root)).codebase.lsp?.[lang] : void 0;
   let lspNote;
   let lspMode = "fallback";
   if (!definition || !lang || !lspCfg) {
@@ -2304,7 +2400,7 @@ async function runCraftCbAsync(argv, defaultRoot = process.cwd(), broker = new L
         language: lang,
         command: lspCfg.command,
         args: lspCfg.args,
-        cwd: path5.resolve(opts.root),
+        cwd: path6.resolve(opts.root),
         queryTimeoutMs: lspCfg.queryTimeoutMs
       },
       { relPath: definition.relPath, line: definition.startLine, symbolName: target }
@@ -2329,7 +2425,7 @@ async function runCraftCbAsync(argv, defaultRoot = process.cwd(), broker = new L
   return { exitCode: 0, output: `${base.output}
 ${lspNote}` };
 }
-var invokedDirectly = Boolean(process.argv[1]) && path5.resolve(process.argv[1]) === fileURLToPath2(import.meta.url);
+var invokedDirectly = Boolean(process.argv[1]) && path6.resolve(process.argv[1]) === fileURLToPath2(import.meta.url);
 if (invokedDirectly) {
   const result = await runCraftCbAsync(process.argv.slice(2));
   process.stdout.write(`${result.output}

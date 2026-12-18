@@ -1,0 +1,1161 @@
+#!/usr/bin/env node
+
+// craft-super-code/scripts/craft-security.mjs
+import { spawnSync } from "node:child_process";
+import fs3 from "node:fs";
+import path3 from "node:path";
+import { fileURLToPath } from "node:url";
+
+// craft-datasec/dist/rules.js
+var TOKEN_PREFIX = `${"CRAFT"}_${"DATASEC"}_`;
+var EMAIL_LOCAL_MAX = 64;
+var MAX_SCAN_CHARS = 8 * 1024 * 1024;
+var PHONE = String.raw`(?<![0-9A-Za-z])(?:\+?86[ .-]?)?1[3-9]\d(?:\d{8}|[ .-]\d{4}[ .-]\d{4})(?![0-9A-Za-z]|\.\d)`;
+var EMAIL = String.raw`(?<![A-Z0-9._%+-])[A-Z0-9][A-Z0-9._%+-]{0,${EMAIL_LOCAL_MAX}}@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![A-Z0-9.-])`;
+var DEFAULT_RULES = [
+  { name: "phone", pattern: PHONE },
+  { name: "identity", pattern: String.raw`(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)`, enabled: false },
+  { name: "email", pattern: EMAIL, flags: "i" },
+  { name: "ipv4", pattern: String.raw`(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)(?![\d.])`, enabled: false },
+  { name: "bank", pattern: String.raw`(?<!\d)(?:62|4|5[1-5])\d{14,17}(?!\d)`, enabled: false },
+  { name: "api_key", pattern: String.raw`\b(?:api[_-]?(?:key|secret)|access[_-]?token|secret[_-]?key|authorization)\b["']?\s*[:=]\s*["']?(?:Bearer\s+)?([A-Z0-9_./+=~-]{8,})`, flags: "i", group: 1, enabled: false },
+  { name: "password", pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: "i", group: 1, enabled: false },
+  { name: "jwt", pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`, enabled: false },
+  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----`, enabled: false },
+  { name: "chinese_name", pattern: String.raw`姓名["'\s:：]+([\p{Script=Han}]{2,4})`, flags: "u", group: 1, enabled: false }
+];
+function enabledBuiltinRules(names) {
+  if (names === void 0)
+    return DEFAULT_RULES;
+  const requested = names.split(",").map((name) => name.trim()).filter(Boolean);
+  if (!requested.length || requested.some((name) => !DEFAULT_RULES.some((rule) => rule.name === name)))
+    throw new Error("Unknown or empty built-in rule selection");
+  return DEFAULT_RULES.map((rule) => requested.includes(rule.name) ? { ...rule, enabled: true } : rule);
+}
+var FULLWIDTH = /[０-９＠]/;
+function fold(text) {
+  return text.replace(/[０-９＠]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 65248));
+}
+var TOKEN_PATTERN = new RegExp(`\\[${TOKEN_PREFIX}[a-z0-9_]+_[a-f0-9]{32}\\]`, "g");
+var Sanitizer = class {
+  rules;
+  token;
+  isProtected;
+  bypass;
+  count = 0;
+  names = /* @__PURE__ */ new Set();
+  /** Every replaced span, in order. Ask mode uses it to record per-value review digests. */
+  values = [];
+  constructor(rules, token, isProtected, bypass) {
+    this.token = token;
+    this.isProtected = isProtected;
+    this.bypass = bypass;
+    this.rules = rules.filter((rule) => rule.enabled !== false).map((rule) => {
+      const group = rule.group ?? 0;
+      if (!/^[a-z][a-z0-9_]{0,31}$/.test(rule.name) || !rule.pattern || !Number.isInteger(group) || group < 0)
+        throw new Error("Invalid rule");
+      return { name: rule.name, regex: new RegExp(rule.pattern, [...new Set(`gd${rule.flags ?? ""}`)].join("")), group, needsAt: rule.pattern.includes("@") };
+    });
+    if (!this.rules.length)
+      throw new Error("No rules enabled");
+  }
+  text(text) {
+    if (text.length > MAX_SCAN_CHARS)
+      throw new Error("Text exceeds the redaction scan limit");
+    const subject = FULLWIDTH.test(text) ? fold(text) : text;
+    const hasAt = subject.includes("@");
+    const protectedRanges = [...subject.matchAll(TOKEN_PATTERN)].filter((match) => this.isProtected === void 0 || this.isProtected(match[0])).map((match) => [match.index, match.index + match[0].length]);
+    const matches = [];
+    for (const rule of this.rules) {
+      if (rule.needsAt && !hasAt)
+        continue;
+      for (const match of subject.matchAll(rule.regex)) {
+        const range = match.indices[rule.group];
+        if (range && range[0] < range[1])
+          matches.push({ start: range[0], end: range[1], name: rule.name });
+      }
+    }
+    matches.sort((a, b) => a.start - b.start || b.end - a.end);
+    let end = 0, result = "";
+    for (const match of matches) {
+      if (match.start < end || protectedRanges.some(([start, stop]) => match.start < stop && match.end > start))
+        continue;
+      const value = text.slice(match.start, match.end);
+      const candidate = subject.slice(match.start, match.end);
+      if (match.name === "email" && !/^[^@]+@[^@]+$/.test(candidate))
+        throw new Error("Invalid email rule match");
+      if (match.name !== "email" && this.bypass?.(match.name, value))
+        continue;
+      const replacement = match.name === "email" ? `${candidate[0]}*@${candidate.slice(candidate.indexOf("@") + 1)}` : this.token(match.name, value);
+      result += text.slice(end, match.start) + replacement;
+      end = match.end;
+      this.count++;
+      this.names.add(match.name);
+      this.values.push({ name: match.name, value });
+    }
+    return result + text.slice(end);
+  }
+  value(value, depth = 0) {
+    if (depth > 64)
+      throw new Error("Result nesting exceeds text redaction limit");
+    if (typeof value === "string")
+      return this.text(value);
+    if (typeof value === "number") {
+      const safe = this.text(String(value));
+      return safe === String(value) ? value : safe;
+    }
+    if (Array.isArray(value))
+      return value.map((item) => this.value(item, depth + 1));
+    if (value !== null && typeof value === "object")
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [this.text(key), this.value(item, depth + 1)]));
+    return value;
+  }
+};
+
+// ../../../craft-common/craft-common-base/dist/trace.js
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
+var DEFAULT_TRACE_RETENTION_DAYS = 30;
+function detectTraceHost(env = process.env) {
+  const explicit = String(env.CRAFT_TRACE_HOST ?? "").trim().toLowerCase();
+  if (explicit === "claude" || explicit === "codex" || explicit === "antigravity" || explicit === "cli") {
+    return explicit;
+  }
+  if (env.CLAUDE_PLUGIN_ROOT || env.CLAUDECODE)
+    return "claude";
+  if (env.CODEX_SANDBOX || env.CODEX_THREAD_ID)
+    return "codex";
+  if (env.ANTIGRAVITY_DATA_DIR || env.PLUGIN_DATA)
+    return "antigravity";
+  return "cli";
+}
+function resolveTraceDirs(options = {}) {
+  const env = options.env ?? process.env;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path.join(os.homedir(), ".craft-traces");
+  const primaryDir = path.resolve(rawPrimary.startsWith("~/") ? path.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path.join(path.resolve(options.repoRoot), ".craft", "tmp") : null;
+  return { primaryDir, fallbackDir };
+}
+function formatDayUtc(date) {
+  return date.toISOString().slice(0, 10);
+}
+function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs = Date.now()) {
+  const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
+  let removed = 0;
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
+      if (!m)
+        continue;
+      const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
+      if (fileMs < cutoffMs) {
+        fs.rmSync(path.join(dir, name), { force: true });
+        removed += 1;
+      }
+    }
+  } catch {
+    return removed;
+  }
+  return removed;
+}
+function appendJsonl(dir, filename, line, retentionDays, nowMs) {
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path.join(dir, filename);
+    const isNewFile = !fs.existsSync(target);
+    fs.appendFileSync(target, `${line}
+`, { encoding: "utf8", mode: 384 });
+    if (isNewFile)
+      pruneOldTraces(dir, retentionDays, nowMs);
+    return target;
+  } catch {
+    return null;
+  }
+}
+function recordTrace(input, options = {}) {
+  const env = options.env ?? process.env;
+  if (String(env.CRAFT_TRACE ?? "").trim().toLowerCase() === "off") {
+    return { written: false, path: null, event: null };
+  }
+  const now = input.now ?? /* @__PURE__ */ new Date();
+  const repoRoot = input.repoRoot ?? options.repoRoot;
+  const event = {
+    schema: CRAFT_TRACE_SCHEMA,
+    at: now.toISOString(),
+    plugin: input.plugin,
+    cmd: input.cmd,
+    host: input.host ?? detectTraceHost(env),
+    repo: repoRoot ? path.basename(path.resolve(repoRoot)) : "(unknown)",
+    duration_ms: Math.max(0, Math.round(input.durationMs)),
+    outcome: input.outcome,
+    metrics: input.metrics ?? {}
+  };
+  const day = formatDayUtc(now);
+  const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
+  const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
+  const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
+  const line = JSON.stringify(event);
+  const primaryWritten = appendJsonl(primaryDir, `events-${day}.jsonl`, line, retentionDays, now.getTime());
+  if (primaryWritten)
+    return { written: true, path: primaryWritten, event };
+  if (fallbackDir) {
+    const fallbackWritten = appendJsonl(fallbackDir, `trace-${day}.jsonl`, line, retentionDays, now.getTime());
+    if (fallbackWritten)
+      return { written: true, path: fallbackWritten, event };
+  }
+  return { written: false, path: null, event };
+}
+
+// craft-super-code/scripts/lib/security-patterns.mjs
+import fs2 from "node:fs";
+import os2 from "node:os";
+import path2 from "node:path";
+var JS_EXTS = [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte"];
+var PY_EXTS = [".py", ".pyi"];
+var JAVA_EXTS = [".java", ".kt", ".kts"];
+var GO_EXTS = [".go"];
+var XML_EXTS = [".xml"];
+var DOC_EXTS = [".md", ".mdx", ".txt", ".rst", ".json", ".lock", ".yaml", ".yml"];
+var TEST_OR_FIXTURE_RE = /(?:^|\/)(?:tests?|__tests__|fixtures?|mocks?|examples?|testdata)\/|(?:^|\/)test-[^/]+$|(?:\.test\.|\.spec\.|_test\.(?:go|py|ts|js)|Test\.(?:java|kt))$/iu;
+var INLINE_EXEMPT_RE = /craft-sec-ok\s*:\s*\S.{3,}/iu;
+var MAX_GUIDANCE_BYTES = 8 * 1024;
+function hasExt(filePath, exts) {
+  const lower = String(filePath || "").toLowerCase();
+  return exts.some((ext) => lower.endsWith(ext));
+}
+var SECURITY_RULE_IDS = Object.freeze({
+  SQLI_MYBATIS_DOLLAR: 1,
+  SQLI_JAVA_CONCAT: 2,
+  SQLI_GO_FMT_CONCAT: 3,
+  SQLI_PYTHON_INTERP: 4,
+  SQLI_JS_TEMPLATE_CONCAT: 5,
+  CHILD_PROCESS_EXEC: 6,
+  NEW_FUNCTION_INJECTION: 7,
+  EVAL_INJECTION: 8,
+  OS_SYSTEM_INJECTION: 9,
+  PYTHON_SUBPROCESS_SHELL: 10,
+  GO_EXEC_SHELL_INJECTION: 11,
+  GITHUB_ACTIONS_INJECTION: 12,
+  REACT_DANGEROUSLY_SET_HTML: 13,
+  DOM_XSS_SINK: 14,
+  PICKLE_DESERIALIZATION: 15,
+  UNSAFE_YAML_LOAD: 16,
+  TORCH_UNSAFE_LOAD: 17,
+  XML_UNSAFE_PARSE: 18,
+  WEAK_CRYPTO_CIPHER: 19,
+  TLS_VERIFICATION_DISABLED: 20,
+  DB_OFFLINE_ACCOUNT_OL: 21,
+  DB_SET_AUTOCOMMIT_ZERO: 22,
+  DB_UNSAFE_REPLACE_INTO: 23
+});
+var SQL_VERBS = "(?:SELECT|INSERT\\s+INTO|UPDATE|DELETE\\s+FROM|WHERE|ORDER\\s+BY|GROUP\\s+BY|HAVING)";
+var BUILTIN_SECURITY_PATTERNS = [
+  // =========================================================================
+  // 1. Multi-language SQL Injection (default action: block -> auto-fix)
+  // =========================================================================
+  {
+    id: SECURITY_RULE_IDS.SQLI_MYBATIS_DOLLAR,
+    ruleName: "sqli_mybatis_dollar",
+    category: "sql-injection",
+    cwe: "CWE-89",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => hasExt(p, [...XML_EXTS, ...JAVA_EXTS]),
+    // Match MyBatis `${var}` inside SQL context (exclude Spring/Maven placeholders like `${jdbc.url}` or `${env.*}`)
+    regex: /<(?:select|insert|update|delete|sql|where|if|foreach)\b[\s\S]{0,600}?\$\{(?!jdbc\.|spring\.|env\.|project\.|basedir\b)[a-zA-Z_][\w.]*\}|@(?:Select|Insert|Update|Delete)\s*\([\s\S]{0,400}?\$\{[a-zA-Z_][\w.]*\}/iu,
+    fixHint: "\u5C06 MyBatis `${...}` \u66FF\u6362\u4E3A\u9884\u7F16\u8BD1\u5360\u4F4D\u7B26 `#{...}`\uFF1B\u82E5\u4E3A\u52A8\u6001\u8868\u540D/\u6392\u5E8F\u5217\u540D\uFF0C\u5148\u901A\u8FC7\u679A\u4E3E\u6216\u767D\u540D\u5355 Map \u6821\u9A8C\u6620\u5C04\uFF0C\u5E76\u5728\u6CE8\u91CA\u6807\u6CE8 `craft-sec-ok: <\u767D\u540D\u5355\u4F9D\u636E>`\u3002"
+  },
+  {
+    id: SECURITY_RULE_IDS.SQLI_JAVA_CONCAT,
+    ruleName: "sqli_java_concat",
+    category: "sql-injection",
+    cwe: "CWE-89",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => hasExt(p, JAVA_EXTS),
+    regex: new RegExp(
+      `\\b(?:executeQuery|executeUpdate|execute|prepareStatement|createNativeQuery|queryForObject|queryForList|query|update)\\s*\\(\\s*(?:String\\.format\\s*\\([^)]*${SQL_VERBS}|"[^"]*${SQL_VERBS}[^"]*"\\s*\\+)`,
+      "iu"
+    ),
+    fixHint: "\u7981\u6B62\u7528 `+` \u6216 `String.format` \u62FC\u63A5 SQL\u3002\u6539\u7528 `PreparedStatement` / `JdbcTemplate` \u7684 `?` \u6216\u547D\u540D\u53C2\u6570\u7ED1\u5B9A\uFF08`:param`\uFF09\u3002"
+  },
+  {
+    id: SECURITY_RULE_IDS.SQLI_GO_FMT_CONCAT,
+    ruleName: "sqli_go_fmt_concat",
+    category: "sql-injection",
+    cwe: "CWE-89",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => hasExt(p, GO_EXTS),
+    regex: new RegExp(
+      `\\.(?:Query|QueryRow|QueryContext|Exec|ExecContext|Raw|Where|Order|Select)\\s*\\(\\s*(?:fmt\\.Sprintf\\s*\\([^)]*${SQL_VERBS}|["\`][^"\`]*${SQL_VERBS}[^"\`]*["\`]\\s*\\+)`,
+      "iu"
+    ),
+    fixHint: "\u7981\u6B62\u5728 `db.Query/Exec` \u6216 `gorm.Raw/Where/Order` \u4E2D\u4F7F\u7528 `fmt.Sprintf` \u6216 `+` \u62FC\u63A5 SQL\u3002\u6539\u7528 `?` / `$1` \u53C2\u6570\u5316\u5360\u4F4D\u7B26\uFF0C\u52A8\u6001\u5217\u540D/\u6392\u5E8F\u9700\u8D70\u9759\u6001\u767D\u540D\u5355 Map\u3002"
+  },
+  {
+    id: SECURITY_RULE_IDS.SQLI_PYTHON_INTERP,
+    ruleName: "sqli_python_interp",
+    category: "sql-injection",
+    cwe: "CWE-89",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => hasExt(p, PY_EXTS),
+    regex: new RegExp(
+      `\\b(?:execute|executemany|raw|extra|RawSQL|text)\\s*\\(\\s*(?:f"[^"\\n]*${SQL_VERBS}[^"\\n]*\\{|f'[^'\\n]*${SQL_VERBS}[^'\\n]*\\{|"[^"\\n]*${SQL_VERBS}[^"\\n]*"\\s*(?:%|\\.format\\s*\\(|\\+)|'[^'\\n]*${SQL_VERBS}[^'\\n]*'\\s*(?:%|\\.format\\s*\\(|\\+))`,
+      "iu"
+    ),
+    fixHint: "\u7981\u6B62\u5728 SQL \u6267\u884C\u8C03\u7528\u4E2D\u4F7F\u7528 f-string\u3001`%`\u3001`.format()` \u6216 `+` \u62FC\u63A5\u3002\u6539\u7528\u53C2\u6570\u5316\u67E5\u8BE2 `cursor.execute(sql, (param,))` \u6216 `text(...).bindparams(...)`\u3002"
+  },
+  {
+    id: SECURITY_RULE_IDS.SQLI_JS_TEMPLATE_CONCAT,
+    ruleName: "sqli_js_template_concat",
+    category: "sql-injection",
+    cwe: "CWE-89",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => hasExt(p, JS_EXTS),
+    regex: new RegExp(
+      `(?:\\b(?:query|exec|execute|prepare|run|all|get|\\$queryRawUnsafe|\\$executeRawUnsafe|raw)\\s*\\(\\s*(?:\`[^\`]*${SQL_VERBS}[^\`]*\\$\\{|["'][^"'\\n]*${SQL_VERBS}[^"'\\n]*["']\\s*\\+))`,
+      "iu"
+    ),
+    fixHint: "\u7981\u6B62\u5728 SQL \u5B57\u7B26\u4E32\u4E2D\u4F7F\u7528\u6A21\u677F\u63D2\u503C `${...}` \u6216 `+` \u62FC\u63A5\u3002\u6539\u7528\u53C2\u6570\u5360\u4F4D\u7B26 `?`/`$1` \u914D\u5408\u53C2\u6570\u6570\u7EC4\uFF0C\u6216\u4F7F\u7528 `Prisma.sql` tagged template\u3002"
+  },
+  // =========================================================================
+  // 2. Command & Code Injection
+  // =========================================================================
+  {
+    id: SECURITY_RULE_IDS.CHILD_PROCESS_EXEC,
+    ruleName: "child_process_exec",
+    category: "command-injection",
+    cwe: "CWE-78",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => hasExt(p, JS_EXTS),
+    regex: /\b(?:child_process\.exec|execSync)\s*\(\s*(?:`[^`]*\$\{|["'][^"'\n]*["']\s*\+|[a-zA-Z_$][\w$.]*\s*[,)])/u,
+    fixHint: "\u907F\u514D\u5411 `exec`/`execSync` \u4F20\u5165\u52A8\u6001\u547D\u4EE4\u5B57\u7B26\u4E32\uFF0C\u6539\u7528 `execFile` / `execFileSync` / `spawn` \u53C2\u6570\u6570\u7EC4\u907F\u514D shell \u6CE8\u5165\u3002"
+  },
+  {
+    id: SECURITY_RULE_IDS.NEW_FUNCTION_INJECTION,
+    ruleName: "new_function_injection",
+    category: "code-injection",
+    cwe: "CWE-95",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => hasExt(p, JS_EXTS),
+    regex: /\bnew\s+Function(?:Constructor|Ctor)?(?![\w$])\s*\(/u,
+    // craft-sec-ok: security rule fixHint documentation literal
+    fixHint: "\u7981\u6B62\u4F7F\u7528 `new Function(...)` \u52A8\u6001\u6267\u884C\u5B57\u7B26\u4E32\u4EE3\u7801\u3002\u6539\u7528\u663E\u5F0F\u6620\u5C04\u8868\u3001\u5C5E\u6027\u67E5\u8868\u6216\u5B89\u5168\u8868\u8FBE\u5F0F\u89E3\u6790\u5668\u3002"
+  },
+  {
+    id: SECURITY_RULE_IDS.EVAL_INJECTION,
+    ruleName: "eval_injection",
+    category: "code-injection",
+    cwe: "CWE-95",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => !hasExt(p, DOC_EXTS),
+    regex: /(?<![a-zA-Z0-9_.$])eval\s*\(/u,
+    // craft-sec-ok: security rule fixHint documentation literal
+    fixHint: "\u7981\u6B62\u4F7F\u7528 `eval(...)`\u3002\u6570\u636E\u89E3\u6790\u6539\u7528 `JSON.parse()` / `ast.literal_eval()`\u3002"
+  },
+  {
+    id: SECURITY_RULE_IDS.OS_SYSTEM_INJECTION,
+    ruleName: "os_system_injection",
+    category: "command-injection",
+    cwe: "CWE-78",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => hasExt(p, PY_EXTS),
+    regex: /\bos\.system\s*\(/u,
+    fixHint: "\u7981\u6B62\u4F7F\u7528 `os.system()`\uFF0C\u6539\u7528 `subprocess.run([...], check=True)` \u53C2\u6570\u5217\u8868\u5F62\u5F0F\uFF08\u4E0D\u542F\u7528 shell\uFF09\u3002"
+  },
+  {
+    id: SECURITY_RULE_IDS.PYTHON_SUBPROCESS_SHELL,
+    ruleName: "python_subprocess_shell",
+    category: "command-injection",
+    cwe: "CWE-78",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => hasExt(p, PY_EXTS),
+    regex: /\bsubprocess\.(?:run|call|Popen|check_output|check_call)\s*\([^)]*\bshell\s*=\s*True\b/u,
+    fixHint: "\u79FB\u9664 `shell=True`\uFF0C\u5C06\u547D\u4EE4\u4E0E\u53C2\u6570\u62C6\u4E3A\u5217\u8868\u4F20\u5165 `subprocess.run([cmd, arg1, ...])`\u3002"
+  },
+  {
+    id: SECURITY_RULE_IDS.GO_EXEC_SHELL_INJECTION,
+    ruleName: "go_exec_shell_injection",
+    category: "command-injection",
+    cwe: "CWE-78",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => hasExt(p, GO_EXTS),
+    regex: /\bexec\.Command(?:Context)?\s*\([^)]*"(?:sh|bash|\/bin\/sh|\/bin\/bash)"/u,
+    fixHint: '\u7981\u6B62\u901A\u8FC7 `exec.Command("sh", "-c", ...)` \u62FC\u63A5 shell \u547D\u4EE4\uFF0C\u76F4\u63A5\u4F20\u53EF\u6267\u884C\u6587\u4EF6\u4E0E\u72EC\u7ACB\u53C2\u6570\u3002'
+  },
+  {
+    id: SECURITY_RULE_IDS.GITHUB_ACTIONS_INJECTION,
+    ruleName: "github_actions_workflow",
+    category: "ci-injection",
+    cwe: "CWE-78",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => /(?:^|\/)\.github\/workflows\/[^/]+\.ya?ml$/iu.test(p),
+    regex: /run:\s*[^\n]*\$\{\{\s*github\.event\.(?:issue|pull_request|comment|review|commits|head_commit|client_payload|pages)\b/iu,
+    fixHint: '\u4E0D\u8981\u5728 GitHub Actions `run:` \u4E2D\u76F4\u63A5\u63D2\u503C\u4E0D\u53EF\u4FE1\u4E8B\u4EF6\u5B57\u6BB5\uFF0C\u5148\u901A\u8FC7 `env:` \u7ED1\u5B9A\u73AF\u5883\u53D8\u91CF\u518D\u4EE5\u53CC\u5F15\u53F7\u5F15\u7528 `"$VAR"`\u3002'
+  },
+  // =========================================================================
+  // 3. XSS Sinks
+  // =========================================================================
+  {
+    id: SECURITY_RULE_IDS.REACT_DANGEROUSLY_SET_HTML,
+    ruleName: "react_dangerously_set_html",
+    category: "xss",
+    cwe: "CWE-79",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => hasExt(p, JS_EXTS),
+    regex: /\bdangerouslySetInnerHTML\b/u,
+    fixHint: "\u907F\u514D `dangerouslySetInnerHTML`\uFF1B\u82E5\u786E\u9700\u6E32\u67D3\u5BCC\u6587\u672C\uFF0C\u5FC5\u987B\u5148\u7ECF DOMPurify \u6E05\u6D17\u5E76\u9644\u5E26 `craft-sec-ok: sanitized via DOMPurify`\u3002"
+  },
+  {
+    id: SECURITY_RULE_IDS.DOM_XSS_SINK,
+    ruleName: "dom_xss_sink",
+    category: "xss",
+    cwe: "CWE-79",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => hasExt(p, JS_EXTS),
+    regex: /\bdocument\.write\s*\(|\.(?:innerHTML|outerHTML)\s*=(?!=)|\.insertAdjacentHTML\s*\(/u,
+    fixHint: "\u907F\u514D `innerHTML`/`outerHTML`/`document.write`/`insertAdjacentHTML`\uFF0C\u6539\u7528 `textContent`\u3001`createElement` \u6216 DOMPurify \u6E05\u6D17\u540E\u5199\u5165\u3002"
+  },
+  // =========================================================================
+  // 4. Deserialization & XXE
+  // =========================================================================
+  {
+    id: SECURITY_RULE_IDS.PICKLE_DESERIALIZATION,
+    ruleName: "pickle_deserialization",
+    category: "deserialization",
+    cwe: "CWE-502",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => hasExt(p, PY_EXTS),
+    regex: /(?<![a-zA-Z0-9_])(?:pickle|cPickle|cloudpickle|dill|marshal)\.(?:loads?|Unpickler)\b|\bshelve\.open\s*\(|\bjoblib\.load\s*\(|\b(?:pd|pandas)\.read_pickle\s*\(|\b(?:np|numpy)\.load\s*\([^)]*\ballow_pickle\s*=\s*True/u,
+    fixHint: "\u7981\u6B62\u53CD\u5E8F\u5217\u5316\u4E0D\u53EF\u4FE1 pickle/marshal/shelve \u6570\u636E\uFF0C\u6539\u7528 JSON / msgspec / pydantic \u6821\u9A8C\u7ED3\u6784\u5316\u6570\u636E\u3002"
+  },
+  {
+    id: SECURITY_RULE_IDS.UNSAFE_YAML_LOAD,
+    ruleName: "unsafe_yaml_load",
+    category: "deserialization",
+    cwe: "CWE-502",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => hasExt(p, PY_EXTS),
+    regex: /\byaml\.unsafe_load\s*\(|\byaml\.load\s*\((?![^)\n]{0,120}\bC?SafeLoader\b)/u,
+    fixHint: "\u6539\u7528 `yaml.safe_load(...)` \u6216\u663E\u5F0F\u4F20\u5165 `Loader=yaml.SafeLoader`\u3002"
+  },
+  {
+    id: SECURITY_RULE_IDS.TORCH_UNSAFE_LOAD,
+    ruleName: "torch_unsafe_load",
+    category: "deserialization",
+    cwe: "CWE-502",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => hasExt(p, PY_EXTS),
+    regex: /\btorch\.load\s*\((?![^)\n]{0,200}\bweights_only\s*=\s*True\b)/u,
+    fixHint: "\u8C03\u7528 `torch.load(..., weights_only=True)` \u9632\u6B62\u4EFB\u610F\u4EE3\u7801\u53CD\u5E8F\u5217\u5316\u6267\u884C\u3002"
+  },
+  {
+    id: SECURITY_RULE_IDS.XML_UNSAFE_PARSE,
+    ruleName: "xml_unsafe_parse",
+    category: "xxe",
+    cwe: "CWE-611",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => hasExt(p, PY_EXTS),
+    regex: /\b(?:xml\.etree\.ElementTree|ElementTree|ET)\.(?:parse|fromstring|XML)\s*\(|\bminidom\.(?:parse|parseString)\s*\(|\bxml\.sax\.(?:parse|make_parser)\s*\(/u,
+    fixHint: "Python \u6807\u51C6\u5E93 XML \u89E3\u6790\u5668\u9ED8\u8BA4\u6613\u53D7 XXE \u653B\u51FB\uFF0C\u6539\u7528 `defusedxml.ElementTree`\u3002"
+  },
+  // =========================================================================
+  // 5. Weak Crypto & Disabled TLS Verification
+  // =========================================================================
+  {
+    id: SECURITY_RULE_IDS.WEAK_CRYPTO_CIPHER,
+    ruleName: "weak_crypto_cipher",
+    category: "weak-crypto",
+    cwe: "CWE-327",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => !hasExt(p, DOC_EXTS),
+    regex: /\bcrypto\.(?:createCipher|createDecipher)\s*\(|\bAES\.MODE_ECB\b|\bmodes\.ECB\s*\(|["']aes-\d+-ecb["']/u,
+    fixHint: "\u6539\u7528 `crypto.createCipheriv` \u914D\u5408 AES-256-GCM \u6216 AES-CBC+HMAC\uFF0C\u7981\u6B62\u65E0 IV \u52A0\u5BC6\u548C ECB \u6A21\u5F0F\u3002"
+  },
+  {
+    id: SECURITY_RULE_IDS.TLS_VERIFICATION_DISABLED,
+    ruleName: "tls_verification_disabled",
+    category: "tls-bypass",
+    cwe: "CWE-295",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => !hasExt(p, DOC_EXTS),
+    regex: /\bverify\s*=\s*False\b|\brejectUnauthorized\s*:\s*false\b|\bInsecureSkipVerify\s*:\s*true\b|\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*["']?0\b|\bssl\._create_unverified_context\b|\bcheck_hostname\s*=\s*False\b/u,
+    fixHint: "\u7981\u6B62\u5173\u95ED TLS \u8BC1\u4E66\u6821\u9A8C\uFF08\u6613\u53D7 MITM \u653B\u51FB\uFF09\u3002\u6D4B\u8BD5/\u81EA\u7B7E\u8BC1\u4E66\u5E94\u901A\u8FC7\u4FE1\u4EFB CA \u8BC1\u4E66\u5E93\u914D\u7F6E\u3002"
+  },
+  // =========================================================================
+  // 6. RDS / DBProxy Production Redlines
+  // =========================================================================
+  {
+    id: SECURITY_RULE_IDS.DB_OFFLINE_ACCOUNT_OL,
+    ruleName: "db_offline_account_ol",
+    category: "rds-dbproxy",
+    cwe: "CWE-284",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => !/\.(?:md|mdx|txt|rst)$/iu.test(p),
+    regex: /(?:(?:mysql|jdbc:mysql|postgres|dsn|url|user|username|db_user)\b[^\n]{0,30}[:=\/]\s*["']?ol_[a-z0-9_]{2,})/iu,
+    fixHint: "RDS \u89C4\u8303\u7981\u6B62\u7EBF\u4E0A\u670D\u52A1\u4F7F\u7528 `ol_` \u5F00\u5934\u7684\u79BB\u7EBF\u53EA\u8BFB\u5E93\u8D26\u53F7\u3002\u8BF7\u6539\u7528\u7EBF\u4E0A\u96C6\u7FA4\u6B63\u5F0F\u8D26\u53F7\u914D\u7F6E\u3002"
+  },
+  {
+    id: SECURITY_RULE_IDS.DB_SET_AUTOCOMMIT_ZERO,
+    ruleName: "db_set_autocommit_zero",
+    category: "rds-dbproxy",
+    cwe: "CWE-362",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => !hasExt(p, DOC_EXTS),
+    excludeLineRe: /(?:禁止|forbid|disallow|avoid|prohibit|instead\s+of|fixHint\s*:|message\s*:|`SET\s+autocommit=0`)/iu,
+    regex: /\bSET\s+(?:(?:SESSION|GLOBAL|@@)\s*)?autocommit\s*=\s*(?:0|OFF|FALSE)\b/iu,
+    fixHint: "DBProxy \u89C4\u8303\u7981\u6B62\u4F7F\u7528 `SET autocommit=0` \u5F00\u542F\u4E8B\u52A1\uFF0C\u8BF7\u6539\u7528 `START TRANSACTION` / `BEGIN` \u914D\u5408 `COMMIT` / `ROLLBACK`\u3002"
+  },
+  {
+    id: SECURITY_RULE_IDS.DB_UNSAFE_REPLACE_INTO,
+    ruleName: "db_unsafe_replace_into",
+    category: "rds-dbproxy",
+    cwe: "CWE-662",
+    severity: "HIGH",
+    action: "block",
+    pathFilter: (p) => !hasExt(p, DOC_EXTS),
+    regex: /\bREPLACE\s+(?:LOW_PRIORITY\s+|DELAYED\s+)?INTO\s+[`a-zA-Z_]/iu,
+    fixHint: "RDS \u89C4\u8303\u7981\u6B62\u4F7F\u7528 `REPLACE INTO`\uFF08\u9501\u7C92\u5EA6\u5927\u4E14\u6613\u5F15\u53D1\u6B7B\u9501/\u4ECE\u5E93\u590D\u5236\u53D8\u6162\uFF09\uFF0C\u8BF7\u6539\u7528 `INSERT ... ON DUPLICATE KEY UPDATE` \u6216\u5148\u67E5\u540E `INSERT`/`UPDATE`\u3002"
+  }
+];
+{
+  const expectedIds = new Set(Object.values(SECURITY_RULE_IDS));
+  const actualIds = new Set(BUILTIN_SECURITY_PATTERNS.map((p) => p.id));
+  if (expectedIds.size !== actualIds.size || [...expectedIds].some((id) => !actualIds.has(id))) {
+    throw new Error("SECURITY_RULE_IDS out of sync with BUILTIN_SECURITY_PATTERNS");
+  }
+}
+function isRegularNonSymlinkFile(filePath) {
+  try {
+    const stat = fs2.lstatSync(filePath);
+    return stat.isFile() && !stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+function isNonSymlinkDir(dirPath) {
+  try {
+    const stat = fs2.lstatSync(dirPath);
+    return stat.isDirectory() && !stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+function loadProjectSecurityRules(repoRoot) {
+  if (!repoRoot) return [];
+  const craftDir = path2.join(repoRoot, ".craft");
+  if (!isNonSymlinkDir(craftDir)) return [];
+  const candidateFiles = [];
+  const singleFile = path2.join(craftDir, "security-rules.md");
+  if (isRegularNonSymlinkFile(singleFile)) candidateFiles.push(singleFile);
+  const rulesDir = path2.join(craftDir, "security-rules");
+  if (isNonSymlinkDir(rulesDir)) {
+    for (const entry of fs2.readdirSync(rulesDir).sort()) {
+      if (!entry.endsWith(".md")) continue;
+      const full = path2.join(rulesDir, entry);
+      if (isRegularNonSymlinkFile(full)) candidateFiles.push(full);
+    }
+  }
+  const parsed = [];
+  for (const file of candidateFiles) {
+    const raw = fs2.readFileSync(file, "utf8");
+    const blocks = raw.split(/\n(?=---\s*\n\s*name\s*:)/u);
+    for (const block of blocks) {
+      const m = /^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/u.exec(block.trim());
+      if (!m) continue;
+      const fm = m[1];
+      const body = m[2].trim();
+      const field = (key) => {
+        const rx = new RegExp(`^${key}\\s*:\\s*(.+)$`, "mu");
+        const hit = rx.exec(fm);
+        return hit ? hit[1].trim().replace(/^["']|["']$/gu, "") : "";
+      };
+      const enabled = field("enabled");
+      if (enabled && enabled.toLowerCase() === "false") continue;
+      const name = field("name") || path2.basename(file, ".md");
+      const pattern = field("pattern");
+      if (!pattern) continue;
+      let regex;
+      try {
+        regex = new RegExp(pattern, "u");
+      } catch {
+        continue;
+      }
+      const pathPattern = field("path_pattern");
+      let pathRegex = null;
+      if (pathPattern) {
+        try {
+          pathRegex = new RegExp(pathPattern, "u");
+        } catch {
+          pathRegex = null;
+        }
+      }
+      const action = field("action").toLowerCase() === "warn" ? "warn" : "block";
+      const severity = (field("severity") || "HIGH").toUpperCase();
+      parsed.push({
+        id: 0,
+        ruleName: `custom:${name}`,
+        category: field("category") || "custom-policy",
+        cwe: field("cwe") || "CWE-20",
+        severity,
+        action,
+        pathFilter: pathRegex ? (p) => pathRegex.test(p) : () => true,
+        regex,
+        fixHint: body || `\u547D\u4E2D\u81EA\u5B9A\u4E49\u5B89\u5168\u89C4\u5219 ${name}\uFF0C\u8BF7\u6309\u9879\u76EE\u5B89\u5168\u89C4\u8303\u4FEE\u590D\u3002`
+      });
+    }
+  }
+  return parsed;
+}
+function loadSecurityGuidance(repoRoot, options = {}) {
+  const home = options.homeDir || process.env.HOME || os2.homedir();
+  const maxBytes = options.maxBytes ?? MAX_GUIDANCE_BYTES;
+  const sources = [];
+  const userCraftDir = path2.join(home, ".craft_data");
+  const userFile = path2.join(userCraftDir, "security-guidance.md");
+  if (isNonSymlinkDir(userCraftDir) && isRegularNonSymlinkFile(userFile)) {
+    sources.push({ scope: "user", path: userFile });
+  }
+  if (repoRoot) {
+    const projCraftDir = path2.join(repoRoot, ".craft");
+    if (isNonSymlinkDir(projCraftDir)) {
+      for (const [scope, name] of [
+        ["project", "security-guidance.md"],
+        ["local", "security-guidance.local.md"]
+      ]) {
+        const full = path2.join(projCraftDir, name);
+        if (isRegularNonSymlinkFile(full)) sources.push({ scope, path: full });
+      }
+    }
+  }
+  const loaded = [];
+  let combined = "";
+  let truncated = false;
+  for (const src of sources) {
+    const content = fs2.readFileSync(src.path, "utf8").trim();
+    if (!content) continue;
+    const section = `[${src.scope}]
+${content}
+`;
+    const next = combined ? `${combined}
+${section}` : section;
+    if (Buffer.byteLength(next, "utf8") > maxBytes) {
+      const remaining = maxBytes - Buffer.byteLength(combined, "utf8");
+      if (remaining > 32) {
+        const slice = Buffer.from(section, "utf8").subarray(0, remaining).toString("utf8").replace(/\uFFFD$/u, "");
+        combined = combined ? `${combined}
+${slice}` : slice;
+      }
+      truncated = true;
+      loaded.push({ ...src, truncated: true });
+      break;
+    }
+    combined = next;
+    loaded.push({ ...src, truncated: false });
+  }
+  return { text: combined.trim(), sources: loaded, truncated };
+}
+function lineNumberAt(content, index) {
+  let line = 1;
+  for (let i = 0; i < index && i < content.length; i += 1) {
+    if (content.charCodeAt(i) === 10) line += 1;
+  }
+  return line;
+}
+function isLineExempt(lines, lineNo) {
+  const cur = lines[lineNo - 1] || "";
+  const prev = lineNo >= 2 ? lines[lineNo - 2] || "" : "";
+  return INLINE_EXEMPT_RE.test(cur) || INLINE_EXEMPT_RE.test(prev);
+}
+function scanContentForSecurity(relPath, content, options = {}) {
+  const normalizedPath = String(relPath || "").replace(/\\/gu, "/");
+  if (!normalizedPath || typeof content !== "string" || !content.trim()) return [];
+  if (!options.includeTests && TEST_OR_FIXTURE_RE.test(normalizedPath)) return [];
+  const customRules = options.customRules ?? loadProjectSecurityRules(options.repoRoot);
+  const rules = [...BUILTIN_SECURITY_PATTERNS, ...customRules];
+  const lines = content.split(/\r?\n/u);
+  const findings = [];
+  for (const rule of rules) {
+    if (rule.pathFilter && !rule.pathFilter(normalizedPath)) continue;
+    const globalRe = new RegExp(rule.regex.source, rule.regex.flags.includes("g") ? rule.regex.flags : `${rule.regex.flags}g`);
+    let match;
+    while ((match = globalRe.exec(content)) !== null) {
+      const line = lineNumberAt(content, match.index);
+      const rawLine = lines[line - 1] || "";
+      if (!isLineExempt(lines, line) && !(rule.excludeLineRe && rule.excludeLineRe.test(rawLine))) {
+        findings.push({
+          ruleId: rule.id,
+          ruleName: rule.ruleName,
+          category: rule.category,
+          cwe: rule.cwe,
+          severity: rule.severity,
+          action: rule.action,
+          file: normalizedPath,
+          line,
+          snippet: rawLine.trim().slice(0, 180),
+          fixHint: rule.fixHint
+        });
+      }
+      if (match[0].length === 0) globalRe.lastIndex += 1;
+    }
+  }
+  return findings;
+}
+function scanDiffForSecurity(diffText, options = {}) {
+  const findings = [];
+  let currentFile = "";
+  let currentLine = 0;
+  let hunkLines = [];
+  let hunkStart = 1;
+  const flushHunk = () => {
+    if (!currentFile || hunkLines.length === 0) return;
+    const joined = hunkLines.map((item) => item.text).join("\n");
+    const raw = scanContentForSecurity(currentFile, joined, options);
+    for (const f of raw) {
+      const mapped = hunkLines[f.line - 1];
+      findings.push({ ...f, line: mapped ? mapped.lineNo : hunkStart + f.line - 1 });
+    }
+    hunkLines = [];
+  };
+  for (const line of String(diffText || "").split(/\r?\n/u)) {
+    if (line.startsWith("diff --git ")) {
+      flushHunk();
+      const m = /\bb\/(.+)$/u.exec(line);
+      currentFile = m ? m[1].trim() : "";
+      currentLine = 0;
+      continue;
+    }
+    if (line.startsWith("+++ b/")) {
+      currentFile = line.slice(6).trim();
+      continue;
+    }
+    if (line.startsWith("@@ ")) {
+      flushHunk();
+      const m = /\+(\d+)/u.exec(line);
+      currentLine = m ? Number(m[1]) : 1;
+      hunkStart = currentLine;
+      continue;
+    }
+    if (line.startsWith("+") && !line.startsWith("+++")) {
+      hunkLines.push({ lineNo: currentLine, text: line.slice(1) });
+      currentLine += 1;
+    } else if (line.startsWith(" ")) {
+      currentLine += 1;
+    }
+  }
+  flushHunk();
+  return findings;
+}
+function classifySqliSeverity({
+  readOnly = false,
+  hasSensitiveTables = false,
+  requiresAuth = false,
+  exposesOtherUserTokens = false,
+  hurdles = 0
+} = {}) {
+  const extraHurdles = Number(hurdles) || 0;
+  if (!requiresAuth && hasSensitiveTables && extraHurdles === 0) return "CRITICAL";
+  if (requiresAuth && exposesOtherUserTokens && extraHurdles === 0) return "HIGH";
+  if (readOnly && extraHurdles >= 2) return "MEDIUM";
+  if (extraHurdles >= 2) return "MEDIUM";
+  return "HIGH";
+}
+function tallyVerifierVotes(finding, votes = []) {
+  if (!Array.isArray(votes) || votes.length === 0) {
+    return { verdict: "FALSE_POSITIVE", status: "unverified", reason: "no verifier votes supplied", yesVotes: 0, totalVotes: 0 };
+  }
+  let yesVotes = 0;
+  let noVotes = 0;
+  let unreadable = 0;
+  const normalizedVotes = [];
+  for (const vote of votes) {
+    if (vote?.verdict === "COULD_NOT_READ") {
+      unreadable += 1;
+      normalizedVotes.push({ lens: vote.lens || "unknown", accepted: false, verdict: "COULD_NOT_READ" });
+      continue;
+    }
+    const q = vote?.answers || {};
+    const allFourYes = q.present === true && q.ships === true && q.reachable === true && q.gain === true;
+    const hasCitation = typeof vote?.citation === "string" && /[^:\s]+:\d+/u.test(vote.citation);
+    const confirmed2 = allFourYes && hasCitation && vote?.verdict === "TRUE_POSITIVE";
+    if (confirmed2) yesVotes += 1;
+    else noVotes += 1;
+    normalizedVotes.push({
+      lens: vote?.lens || "unknown",
+      accepted: confirmed2,
+      verdict: confirmed2 ? "TRUE_POSITIVE" : "FALSE_POSITIVE",
+      missingCitation: allFourYes && !hasCitation
+    });
+  }
+  const decided = yesVotes + noVotes;
+  if (decided === 0) {
+    return { verdict: "UNVERIFIED", status: "unverified", reason: "all verifiers reported COULD_NOT_READ", yesVotes, totalVotes: votes.length, votes: normalizedVotes };
+  }
+  const confirmed = yesVotes > noVotes;
+  let severity = finding?.severity || "HIGH";
+  if (confirmed && finding?.category === "sql-injection" && finding?.sqliContext) {
+    severity = classifySqliSeverity(finding.sqliContext);
+  }
+  return {
+    verdict: confirmed ? "TRUE_POSITIVE" : "FALSE_POSITIVE",
+    status: unreadable > 0 ? "partial" : "verified",
+    severity,
+    yesVotes,
+    noVotes,
+    unreadable,
+    totalVotes: votes.length,
+    votes: normalizedVotes
+  };
+}
+function toSarif(findings, { toolName = "craft-security", version = "0.31.0" } = {}) {
+  const ruleMap = /* @__PURE__ */ new Map();
+  for (const f of findings) {
+    if (!ruleMap.has(f.ruleName)) {
+      ruleMap.set(f.ruleName, {
+        id: f.ruleName,
+        name: f.ruleName,
+        shortDescription: { text: `${f.category} (${f.cwe || "security"})` },
+        fullDescription: { text: f.fixHint || f.ruleName },
+        properties: { tags: ["security", f.category, ...f.cwe ? [f.cwe] : []] }
+      });
+    }
+  }
+  const levelOf = (sev) => sev === "CRITICAL" || sev === "HIGH" ? "error" : sev === "MEDIUM" ? "warning" : "note";
+  return {
+    $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+    version: "2.1.0",
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: toolName,
+            version,
+            rules: [...ruleMap.values()]
+          }
+        },
+        results: findings.map((f) => ({
+          ruleId: f.ruleName,
+          level: levelOf(f.severity),
+          message: { text: `${f.category} [${f.cwe || "SEC"}]: ${f.fixHint}` },
+          locations: [
+            {
+              physicalLocation: {
+                artifactLocation: { uri: f.file },
+                region: { startLine: Math.max(1, Number(f.line) || 1) }
+              }
+            }
+          ],
+          properties: {
+            severity: f.severity,
+            action: f.action,
+            cwe: f.cwe || null
+          }
+        }))
+      }
+    ]
+  };
+}
+
+// craft-super-code/scripts/craft-security.mjs
+var REPORT_REDACTION_RULES = enabledBuiltinRules("phone,email,api_key,password,jwt,private_key");
+var SKIP_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", "dist", "build", "vendor", ".craft", ".super-code", ".scratch", "coverage", "target"]);
+var MAX_SCAN_FILE_BYTES = 512 * 1024;
+function redactReportText(text) {
+  const sanitizer = new Sanitizer(REPORT_REDACTION_RULES, (name) => `[REDACTED_${name.toUpperCase()}]`);
+  return { text: sanitizer.text(String(text || "")), count: sanitizer.count };
+}
+function redactFinding(finding) {
+  return {
+    ...finding,
+    snippet: redactReportText(finding.snippet).text
+  };
+}
+function parseSecurityArgs(argv) {
+  const args = {
+    cmd: argv[0] && !argv[0].startsWith("-") ? argv[0] : "scan-changes",
+    root: process.cwd(),
+    base: null,
+    staged: false,
+    scope: [],
+    includeTests: false,
+    sarif: null,
+    reportDir: null,
+    findingJson: null,
+    votesJson: null,
+    json: false,
+    help: false
+  };
+  const startIdx = argv[0] && !argv[0].startsWith("-") ? 1 : 0;
+  for (let i = startIdx; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--root") args.root = argv[++i] || "";
+    else if (arg === "--base") args.base = argv[++i] || "";
+    else if (arg === "--staged") args.staged = true;
+    else if (arg === "--scope") args.scope = String(argv[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
+    else if (arg === "--include-tests") args.includeTests = true;
+    else if (arg === "--sarif") args.sarif = argv[++i] || "";
+    else if (arg === "--report-dir") args.reportDir = argv[++i] || "";
+    else if (arg === "--finding") args.findingJson = argv[++i] || "";
+    else if (arg === "--votes") args.votesJson = argv[++i] || "";
+    else if (arg === "--json") args.json = true;
+    else if (arg === "--help" || arg === "-h") args.help = true;
+    else throw new Error(`unknown option: ${arg}`);
+  }
+  if (args.staged && args.base) throw new Error("--base and --staged are mutually exclusive");
+  return args;
+}
+function runGit(repoRoot, gitArgs) {
+  return spawnSync("git", gitArgs, {
+    cwd: repoRoot,
+    encoding: "utf8",
+    maxBuffer: 8 * 1024 * 1024,
+    windowsHide: true,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL ?? "/dev/null" }
+  });
+}
+function listUntrackedFiles(repoRoot) {
+  const res = runGit(repoRoot, ["ls-files", "--others", "--exclude-standard"]);
+  if (res.status !== 0) return [];
+  return res.stdout.split(/\r?\n/u).map((s) => s.trim()).filter(Boolean);
+}
+function scanChanges(repoRoot, options = {}) {
+  const gitArgs = ["diff", "--unified=1", "--find-renames"];
+  if (options.staged) gitArgs.push("--staged");
+  else if (options.base) gitArgs.push(`${options.base}...HEAD`);
+  else gitArgs.push("HEAD");
+  let diffText = "";
+  const diffRes = runGit(repoRoot, gitArgs);
+  if (diffRes.status === 0) {
+    diffText = diffRes.stdout || "";
+  } else if (!options.staged && !options.base) {
+    const fallback = runGit(repoRoot, ["diff", "--unified=1"]);
+    if (fallback.status === 0) diffText = fallback.stdout || "";
+  }
+  const findings = scanDiffForSecurity(diffText, { repoRoot, includeTests: options.includeTests });
+  if (!options.staged && !options.base) {
+    for (const rel of listUntrackedFiles(repoRoot)) {
+      const full = path3.join(repoRoot, rel);
+      try {
+        const stat = fs3.lstatSync(full);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_SCAN_FILE_BYTES) continue;
+        const content = fs3.readFileSync(full, "utf8");
+        findings.push(...scanContentForSecurity(rel, content, { repoRoot, includeTests: options.includeTests }));
+      } catch {
+      }
+    }
+  }
+  return findings.map(redactFinding);
+}
+function walkFiles(baseDir, relPrefix, out) {
+  for (const entry of fs3.readdirSync(baseDir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
+    if (entry.isDirectory()) {
+      if (SKIP_DIRS.has(entry.name)) continue;
+      walkFiles(path3.join(baseDir, entry.name), relPrefix ? `${relPrefix}/${entry.name}` : entry.name, out);
+    } else if (entry.isFile()) {
+      out.push(relPrefix ? `${relPrefix}/${entry.name}` : entry.name);
+    }
+  }
+}
+function scanCodebase(repoRoot, options = {}) {
+  const roots = Array.isArray(options.scope) && options.scope.length > 0 ? options.scope : ["."];
+  const relFiles = [];
+  for (const s of roots) {
+    const target = path3.resolve(repoRoot, s);
+    if (!fs3.existsSync(target)) continue;
+    const stat = fs3.lstatSync(target);
+    if (stat.isSymbolicLink()) continue;
+    if (stat.isFile()) {
+      relFiles.push(path3.relative(repoRoot, target).replace(/\\/gu, "/"));
+    } else if (stat.isDirectory()) {
+      const prefix = path3.relative(repoRoot, target).replace(/\\/gu, "/");
+      walkFiles(target, prefix === "." ? "" : prefix, relFiles);
+    }
+  }
+  const findings = [];
+  for (const rel of relFiles) {
+    const full = path3.join(repoRoot, rel);
+    try {
+      const stat = fs3.lstatSync(full);
+      if (stat.size > MAX_SCAN_FILE_BYTES) continue;
+      const content = fs3.readFileSync(full, "utf8");
+      if (content.includes("\0")) continue;
+      findings.push(...scanContentForSecurity(rel, content, { repoRoot, includeTests: options.includeTests }));
+    } catch {
+    }
+  }
+  return { filesScanned: relFiles.length, findings: findings.map(redactFinding) };
+}
+function writeSecurityArtifacts(reportDir, findings, meta = {}) {
+  fs3.mkdirSync(reportDir, { recursive: true });
+  fs3.writeFileSync(path3.join(reportDir, ".gitignore"), "*\n", "utf8");
+  const sarif = toSarif(findings);
+  const sarifPath = path3.join(reportDir, "CRAFT-SECURITY-RESULTS.sarif");
+  const jsonlPath = path3.join(reportDir, "CRAFT-SECURITY-RESULTS.jsonl");
+  const mdPath = path3.join(reportDir, "CRAFT-SECURITY-RESULTS.md");
+  const stampPath = path3.join(reportDir, "revision-stamp.json");
+  const mdLines = [
+    "# Craft Security Scan Report",
+    "",
+    `- Mode: ${meta.mode || "scan-changes"}`,
+    `- Generated: ${(/* @__PURE__ */ new Date()).toISOString()}`,
+    `- Findings: ${findings.length} (blocking: ${findings.filter((f) => f.action === "block").length})`,
+    "",
+    findings.length === 0 ? "No security findings detected." : findings.map((f, idx) => `${idx + 1}. **[${f.severity}] ${f.ruleName}** (${f.cwe}) \u2014 \`${f.file}:${f.line}\`
+   - Snippet: \`${f.snippet}\`
+   - Fix: ${f.fixHint}`).join("\n"),
+    ""
+  ];
+  fs3.writeFileSync(sarifPath, `${redactReportText(JSON.stringify(sarif, null, 2)).text}
+`, "utf8");
+  fs3.writeFileSync(jsonlPath, findings.map((f) => redactReportText(JSON.stringify(f)).text).join("\n") + (findings.length ? "\n" : ""), "utf8");
+  fs3.writeFileSync(mdPath, `${redactReportText(mdLines.join("\n")).text}
+`, "utf8");
+  fs3.writeFileSync(stampPath, `${JSON.stringify({ schema: "super-code.security-stamp.v1", at: (/* @__PURE__ */ new Date()).toISOString(), ...meta, totalFindings: findings.length }, null, 2)}
+`, "utf8");
+  return { reportDir, mdPath, jsonlPath, sarifPath, stampPath };
+}
+function formatTextResult(mode, findings, extra = {}) {
+  const blocking = findings.filter((f) => f.action === "block").length;
+  if (findings.length === 0) {
+    return `SECURITY PASS | ${mode} | 0 findings${extra.filesScanned !== void 0 ? ` (${extra.filesScanned} files)` : ""}`;
+  }
+  const header = `SECURITY ${blocking > 0 ? "FAIL" : "WARN"} | ${mode} | ${findings.length} finding(s) (${blocking} blocking)`;
+  const rows = findings.slice(0, 30).map((f) => `- [${f.severity}/${f.action}] ${f.ruleName} (${f.cwe}) ${f.file}:${f.line} \u2014 ${f.fixHint}`);
+  return [header, ...rows].join("\n");
+}
+function printHelp() {
+  return [
+    "Usage: craft-security <scan-changes|scan-codebase|verify-finding|guidance> [options]",
+    "",
+    "Options:",
+    "  --root <dir>          Target repository root (default: cwd)",
+    "  --base <ref>          Base git ref for scan-changes",
+    "  --staged              Scan staged git diff only",
+    "  --scope <a,b>         Comma-separated dirs/files for scan-codebase",
+    "  --include-tests       Include test/fixture paths in scan",
+    "  --sarif <file>        Write SARIF 2.1.0 output to file",
+    "  --report-dir <dir>    Write MD/JSONL/SARIF/stamp bundle with .gitignore",
+    "  --finding <json>      Candidate finding JSON (for verify-finding)",
+    "  --votes <json>        Verifier Panel votes JSON array (for verify-finding)",
+    "  --json                Print JSON output"
+  ].join("\n");
+}
+function runSecurityCli(argv = process.argv.slice(2), io = {}) {
+  const stdout = io.stdout || process.stdout;
+  const stderr = io.stderr || process.stderr;
+  let args;
+  try {
+    args = parseSecurityArgs(argv);
+  } catch (err) {
+    stderr.write(`craft-security error: ${err.message}
+`);
+    return 2;
+  }
+  if (args.help) {
+    stdout.write(`${printHelp()}
+`);
+    return 0;
+  }
+  const started = performance.now();
+  const repoRoot = path3.resolve(args.root);
+  if (args.cmd === "guidance") {
+    const res = loadSecurityGuidance(repoRoot);
+    stdout.write(args.json ? `${JSON.stringify(res, null, 2)}
+` : `${res.text || "(no security-guidance.md configured)"}
+`);
+    return 0;
+  }
+  if (args.cmd === "verify-finding") {
+    try {
+      const finding = JSON.parse(args.findingJson || "{}");
+      const votes = JSON.parse(args.votesJson || "[]");
+      const result = tallyVerifierVotes(finding, votes);
+      stdout.write(`${JSON.stringify(result, null, 2)}
+`);
+      return result.verdict === "TRUE_POSITIVE" ? 1 : 0;
+    } catch (err) {
+      stderr.write(`craft-security verify-finding error: ${err.message}
+`);
+      return 2;
+    }
+  }
+  let findings = [];
+  let filesScanned;
+  if (args.cmd === "scan-changes") {
+    findings = scanChanges(repoRoot, { base: args.base, staged: args.staged, includeTests: args.includeTests });
+  } else if (args.cmd === "scan-codebase") {
+    const res = scanCodebase(repoRoot, { scope: args.scope, includeTests: args.includeTests });
+    findings = res.findings;
+    filesScanned = res.filesScanned;
+  } else {
+    stderr.write(`craft-security error: unknown subcommand: ${args.cmd}
+`);
+    return 2;
+  }
+  let artifacts = null;
+  if (args.sarif) {
+    const sarifOut = path3.resolve(args.sarif);
+    fs3.mkdirSync(path3.dirname(sarifOut), { recursive: true });
+    fs3.writeFileSync(sarifOut, `${redactReportText(JSON.stringify(toSarif(findings), null, 2)).text}
+`, "utf8");
+  }
+  if (args.reportDir) {
+    artifacts = writeSecurityArtifacts(path3.resolve(args.reportDir), findings, { mode: args.cmd, filesScanned });
+  }
+  const blockingCount = findings.filter((f) => f.action === "block").length;
+  const payload = {
+    ok: blockingCount === 0,
+    mode: args.cmd,
+    totalFindings: findings.length,
+    blockingCount,
+    ...filesScanned !== void 0 ? { filesScanned } : {},
+    ...artifacts ? { artifacts } : {},
+    findings
+  };
+  recordTrace({
+    plugin: "craft-super-code",
+    cmd: `craft-security:${args.cmd}`,
+    outcome: blockingCount === 0 ? "ok" : "fail",
+    durationMs: performance.now() - started,
+    repoRoot,
+    metrics: { total_findings: findings.length, blocking: blockingCount }
+  });
+  stdout.write(args.json ? `${JSON.stringify(payload, null, 2)}
+` : `${formatTextResult(args.cmd, findings, { filesScanned })}
+`);
+  return blockingCount === 0 ? 0 : 1;
+}
+var invokedDirectly = Boolean(process.argv[1]) && fs3.existsSync(process.argv[1]) && fs3.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invokedDirectly) {
+  process.exitCode = runSecurityCli(process.argv.slice(2));
+}
+export {
+  parseSecurityArgs,
+  runSecurityCli,
+  scanChanges,
+  scanCodebase,
+  writeSecurityArtifacts
+};

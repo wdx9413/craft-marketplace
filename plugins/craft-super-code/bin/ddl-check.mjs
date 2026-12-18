@@ -5,6 +5,125 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+
+// ../../../craft-common/craft-common-base/dist/craft-config.js
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+function stripInlineComment(raw) {
+  let quote = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < raw.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote)
+        quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "#" && (i === 0 || /\s/u.test(raw[i - 1])))
+      return raw.slice(0, i).trimEnd();
+  }
+  return raw.trimEnd();
+}
+function parseScalar(raw) {
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed === "null" || trimmed === "~")
+    return null;
+  if (trimmed === "true")
+    return true;
+  if (trimmed === "false")
+    return false;
+  if (/^-?\d+(?:\.\d+)?$/u.test(trimmed))
+    return Number(trimmed);
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    const inner = trimmed.slice(1, -1);
+    return trimmed.startsWith('"') ? inner.replace(/\\(["\\])/gu, "$1") : inner;
+  }
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+    const body = trimmed.slice(1, -1).trim();
+    if (!body)
+      return [];
+    const parts = [];
+    let current = "";
+    let quote = null;
+    for (let i = 0; i < body.length; i += 1) {
+      const ch = body[i];
+      if (quote) {
+        current += ch;
+        if (ch === quote && body[i - 1] !== "\\")
+          quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        current += ch;
+        continue;
+      }
+      if (ch === ",") {
+        parts.push(current);
+        current = "";
+        continue;
+      }
+      current += ch;
+    }
+    parts.push(current);
+    return parts.map(parseScalar);
+  }
+  return trimmed;
+}
+function parseSimpleYaml(text) {
+  const lines = text.replace(/\r\n/gu, "\n").split("\n").map(stripInlineComment).filter((line) => line.trim().length > 0 && !line.trim().startsWith("#"));
+  const root = {};
+  const stack = [
+    { indent: -1, container: root }
+  ];
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx];
+    const indent = line.length - line.trimStart().length;
+    const trimmed = line.trim();
+    while (stack.length > 1 && indent <= stack[stack.length - 1].indent)
+      stack.pop();
+    const top = stack[stack.length - 1];
+    if (trimmed.startsWith("- ")) {
+      if (!Array.isArray(top.container))
+        throw new Error(`unexpected YAML list item at line ${idx + 1}`);
+      top.container.push(parseScalar(trimmed.slice(2)));
+      continue;
+    }
+    const colon = trimmed.indexOf(":");
+    if (colon <= 0)
+      throw new Error(`invalid YAML entry at line ${idx + 1}: ${trimmed}`);
+    const key = trimmed.slice(0, colon).trim();
+    const rest = trimmed.slice(colon + 1).trim();
+    if (Array.isArray(top.container))
+      throw new Error(`unexpected YAML mapping inside list at line ${idx + 1}`);
+    if (rest.length > 0) {
+      top.container[key] = parseScalar(rest);
+    } else {
+      const next = lines[idx + 1];
+      const nextTrimmed = next ? next.trim() : "";
+      const nextIndent = next ? next.length - next.trimStart().length : -1;
+      if (next && nextIndent > indent && nextTrimmed.startsWith("- ")) {
+        const arr = [];
+        top.container[key] = arr;
+        stack.push({ indent, container: arr, parentObj: top.container, key });
+      } else {
+        const child = {};
+        top.container[key] = child;
+        stack.push({ indent, container: child, parentObj: top.container, key });
+      }
+    }
+  }
+  return root;
+}
+
+// craft-super-code/scripts/ddl-check.mjs
 var UsageError = class extends Error {
 };
 var IoError = class extends Error {
@@ -26,6 +145,76 @@ var NULLABLE_TYPES = /* @__PURE__ */ new Set([
 ]);
 var BIGINT_ID_NAMES = /* @__PURE__ */ new Set(["cfrnid", "uid", "duid"]);
 var INT_ID_NAMES = /* @__PURE__ */ new Set(["funds_channl_id", "funds_source_id", "product_id"]);
+function isRegularNonSymlink(filePath) {
+  try {
+    const st = fs.lstatSync(filePath);
+    return st.isFile() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+function loadDdlRulesOverlay(root) {
+  const extraReserved = new Set(RESERVED_WORDS);
+  const extraBigint = new Set(BIGINT_ID_NAMES);
+  const extraInt = new Set(INT_ID_NAMES);
+  const extraPiiTerms = [];
+  let tablePrefixRequired = null;
+  const forbiddenPatterns = [];
+  for (const name of ["ddl-rules.yaml", "ddl-rules.local.yaml"]) {
+    const filePath = path.join(path.resolve(root), ".craft", name);
+    if (!isRegularNonSymlink(filePath)) continue;
+    let parsed;
+    try {
+      parsed = parseSimpleYaml(fs.readFileSync(filePath, "utf8"));
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object") continue;
+    if (Array.isArray(parsed.extraReservedWords)) {
+      for (const w of parsed.extraReservedWords) if (typeof w === "string" && w.trim()) extraReserved.add(w.trim().toLowerCase());
+    }
+    if (Array.isArray(parsed.extraBigintIdNames)) {
+      for (const w of parsed.extraBigintIdNames) if (typeof w === "string" && w.trim()) extraBigint.add(w.trim().toLowerCase());
+    }
+    if (Array.isArray(parsed.extraIntIdNames)) {
+      for (const w of parsed.extraIntIdNames) if (typeof w === "string" && w.trim()) extraInt.add(w.trim().toLowerCase());
+    }
+    if (Array.isArray(parsed.extraPiiColumns)) {
+      for (const w of parsed.extraPiiColumns) if (typeof w === "string" && w.trim()) extraPiiTerms.push(w.trim());
+    }
+    if (typeof parsed.tablePrefixRequired === "string" && parsed.tablePrefixRequired.trim()) {
+      tablePrefixRequired = parsed.tablePrefixRequired.trim();
+    }
+    if (parsed.forbiddenPatterns && typeof parsed.forbiddenPatterns === "object" && !Array.isArray(parsed.forbiddenPatterns)) {
+      for (const [ruleKey, spec] of Object.entries(parsed.forbiddenPatterns)) {
+        if (!spec || typeof spec !== "object" || typeof spec.pattern !== "string") continue;
+        try {
+          forbiddenPatterns.push({
+            rule: `custom.${ruleKey}`,
+            severity: spec.severity === "warning" ? "warning" : "error",
+            regex: new RegExp(spec.pattern, "iu"),
+            message: typeof spec.message === "string" && spec.message.trim() ? spec.message.trim() : `\u547D\u4E2D\u81EA\u5B9A\u4E49 DDL \u89C4\u5219 ${ruleKey}`
+          });
+        } catch {
+        }
+      }
+    }
+  }
+  let extraPiiRe = null;
+  if (extraPiiTerms.length > 0) {
+    const escaped = extraPiiTerms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
+    extraPiiRe = new RegExp(`(?:^|_)(?:${escaped.join("|")})(?:$|_)`, "iu");
+  }
+  let tablePrefixRe = null;
+  if (tablePrefixRequired) {
+    try {
+      tablePrefixRe = tablePrefixRequired.startsWith("^") ? new RegExp(tablePrefixRequired, "u") : new RegExp(`^${tablePrefixRequired.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}`, "u");
+    } catch {
+      tablePrefixRe = null;
+    }
+  }
+  return { extraReserved, extraBigint, extraInt, extraPiiRe, tablePrefixRequired, tablePrefixRe, forbiddenPatterns };
+}
 var IDENT = "`(?:[^`]|``)+`|[A-Za-z0-9_$]+";
 var TABLE_NAME_RE = new RegExp(`^(${IDENT})(?:\\s*\\.\\s*(${IDENT}))?`);
 var ALTER_TABLE_RE = new RegExp(
@@ -308,6 +497,13 @@ function displayPath(root, absPath) {
   if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) return rel.split(path.sep).join("/");
   return absPath.split(path.sep).join("/");
 }
+var PII_COLUMN_RE = /(?:^|_)(?:phone|mobile|tel|telephone|id_card|idcard|id_no|identity_no|passport|driver_license|work_card|badge_no|social_security|residence_permit|credit_no|bank_card|card_no|email)(?:$|_)/i;
+var PII_SAFE_SUFFIX_RE = /(?:_enc|_encrypted|_cipher|_hash|_mask|_digest|_hmac)$/i;
+var PII_SAFE_COMMENT_RE = /加密|密文|脱敏|哈希|hash|cipher|encrypt|mask|公司邮箱|corp/i;
+var CREATE_INDEX_RE = /^\s*CREATE\s+(?:(?:UNIQUE|FULLTEXT|SPATIAL)\s+)?INDEX\b/i;
+var SET_AUTOCOMMIT_ZERO_RE = /^\s*SET\s+(?:(?:SESSION|GLOBAL|@@)\s*)?autocommit\s*=\s*(?:0|OFF|FALSE)\b/i;
+var REPLACE_INTO_RE = /^\s*REPLACE\s+(?:LOW_PRIORITY\s+|DELAYED\s+)?INTO\b/i;
+var DELETE_OR_UPDATE_RE = /^\s*(DELETE\s+FROM|UPDATE)\b/i;
 function checkForbiddenObject(statement, file, ctx) {
   const create = statement.text.match(FORBIDDEN_CREATE_RE);
   if (create) {
@@ -318,6 +514,47 @@ function checkForbiddenObject(statement, file, ctx) {
       "object.forbidden",
       "error",
       `\u7981\u7528\u7684\u6570\u636E\u5E93\u5BF9\u8C61\uFF1ACREATE ${create[1].toUpperCase()}\uFF08\u7981\u7528\u89E6\u53D1\u5668\u3001\u5B58\u50A8\u8FC7\u7A0B\u3001\u51FD\u6570\u3001\u89C6\u56FE\u3001\u4E8B\u4EF6\uFF09`
+    );
+  }
+  if (CREATE_INDEX_RE.test(statement.text)) {
+    addViolation(
+      ctx,
+      file,
+      statement.startLine,
+      "index.create-syntax",
+      "error",
+      "DDL \u5DE5\u5355\u4E0D\u652F\u6301 CREATE INDEX \u8BED\u6CD5\uFF0C\u8BF7\u6539\u7528 ALTER TABLE <\u8868\u540D> ADD [UNIQUE] INDEX <\u7D22\u5F15\u540D> (...)"
+    );
+  }
+  if (SET_AUTOCOMMIT_ZERO_RE.test(statement.text)) {
+    addViolation(
+      ctx,
+      file,
+      statement.startLine,
+      "dbproxy.autocommit",
+      "error",
+      "DBProxy \u89C4\u8303\u7981\u6B62\u4F7F\u7528 SET autocommit=0 \u5F00\u542F\u4E8B\u52A1\uFF0C\u8BF7\u6539\u7528 START TRANSACTION / BEGIN \u4E0E COMMIT / ROLLBACK"
+    );
+  }
+  if (REPLACE_INTO_RE.test(statement.text)) {
+    addViolation(
+      ctx,
+      file,
+      statement.startLine,
+      "dml.replace-into",
+      "warning",
+      "REPLACE INTO \u9501\u7C92\u5EA6\u5927\u4E14\u6613\u5F15\u53D1\u6B7B\u9501/\u4E3B\u4ECE\u5EF6\u8FDF\uFF0C\u8BF7\u6539\u7528 INSERT / UPDATE \u6216 INSERT ... ON DUPLICATE KEY UPDATE"
+    );
+  }
+  const dmlMatch = statement.text.match(DELETE_OR_UPDATE_RE);
+  if (dmlMatch && !/\bWHERE\b/i.test(stripStringLiterals(statement.text))) {
+    addViolation(
+      ctx,
+      file,
+      statement.startLine,
+      "dml.missing-where",
+      "error",
+      `${dmlMatch[1].toUpperCase()} \u5FC5\u987B\u643A\u5E26\u660E\u786E\u7684 WHERE \u6761\u4EF6`
     );
   }
   const drop = statement.text.match(DROP_OBJECT_RE);
@@ -332,6 +569,13 @@ function checkForbiddenObject(statement, file, ctx) {
       severity,
       kind === "TABLE" ? "DROP TABLE \u5C5E\u4E8E\u7834\u574F\u6027\u64CD\u4F5C\uFF0C\u8BC4\u5BA1\u65F6\u987B\u786E\u8BA4\u5907\u4EFD\u4E0E\u56DE\u6EDA\u8DEF\u5F84" : `\u7981\u7528\u7684\u6570\u636E\u5E93\u5BF9\u8C61\uFF1ADROP ${kind}`
     );
+  }
+  if (ctx.custom?.forbiddenPatterns?.length) {
+    for (const rule of ctx.custom.forbiddenPatterns) {
+      if (rule.regex.test(statement.text)) {
+        addViolation(ctx, file, statement.startLine, rule.rule, rule.severity, rule.message);
+      }
+    }
   }
 }
 function stripStringLiterals(text) {
@@ -424,10 +668,13 @@ function checkColumn(col, line, file, ctx, options = {}) {
       `\u5217\u540D ${name} \u5FC5\u987B\u4E3A\u5C0F\u5199\u4E0B\u5212\u7EBF\uFF08^[a-z][a-z0-9_]*$\uFF09`
     );
   }
-  if (RESERVED_WORDS.has(name.toLowerCase())) {
+  const reservedWords = ctx.custom?.extraReserved ?? RESERVED_WORDS;
+  const bigintIds = ctx.custom?.extraBigint ?? BIGINT_ID_NAMES;
+  const intIds = ctx.custom?.extraInt ?? INT_ID_NAMES;
+  if (reservedWords.has(name.toLowerCase())) {
     addViolation(ctx, file, line, "column.name", "error", `\u5217\u540D ${name} \u547D\u4E2D MySQL \u4FDD\u7559\u5B57`);
   }
-  if (BIGINT_ID_NAMES.has(name) && (baseType !== "bigint" || !hasUnsigned)) {
+  if (bigintIds.has(name.toLowerCase()) && (baseType !== "bigint" || !hasUnsigned)) {
     addViolation(
       ctx,
       file,
@@ -437,7 +684,7 @@ function checkColumn(col, line, file, ctx, options = {}) {
       `\u5217 ${name} \u5FC5\u987B\u4E3A BIGINT UNSIGNED\uFF0C\u5B9E\u9645\u4E3A ${typeText || "(\u7F3A\u5C11\u7C7B\u578B)"}`
     );
   }
-  if (INT_ID_NAMES.has(name) && (!["int", "integer"].includes(baseType) || !hasUnsigned)) {
+  if (intIds.has(name.toLowerCase()) && (!["int", "integer"].includes(baseType) || !hasUnsigned)) {
     addViolation(
       ctx,
       file,
@@ -454,7 +701,18 @@ function checkColumn(col, line, file, ctx, options = {}) {
       line,
       "time.datetime",
       "warning",
-      `\u5217 ${name} \u4F7F\u7528 TIMESTAMP\uFF0C\u65F6\u95F4\u5217\u4F18\u5148\u7528 DATETIME`
+      `\u5217 ${name} \u4F7F\u7528 TIMESTAMP\uFF08\u4E0A\u9650 2038-01-19\uFF09\uFF0C\u65F6\u95F4\u5217\u4F18\u5148\u7528 DATETIME`
+    );
+  }
+  const isPiiCol = PII_COLUMN_RE.test(name) || Boolean(ctx.custom?.extraPiiRe?.test(name));
+  if (isPiiCol && !PII_SAFE_SUFFIX_RE.test(name) && !PII_SAFE_COMMENT_RE.test(attrs)) {
+    addViolation(
+      ctx,
+      file,
+      line,
+      "column.pii-encryption",
+      "warning",
+      `\u5217 ${name} \u7591\u4F3C\u654F\u611F PII \u4E2A\u4EBA\u8EAB\u4EFD\u4FE1\u606F\uFF0C\u6309\u6570\u636E\u5B89\u5168\u89C4\u8303\u65B0\u5EFA\u8868\u987B\u5B57\u6BB5\u7EA7\u52A0\u5BC6\u5B58\u50A8\uFF08\u82E5\u5DF2\u52A0\u5BC6\u8BF7\u5728\u5217\u540D\u52A0 _enc/_cipher \u6216\u5728 COMMENT \u5199\u660E\u52A0\u5BC6\u65B9\u5F0F\uFF09`
     );
   }
 }
@@ -640,6 +898,35 @@ function checkCreateTable(statement, file, ctx) {
       "table.name",
       "error",
       `\u4E34\u65F6\u8868 ${tableName} \u5FC5\u987B\u4EE5 temp_ \u5F00\u5934`
+    );
+  }
+  if (!temporary && ctx.custom?.tablePrefixRe && !ctx.custom.tablePrefixRe.test(tableName)) {
+    addViolation(
+      ctx,
+      file,
+      statement.startLine,
+      "table.prefix-custom",
+      "error",
+      `\u8868\u540D ${tableName} \u4E0D\u7B26\u5408\u9879\u76EE\u81EA\u5B9A\u4E49\u8868\u524D\u7F00\u89C4\u8303\uFF08${ctx.custom.tablePrefixRequired}\uFF09`
+    );
+  }
+  if (/_\d+_\d+$/.test(tableName)) {
+    addViolation(
+      ctx,
+      file,
+      statement.startLine,
+      "table.sharding",
+      "error",
+      `\u8868\u540D ${tableName} \u5C5E\u4E8E\u591A\u7EA7\u5206\u8868\u683C\u5F0F\uFF08\u8868\u540D_xx_xx\uFF09\uFF0C\u6570\u636E\u94FE\u8DEF\u89C4\u8303\u7981\u6B62\u591A\u7EA7\u5206\u8868`
+    );
+  } else if (/_0\d+$/.test(tableName)) {
+    addViolation(
+      ctx,
+      file,
+      statement.startLine,
+      "table.sharding",
+      "error",
+      `\u5206\u8868 ${tableName} \u5E8F\u53F7\u7981\u6B62\u524D\u5BFC\u8865\u96F6\uFF0C\u8BF7\u4F7F\u7528\u81EA\u7136\u6570\u547D\u540D\uFF08\u5982 _1 \u800C\u975E _01\uFF09`
     );
   }
   ctx.ddlRecords.push({ table: tableName.toLowerCase(), file, line: statement.startLine });
@@ -862,7 +1149,7 @@ function runCheck(args) {
     throw new IoError(`\u9879\u76EE\u6839\u76EE\u5F55\u4E0D\u5B58\u5728\u6216\u4E0D\u662F\u76EE\u5F55\uFF1A${root}`);
   }
   const files = collectSelectedFiles(args, root);
-  const ctx = { root, violations: [], ddlRecords: [] };
+  const ctx = { root, violations: [], ddlRecords: [], custom: loadDdlRulesOverlay(root) };
   for (const file of files) {
     let text;
     try {
@@ -922,7 +1209,21 @@ function main(argv = process.argv.slice(2)) {
     throw err;
   }
 }
-var invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+function scanSqlTextForDdl(text, filePath = "inline.sql", root = process.cwd()) {
+  const resolvedRoot = path.resolve(root);
+  const absFile = path.isAbsolute(filePath) ? filePath : path.resolve(resolvedRoot, filePath);
+  const ctx = { root: resolvedRoot, violations: [], ddlRecords: [], custom: loadDdlRulesOverlay(resolvedRoot) };
+  const clean = stripComments(String(text || "").replace(/^\uFEFF/, ""));
+  for (const statement of splitStatements(clean)) {
+    checkStatement(statement, absFile, ctx);
+  }
+  checkOnePerTable(ctx);
+  const violations = ctx.violations.slice().sort((a, b) => a.line - b.line || a.rule.localeCompare(b.rule));
+  const errors = violations.filter((v) => v.severity === "error").length;
+  const warnings = violations.filter((v) => v.severity === "warning").length;
+  return { ok: errors === 0, errors, warnings, violations };
+}
+var invokedDirectly = Boolean(process.argv[1]) && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) && (path.basename(process.argv[1]) === "ddl-check.mjs" || path.basename(process.argv[1]) === "craft-ddl-check.mjs");
 if (invokedDirectly) {
   try {
     process.exitCode = main();
@@ -931,3 +1232,7 @@ if (invokedDirectly) {
     process.exitCode = 2;
   }
 }
+export {
+  loadDdlRulesOverlay,
+  scanSqlTextForDdl
+};

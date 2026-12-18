@@ -1,6 +1,6 @@
 ---
 name: craft-codebase
-description: Symbol-level outline, definition, annotation-aware slicing, and bounded impact via craft-cb. Use for symbols, call impact, and large-file reads; use rg/git for literals or history.
+description: Symbol-level outline, definition, annotation-aware slicing, bounded call impact, and git hotspot shallow-module scan via craft-cb. Use whenever inspecting local symbols, callers/impact, large files, or architecture refactoring hotspots; use rg/git for literals and dknow for remote cross-repo graphs.
 ---
 
 # craft-codebase
@@ -12,8 +12,9 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
 ```
 
 ## Tool Division
-- Literals, error strings, configs, Git history: use native `rg` / `git`.
-- Symbol definitions, interface implementations, call impact, large-file slices: use `craft-cb.mjs`.
+- Local literals, error strings, configs, Git history: use native `rg` / `git`.
+- Local symbol definitions, interface implementations, call impact, large-file slices, architecture hotspots: use `craft-cb.mjs`.
+- Remote cross-repo callers, resource dependencies (DB/MQ/Apollo), or Repo Wiki: route to `dknow`.
 
 ## Commands (Pipe-Delimited Output)
 - deps <file> shows imports and reverse edges. diff-impact [--base REF] [--staged] reports symbols, calls and tests. Single-shot --lsp closes after each query.
@@ -21,3 +22,4 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
 - `symbol <name> [scope]` — locate symbol declarations.
 - `read <file:start-end>` — read slice with contiguous Javadoc/JSDoc & annotations (`@Transactional`, `@Async`).
 - `impact <symbol> [--lsp]` — direct callers & related tests (capped at 15–20 with directory summary; >5 callers triggers tier escalation; optional `--lsp` uses lazy LSP with `[syntactic]` fallback).
+- `hotspots [--root DIR] [--max N] [--json]` — scan recent git churn + symbol density to highlight shallow-module deepening candidates alongside `GLOSSARY.md` / `docs/adr/`.

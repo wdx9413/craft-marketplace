@@ -1,6 +1,6 @@
 ---
 name: craft-super-code
-description: AI-native development with manual gates by default or explicit auto mode. Use for features, fixes, refactors and verification. 人工门禁、全自动研发、分级验证与审查。
+description: AI-native engineering workflow with manual gates by default or explicit auto mode, L1/L2/L3 routing, hard SQLi & security auto-fix write guard, log-dehydrating verify, 100% diff coverage, append-only loop ledger, and isolated diff review. Use whenever implementing features, fixing bugs, refactoring, verifying code, running security checks, or managing git worktree delivery. 人工门禁、全自动研发、SQL注入硬拦截自动修复、分级验证与审查。
 ---
 
 # craft-super-code
@@ -10,13 +10,13 @@ Use bin/craft-git.mjs, craft-contract.mjs and craft-diagnose.mjs as detailed in 
 ## Task modes and gates
 - Keep analysis-only requests read-only. For development, default to manual (人工门禁). Use auto (全自动) only when explicitly requested by the user for this task. Never infer auto from project files, prior tasks or silence. On resume recover the same task, approvals, scope and evidence, otherwise default to manual.
 - Define measurable acceptance criteria, scope, risks and tests. Run the plan gate below per repository before writing. Use recommendedTier or higher. Combine decisions in one short plan.
-- Manual: WAIT_PLAN means present the plan and wait for user approval before worktree creation or edits. WAIT_ACCEPTANCE means present evidence and wait for sign-off before closing. Count explicit approvals already covering the same decision. Never approve for the user. Replan on scope or risk increases.
+- Manual: WAIT_PLAN means restate the goal/constraints in your own words, present a concise decision-only plan (with a throwaway prototype option when design trade-offs are uncertain), and wait for user approval before worktree creation or edits. WAIT_ACCEPTANCE means present empirical before/after evidence and wait for sign-off before closing. Count explicit approvals already covering the same decision. Never approve for the user. Replan on scope or risk increases.
 - Auto: IMPLEMENT means execute the plan without routine prompts. READY means report local completion after checking every criterion. Never expand permissions. In either mode stop on missing authorization, material ambiguity or user pause. Publish, push or deploy only within explicit authorization for that target.
 - Run the acceptance gate with the same mode and risk inputs, updated files and actual check results for the final diff. Carry the highest tier reached via --min-tier. REPAIR means fix, rerun checks and review. STOP_BREAKER or three unsuccessful repair rounds means stop and hand off. BLOCKED or invalid input means resolve the missing evidence or report the blocker. Never count a preview as review.
 - Report acceptance evidence, residual risk, pending decisions and delivery status per repository. Keep mode and approvals task-local. The CLI evaluates decisions, the host Agent enforces pauses and carries out work. This plugin manages local development gates only and does not depend on external ticket/platform CLIs.
 
 ## Drive the task
-- Before edits, check each target repository's branch, status, diff and worktree list. Honor a user-specified branch or path. Otherwise create/reuse an isolated Git worktree on `feat/csc-<slug>` or `fix/csc-<slug>`. Respect permissions and preserve unrelated changes. Never force a checkout.
+- Before edits, run `craft-worktree.mjs resolve --type <feature|bugfix|hotfix|docs> --topic "<task>"` (reads `.craft/config.yaml` -> `.craft/config.local.yaml` -> `craft-ctx` zero-config fallback). Honor a user-specified branch, reuse an active feature branch or matching cross-session Git worktree, or create an isolated `feat/csc-<slug>` / `fix/csc-<slug>` / `hotfix/csc-<slug>` worktree. Check path-matched overlays via `craft-worktree.mjs overlays --stage plan --files ...`. Never force a checkout.
 - Run classification, implementation, project checks and tier-required review in each selected worktree. Verify actual commands. Auto-detection may run tests only. Report changed files, actual checks and remaining gaps.
 - **Two-tier Git delivery** Use craft-git worktree and stage only for approved files. Never force-push. Respect explicit local-only scope. Preview target merges first, verify merged content, and ask the user before pushing to remote target branches.
 - Close the self-evolution loop: when `craft-verify.mjs` reports `ctx_session`, run `craft-ctx feedback --from-verify`; when `draft_captured` appears after a failure-to-pass recovery, review via `craft-ctx maintain` and `upsert` verified durable lessons. For multi-iteration tasks, track bounded state via `craft-loop.mjs`.
@@ -31,9 +31,12 @@ node "<plugin_root>/bin/craft-classify.mjs" --mode "$MODE" --gate plan --json --
 node "<plugin_root>/bin/craft-verify.mjs" [--probe] [--anti-gaming] [--check-all-scripts] [--coverage cov.lcov --include-untracked]
 node "<plugin_root>/bin/craft-coverage.mjs" --coverage coverage.lcov|jacoco.xml|coverage.json --base HEAD --include-untracked
 node "<plugin_root>/bin/craft-review.mjs" --json --req "<3-5 lines>" [--impact "<callers>"] [--code-only] [--files a.java,b.py] [--backend auto|api|codex|claude]
+node "<plugin_root>/bin/craft-security.mjs" <scan-changes|scan-codebase|verify-finding|guidance> [--root .] [--sarif out.sarif] [--json]
+node "<plugin_root>/bin/craft-ddl-check.mjs" [--root .] [--files a.sql,b.sql] [--json]
+node "<plugin_root>/bin/craft-worktree.mjs" <status|topology|resolve|register|cleanup|overlays> [--root .] [--json]
 node "<plugin_root>/bin/craft-classify.mjs" --mode "$MODE" --gate acceptance --json --files a.ts,b.ts --callers 6 --verify-exit "$VERIFY_EXIT"
-node "<plugin_root>/bin/craft-loop.mjs" <start|status|tick|feature|done|stop> --root .
-node "<plugin_root>/bin/craft-handoff.mjs" <generate|validate|resume|clear|rollover> --root . [--repos a,b,c]
+node "<plugin_root>/bin/craft-loop.mjs" <start|status|tick|feature|claim|summary|check-answers|done|stop> --root .
+node "<plugin_root>/bin/craft-handoff.mjs" <generate|validate|resume|clear|rollover> --root . [--repos a,b,c] [--tags a,b] [--archive-source]
 ```
 
 These are separate invocations. Set MODE to manual or auto. Replace example files and caller count with actual inputs, including --keywords, --public-api-change or --state-or-concurrency where applicable. Capture VERIFY_EXIT immediately after verification. Append --review-verdict VALUE from review JSON whenever reviewed, mandatory for L3. A gate exit of 1 requires reading action. Exit 2 means invalid input. Never run past a pending gate.
