@@ -46,7 +46,7 @@ test("source provenance binds tracked and untracked bytes rather than pretending
       if (error?.code !== "EPERM") throw error;
     }
     assert.throws(() => sourceProvenance(join(root, "missing-repo"), "0.12.37"));
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 3 }); }
 });
 
 test("sync --check rejects an untracked source addition and a forged source-tree digest", () => {
@@ -108,7 +108,7 @@ test("sync --check rejects an untracked source addition and a forged source-tree
     assert.equal(readFileSync(readme, "utf8"), "- Craft version：`0.12.37`\n");
     assert.equal(JSON.parse(readFileSync(join(market, "release.json"), "utf8")).component_source_commits[product.name], sourceCommit);
     assert.match(check(), /no files changed/);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 3 }); }
 });
 
 test("sync --apply recomputes a stale component payload_digest before writing", () => {
@@ -140,5 +140,5 @@ test("sync --apply recomputes a stale component payload_digest before writing", 
     const actual = treeDigest(join(market, "plugins", product.name), ownedPathsFor(product.name));
     assert.equal(after.component_releases[product.name].payload_digest, actual);
     assert.notEqual(after.component_releases[product.name].payload_digest, "sha256:" + "0".repeat(64));
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 3 }); }
 });

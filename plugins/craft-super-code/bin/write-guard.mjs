@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
 // craft-super-code/hooks/write-guard.mjs
-import fs2 from "node:fs";
-import path2 from "node:path";
+import fs4 from "node:fs";
+import path4 from "node:path";
 import { fileURLToPath } from "node:url";
 
-// ../craft-common/craft-common-base/dist/trace.js
+// ../../../craft-common/craft-common-base/dist/trace.js
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -101,6 +101,125 @@ function recordTrace(input, options = {}) {
   return { written: false, path: null, event };
 }
 
+// craft-super-code/scripts/lib/task-state.mjs
+import { spawnSync as spawnSync2 } from "node:child_process";
+import { createHash as createHash2 } from "node:crypto";
+import fs3 from "node:fs";
+import path3 from "node:path";
+
+// craft-super-code/scripts/lib/diff-fingerprint.mjs
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs2 from "node:fs";
+import path2 from "node:path";
+var DEFAULT_MAX_FILE_BYTES = 4 * 1024 * 1024;
+
+// craft-super-code/scripts/lib/task-state.mjs
+var TASK_STATE_SCHEMA = "super-code.task-state.v1";
+var TASK_TTL_MS = 24 * 60 * 60 * 1e3;
+function readJsonSafe(filePath) {
+  if (!fs3.existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(fs3.readFileSync(filePath, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function sanitizeTaskId(taskId) {
+  const id = String(taskId ?? "");
+  if (!/^[\w-][\w.-]{0,127}$/u.test(id)) throw new Error("invalid task id");
+  return id;
+}
+function getCurrentBranch(root) {
+  const res = spawnSync2("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 3e3,
+    windowsHide: true
+  });
+  if (res.error || res.status !== 0) return null;
+  return res.stdout.trim() || null;
+}
+function getTaskDir(root, taskId) {
+  let cursor = root;
+  for (const part of [".craft", "tmp", "tasks", sanitizeTaskId(taskId)]) {
+    cursor = path3.join(cursor, part);
+    if (fs3.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
+  }
+  return cursor;
+}
+function evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs }) {
+  const staleReasons = [];
+  if (task.branch && currentBranch && task.branch !== currentBranch) {
+    staleReasons.push("branch_mismatch");
+  }
+  const tsStr = task.approvedAt || task.updatedAt || task.at || null;
+  if (tsStr !== null) {
+    const ts = Date.parse(String(tsStr));
+    if (!Number.isFinite(ts) || nowMs - ts > ttlMs || nowMs - ts < -6e4) {
+      staleReasons.push("expired_ttl");
+    }
+  }
+  const planChanged = Boolean(
+    task.planHash && (task.approvedPlanHash && task.planHash !== task.approvedPlanHash || task.approved === true && !task.approvedPlanHash && task.schema === TASK_STATE_SCHEMA)
+  );
+  const stale = staleReasons.length > 0;
+  const effectiveApproved = Boolean(task.approved === true && !stale && !planChanged);
+  return { stale, staleReasons, planChanged, effectiveApproved };
+}
+function readTaskState(root, options = {}) {
+  const resolvedRoot = path3.resolve(root);
+  const nowMs = options.nowMs ?? Date.now();
+  const ttlMs = options.ttlMs ?? TASK_TTL_MS;
+  const currentBranch = options.currentBranch !== void 0 ? options.currentBranch : getCurrentBranch(resolvedRoot);
+  const tmpDir = path3.join(resolvedRoot, ".craft", "tmp");
+  let task = null;
+  let source = "none";
+  let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
+  if (taskId) {
+    task = readJsonSafe(path3.join(getTaskDir(resolvedRoot, taskId), "state.json"));
+    if (task) source = "task";
+  } else {
+    const active = readJsonSafe(path3.join(tmpDir, "active-task.json"));
+    if (active && typeof active.taskId === "string" && active.taskId.trim()) {
+      taskId = sanitizeTaskId(active.taskId);
+      task = readJsonSafe(path3.join(getTaskDir(resolvedRoot, taskId), "state.json"));
+      if (task) source = "task";
+    }
+    if (!task) {
+      const legacy = readJsonSafe(path3.join(tmpDir, "task-gate.json"));
+      if (legacy) {
+        task = legacy;
+        source = "legacy";
+        taskId = typeof legacy.taskId === "string" && legacy.taskId.trim() ? sanitizeTaskId(legacy.taskId) : null;
+      }
+    }
+  }
+  if (!task) {
+    return {
+      exists: false,
+      source: "none",
+      taskId: null,
+      task: null,
+      currentBranch,
+      stale: false,
+      staleReasons: [],
+      planChanged: false,
+      effectiveApproved: false
+    };
+  }
+  const freshness = evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs });
+  return {
+    exists: true,
+    source,
+    taskId,
+    task,
+    currentBranch,
+    ...freshness
+  };
+}
+
 // craft-super-code/hooks/write-guard.mjs
 var WRITE_TOOLS = /* @__PURE__ */ new Set(["write", "edit", "multiedit", "notebookedit", "write_file", "edit_file", "apply_patch"]);
 var GENERATED_PATTERNS = [
@@ -117,17 +236,8 @@ function extractTargetPath(toolInput) {
   return patchMatch ? patchMatch[1].trim() : "";
 }
 function toRelPosix(targetPath, root) {
-  const abs = path2.isAbsolute(targetPath) ? targetPath : path2.resolve(root, targetPath);
-  return path2.relative(root, abs).replace(/\\/gu, "/");
-}
-function readTaskGate(root) {
-  const gatePath = path2.join(root, ".craft", "tmp", "task-gate.json");
-  if (!fs2.existsSync(gatePath)) return null;
-  try {
-    return JSON.parse(fs2.readFileSync(gatePath, "utf8"));
-  } catch {
-    return null;
-  }
+  const abs = path4.isAbsolute(targetPath) ? targetPath : path4.resolve(root, targetPath);
+  return path4.relative(root, abs).replace(/\\/gu, "/");
 }
 function decideWriteGuard(input, options = {}) {
   const env = options.env || process.env;
@@ -143,7 +253,7 @@ function decideWriteGuard(input, options = {}) {
   const rawTarget = extractTargetPath(toolInput);
   if (!rawTarget) return allow();
   const started = performance.now();
-  const root = path2.resolve(input?.cwd || options.root || (Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : "") || process.cwd());
+  const root = path4.resolve(input?.cwd || options.root || (Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : "") || process.cwd());
   const rel = toRelPosix(rawTarget, root);
   const host = isAntigravity ? "antigravity" : options.host;
   if (String(env.SC_ALLOW_GENERATED || "") !== "1" && GENERATED_PATTERNS.some((re) => re.test(rel))) {
@@ -153,8 +263,9 @@ function decideWriteGuard(input, options = {}) {
   }
   const isMetaPath = /^(?:\.craft|\.super-code|\.scratch)\//u.test(rel);
   if (!isMetaPath) {
-    const gate = readTaskGate(root);
-    if (gate && gate.gate === "plan" && gate.approved === false) {
+    const state = readTaskState(root, { taskId: env.SC_TASK_ID });
+    const gate = state.task;
+    if (gate && !state.stale && !state.effectiveApproved && (gate.gate === "plan" || state.source === "task")) {
       const reason = `Super Code write-guard: \u5F53\u524D\u4EFB\u52A1\u5904\u4E8E WAIT_PLAN \u4EBA\u5DE5\u95E8\u7981\uFF08tier=${gate.recommendedTier}\uFF09\uFF0C\u5C1A\u672A\u83B7\u5F97\u7528\u6237\u6279\u51C6\uFF0C\u7981\u6B62\u7F16\u8F91 ${rel}\u3002\u8BF7\u5148\u5411\u7528\u6237\u5448\u73B0\u8BA1\u5212\uFF0C\u83B7\u6279\u540E\u6267\u884C craft-classify --gate plan --approve-plan \u518D\u4FEE\u6539\u3002`;
       recordTrace({ plugin: "craft-super-code", cmd: "write-guard", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { rule: "unapproved_plan_gate", path: rel } }, { env });
       return deny(reason);
@@ -182,7 +293,7 @@ async function runWriteGuardCli({ stdin = process.stdin, stdout = process.stdout
   stdout.write(`${JSON.stringify(processRawWriteGuard(raw, { host }))}
 `);
 }
-var invokedDirectly = fs2.existsSync(process.argv[1]) && fs2.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+var invokedDirectly = fs4.existsSync(process.argv[1]) && fs4.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   const hostIdx = process.argv.indexOf("--host");
   const host = hostIdx >= 0 ? process.argv[hostIdx + 1] : void 0;

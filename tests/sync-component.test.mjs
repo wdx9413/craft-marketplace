@@ -37,7 +37,7 @@ function fixture() {
   manifest(market,"craft-context","1.0.0","old context");manifest(market,"craft-datasec","0.1.0","unchanged installed datasec");
   mkdirSync(join(market,"plugins","craft-context","skills"));writeFileSync(join(market,"plugins","craft-context","skills","SKILL.md"),"market-owned skill");
   writeFileSync(join(market,"release.json"),JSON.stringify({version:"8.0.0",component_source_commits:{"craft-datasec":"a".repeat(40)},component_releases:{"craft-datasec":{version:"0.1.0"}}}));
-  return{root,source,market,close(){rmSync(root,{recursive:true,force:true});}};
+  return{root,source,market,close(){rmSync(root,{recursive:true,force:true,maxRetries:5});}};
 }
 test("one component publishes without changing other component bytes or catalog version",()=>{
  const f=fixture();try{

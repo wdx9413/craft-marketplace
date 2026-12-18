@@ -31,7 +31,7 @@ function fixture() {
     git,
     base: git("rev-parse", "HEAD").trim(),
     head: () => git("rev-parse", "HEAD").trim(),
-    close: () => rmSync(root, { recursive: true, force: true }),
+    close: () => rmSync(root, { recursive: true, force: true, maxRetries: 3 }),
   };
 }
 

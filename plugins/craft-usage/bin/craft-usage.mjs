@@ -1,165 +1,8 @@
 #!/usr/bin/env node
 
-// craft-usage/cli.ts
-import fs4 from "node:fs";
-import path4 from "node:path";
-import { fileURLToPath } from "node:url";
-
-// craft-usage/session-audit.ts
+// craft-usage/latest.ts
 import fs from "node:fs";
 import path from "node:path";
-var SUBAGENT_TOOL_RE = /\b(?:spawn_agent|invoke_subagent|agent|task)\b/iu;
-var TRUNCATED_RE = /Warning: truncated output|output was truncated|\[diff truncated/iu;
-var HOOK_SIGNAL_RE = /\[craft-context\]|Super Code (?:stop-gate|write-guard|bash-guard)|\[craft-slim\]|PreInvocation hook|Stop hook blocked/u;
-function toNum(val) {
-  const n = Number(val);
-  return Number.isFinite(n) ? n : 0;
-}
-function toStr(val) {
-  return typeof val === "string" ? val : "";
-}
-function auditSessionContent(raw, fileLabel = "(memory)") {
-  const lines = raw.split(/\r?\n/u).filter((l) => l.trim().length > 0);
-  let host = "unknown";
-  let toolCalls = 0;
-  let subagentCalls = 0;
-  let compactions = 0;
-  let truncatedOutputs = 0;
-  let hookEvents = 0;
-  let peakTokens = 0;
-  let contextWindow = 2e5;
-  let totalInput = 0;
-  let totalCacheRead = 0;
-  for (const line of lines) {
-    let obj;
-    try {
-      obj = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const type = toStr(obj.type);
-    const payload = obj.payload && typeof obj.payload === "object" ? obj.payload : null;
-    const payloadType = toStr(payload?.type);
-    if (host === "unknown") {
-      if (type === "session_meta" || type === "token_usage_record" || payloadType === "token_count") host = "codex";
-      else if (type === "PLANNER_RESPONSE" || type === "USER_INPUT") host = "antigravity";
-      else if (obj.message && typeof obj.message === "object") host = "claude";
-    }
-    if (type === "compacted" || toStr(obj.content).includes("<CONTEXT_SUMMARY>")) {
-      compactions += 1;
-    }
-    if (payloadType === "token_count" && payload?.info && typeof payload.info === "object") {
-      const info = payload.info;
-      const last = info.last_token_usage && typeof info.last_token_usage === "object" ? info.last_token_usage : {};
-      const tot = toNum(last.total_tokens);
-      const inp = toNum(last.input_tokens);
-      const cached = toNum(last.cached_input_tokens);
-      if (tot > peakTokens) peakTokens = tot;
-      const win = toNum(info.model_context_window);
-      if (win > 0) contextWindow = win;
-      totalInput += Math.max(0, inp - cached);
-      totalCacheRead += cached;
-    } else if (typeof obj.input_tokens === "number" || typeof obj.cache_read_tokens === "number") {
-      const inp = toNum(obj.input_tokens);
-      const cached = toNum(obj.cache_read_tokens);
-      const tot = inp + cached + toNum(obj.output_tokens);
-      if (tot > peakTokens) peakTokens = tot;
-      totalInput += inp;
-      totalCacheRead += cached;
-    } else if (obj.message && typeof obj.message === "object") {
-      const msg = obj.message;
-      const usage = msg.usage && typeof msg.usage === "object" ? msg.usage : null;
-      if (usage) {
-        const inp = toNum(usage.input_tokens) + toNum(usage.cache_creation_input_tokens);
-        const cached = toNum(usage.cache_read_input_tokens);
-        const tot = inp + cached + toNum(usage.output_tokens);
-        if (tot > peakTokens) peakTokens = tot;
-        totalInput += inp;
-        totalCacheRead += cached;
-      }
-    }
-    if (payloadType === "function_call" || payloadType === "custom_tool_call") {
-      toolCalls += 1;
-      const toolName = toStr(payload?.name);
-      const bodyStr = toStr(payload?.input) || toStr(payload?.arguments);
-      if (SUBAGENT_TOOL_RE.test(toolName) || /spawn_agent\(/u.test(bodyStr)) subagentCalls += 1;
-    } else if (Array.isArray(obj.tool_calls)) {
-      for (const tc of obj.tool_calls) {
-        toolCalls += 1;
-        if (SUBAGENT_TOOL_RE.test(toStr(tc?.name))) subagentCalls += 1;
-      }
-    } else if (obj.message && typeof obj.message === "object") {
-      const content = obj.message.content;
-      if (Array.isArray(content)) {
-        for (const block of content) {
-          if (block?.type === "tool_use") {
-            toolCalls += 1;
-            if (SUBAGENT_TOOL_RE.test(toStr(block.name))) subagentCalls += 1;
-          }
-        }
-      }
-    }
-    const rawText = toStr(obj.content) || (payloadType.endsWith("_output") ? toStr(payload?.output) : "");
-    if (rawText) {
-      if (TRUNCATED_RE.test(rawText)) truncatedOutputs += 1;
-      if (HOOK_SIGNAL_RE.test(rawText)) hookEvents += 1;
-    }
-  }
-  const peakUsagePct = Math.round(peakTokens / contextWindow * 100);
-  const cacheDenom = totalInput + totalCacheRead;
-  const cacheHitRatePct = cacheDenom > 0 ? Number((totalCacheRead / cacheDenom * 100).toFixed(1)) : 0;
-  let subagentVerdict = "BALANCED";
-  if (subagentCalls === 0 && (toolCalls >= 60 || compactions > 0 || peakUsagePct >= 75)) {
-    subagentVerdict = "UNDERUSED";
-  } else if (subagentCalls >= 4 && toolCalls <= 15) {
-    subagentVerdict = "OVERUSED";
-  }
-  const recommendations = [];
-  if (peakUsagePct >= 75 || compactions > 0) {
-    recommendations.push(`Context peaked at ${peakUsagePct}% (${compactions} compactions): trigger craft-handoff.mjs rollover at 75% to avoid compaction dilution.`);
-  }
-  if (subagentVerdict === "UNDERUSED") {
-    recommendations.push("Subagents UNDERUSED (0 calls on heavy session): delegate noisy multi-repo exploration and independent Verifier review to read-only subagents.");
-  } else if (subagentVerdict === "OVERUSED") {
-    recommendations.push("Subagents OVERUSED on a small task: keep L1/simple single-repo work in the main loop to save 3-10x tokens.");
-  }
-  if (truncatedOutputs >= 5) {
-    recommendations.push(`${truncatedOutputs} truncated tool outputs detected: enable craft-slim and prefer craft-cb outline/read for large files.`);
-  }
-  if (host === "codex" && hookEvents === 0 && toolCalls >= 10) {
-    recommendations.push("0 Craft hook signals detected in Codex: run /hooks inside Codex to trust installed plugin hooks.");
-  }
-  return {
-    file: fileLabel,
-    host,
-    lines: lines.length,
-    toolCalls,
-    subagentCalls,
-    compactions,
-    truncatedOutputs,
-    hookEvents,
-    peakTokens,
-    contextWindow,
-    peakUsagePct,
-    cacheHitRatePct,
-    subagentVerdict,
-    recommendations
-  };
-}
-function auditSessionFile(filePath) {
-  const abs = path.resolve(filePath);
-  const raw = fs.readFileSync(abs, "utf8");
-  return auditSessionContent(raw, abs);
-}
-function formatSessionAudit(report) {
-  const out = [
-    `SESSION AUDIT | host=${report.host} | lines=${report.lines} | tools=${report.toolCalls} | subagents=${report.subagentCalls} (${report.subagentVerdict})`,
-    `CONTEXT | peak=${report.peakTokens}/${report.contextWindow} (${report.peakUsagePct}%) | compactions=${report.compactions} | cache_hit=${report.cacheHitRatePct}% | truncated=${report.truncatedOutputs} | hooks=${report.hookEvents}`
-  ];
-  for (const rec of report.recommendations) out.push(`  REC | ${rec}`);
-  if (report.recommendations.length === 0) out.push("  REC | healthy session; no action needed");
-  return out.join("\n");
-}
 
 // craft-usage/transcripts.ts
 import { readdir, readFile } from "node:fs/promises";
@@ -332,12 +175,12 @@ function parseClaudeLine(line) {
     const parsed = [];
     for (const raw of attachment.files) {
       if (!isRecord(raw)) continue;
-      const path5 = asString(raw.path);
-      if (!path5) continue;
+      const path6 = asString(raw.path);
+      if (!path6) continue;
       parsed.push({
         host: "claude",
         at,
-        path: path5,
+        path: path6,
         kind: asString(raw.type) ?? "Unknown",
         chars: typeof raw.content === "string" ? raw.content.length : 0
       });
@@ -552,26 +395,26 @@ async function collectJsonlFiles(root, unavailable, host) {
     return found;
   }
   for (const entry of entries) {
-    const path5 = join(root, entry.name);
+    const path6 = join(root, entry.name);
     if (entry.isDirectory()) {
       if (entry.name.endsWith(".jsonl")) {
-        found.push(path5);
+        found.push(path6);
         continue;
       }
-      found.push(...await collectJsonlFiles(path5, unavailable, host));
+      found.push(...await collectJsonlFiles(path6, unavailable, host));
     } else if (entry.name.endsWith(".jsonl")) {
-      found.push(path5);
+      found.push(path6);
     } else if (entry.name.endsWith(".jsonl.zst")) {
-      unavailable.push({ host, path: path5, reason: "compressed rollout (.jsonl.zst) is not read" });
+      unavailable.push({ host, path: path6, reason: "compressed rollout (.jsonl.zst) is not read" });
     }
   }
   return found;
 }
-async function readLines(path5, unavailable, host) {
+async function readLines(path6, unavailable, host) {
   try {
-    return (await readFile(path5, "utf8")).split("\n");
+    return (await readFile(path6, "utf8")).split("\n");
   } catch (error) {
-    unavailable.push({ host, path: path5, reason: `unreadable: ${error.message}` });
+    unavailable.push({ host, path: path6, reason: `unreadable: ${error.message}` });
     return void 0;
   }
 }
@@ -599,8 +442,8 @@ async function readHostLogs(roots, range) {
   const craftToolIds = /* @__PURE__ */ new Set();
   const craftCodebaseToolIds = /* @__PURE__ */ new Set();
   for (const root of roots.claude) {
-    for (const path5 of await collectJsonlFiles(root, unavailable, "claude")) {
-      const lines = await readLines(path5, unavailable, "claude");
+    for (const path6 of await collectJsonlFiles(root, unavailable, "claude")) {
+      const lines = await readLines(path6, unavailable, "claude");
       if (!lines) continue;
       const parsed = parseClaudeLines(lines);
       for (const block of parsed.usage) {
@@ -631,8 +474,8 @@ async function readHostLogs(roots, range) {
   const codexUsage2 = [];
   const codexInstructions = [];
   for (const root of roots.codex) {
-    for (const path5 of await collectJsonlFiles(root, unavailable, "codex")) {
-      const lines = await readLines(path5, unavailable, "codex");
+    for (const path6 of await collectJsonlFiles(root, unavailable, "codex")) {
+      const lines = await readLines(path6, unavailable, "codex");
       if (!lines) continue;
       const parsed = parseCodexLines(lines);
       for (const block of parsed.usage) if (inRange(block.at, fromMs, toMs)) codexUsage2.push(block);
@@ -646,6 +489,358 @@ async function readHostLogs(roots, range) {
     codex: { usage: codexUsage2, instructions: codexInstructions },
     unavailable
   };
+}
+
+// craft-usage/antigravity-transcripts.ts
+import { readdir as readdir2, readFile as readFile2 } from "node:fs/promises";
+import { homedir as homedir2 } from "node:os";
+import { join as join2 } from "node:path";
+function resolveAntigravityLogRoots(env = process.env) {
+  if (env.ANTIGRAVITY_DATA_DIR) {
+    return [join2(env.ANTIGRAVITY_DATA_DIR, "brain")];
+  }
+  const gemini = join2(homedir2(), ".gemini");
+  return [
+    join2(gemini, "antigravity-cli", "brain"),
+    join2(gemini, "antigravity", "brain"),
+    join2(gemini, "antigravity-ide", "brain")
+  ];
+}
+function detectPluginBucket(text) {
+  if (/\bcraft-cb(?:\.mjs)?\b|craft_codebase|craft-codebase/iu.test(text)) return "craft-codebase";
+  if (/\bcraft-(?:verify|review|classify)(?:\.mjs)?\b|craft-super-code|super-code/iu.test(text)) return "craft-super-code";
+  if (/\bcraft-ctx(?:\.mjs)?\b|craft_context|craft-context/iu.test(text)) return "craft-context";
+  return null;
+}
+function asNum(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : void 0;
+}
+function extractUsage(raw) {
+  const nested = raw.usage && typeof raw.usage === "object" ? raw.usage : raw.usageMetadata;
+  const src = nested && typeof nested === "object" ? nested : raw;
+  const inputTokens = asNum(src.input_tokens ?? src.promptTokenCount);
+  const outputTokens = asNum(src.output_tokens ?? src.candidatesTokenCount);
+  const cacheReadTokens = asNum(src.cache_read_tokens ?? src.cachedContentTokenCount ?? src.cache_read_input_tokens);
+  const cacheWriteTokens = asNum(src.cache_write_tokens ?? src.cache_creation_input_tokens);
+  const reasoningTokens = asNum(src.reasoning_tokens ?? src.thoughtsTokenCount);
+  const usage = {
+    ...inputTokens !== void 0 ? { input_tokens: inputTokens } : {},
+    ...outputTokens !== void 0 ? { output_tokens: outputTokens } : {},
+    ...cacheReadTokens !== void 0 ? { cache_read_tokens: cacheReadTokens } : {},
+    ...cacheWriteTokens !== void 0 ? { cache_write_tokens: cacheWriteTokens } : {},
+    ...reasoningTokens !== void 0 ? { reasoning_tokens: reasoningTokens } : {}
+  };
+  return Object.keys(usage).length > 0 ? usage : null;
+}
+function parseAntigravityLines(lines, conversationId = "") {
+  const usageById = /* @__PURE__ */ new Map();
+  const contextCosts = [];
+  const instructions = [];
+  const idPrefix = conversationId ? `agy-${conversationId}` : "agy";
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i]?.trim();
+    if (!rawLine) continue;
+    let obj;
+    try {
+      const parsed = JSON.parse(rawLine);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+      obj = parsed;
+    } catch {
+      continue;
+    }
+    const at = typeof obj.created_at === "string" ? obj.created_at : typeof obj.timestamp === "string" ? obj.timestamp : typeof obj.at === "string" ? obj.at : (/* @__PURE__ */ new Date(0)).toISOString();
+    const serialized = JSON.stringify(obj);
+    const bucket = detectPluginBucket(serialized);
+    if (obj.type === "instruction" && typeof obj.path === "string") {
+      const chars = asNum(obj.chars) ?? (typeof obj.content === "string" ? obj.content.length : 0);
+      instructions.push({
+        host: "antigravity",
+        at,
+        path: obj.path,
+        kind: typeof obj.kind === "string" ? obj.kind : "Skills",
+        chars
+      });
+      continue;
+    }
+    if ((obj.type === "tool_result" || obj.type === "command_result" || obj.type === "GENERIC") && bucket && !extractUsage(obj)) {
+      const output = typeof obj.output === "string" ? obj.output : typeof obj.content === "string" ? obj.content : "";
+      const chars = asNum(obj.chars) ?? output.length;
+      if (chars > 0) {
+        contextCosts.push({ host: "antigravity", at, kind: "tool_result", chars, plugin: bucket });
+      }
+      continue;
+    }
+    const usage = extractUsage(obj);
+    if (usage) {
+      const stepIdx = typeof obj.step_index === "number" ? obj.step_index : i;
+      const id = typeof obj.id === "string" ? obj.id : typeof obj.response_id === "string" ? obj.response_id : `${idPrefix}-${stepIdx}`;
+      const model = typeof obj.model === "string" && obj.model.trim() ? obj.model.trim() : "(unknown)";
+      if (!usageById.has(id)) {
+        usageById.set(id, {
+          host: "antigravity",
+          id,
+          at,
+          model,
+          usage,
+          ...bucket ? { plugin: bucket, plugins: [bucket] } : {}
+        });
+      }
+    }
+  }
+  return {
+    usage: [...usageById.values()],
+    contextCosts,
+    instructions
+  };
+}
+async function readAntigravityLogs(roots) {
+  const allUsage = [];
+  const allCosts = [];
+  const allInstructions = [];
+  const unavailable = [];
+  for (const root of roots) {
+    let entries;
+    try {
+      entries = await readdir2(root);
+    } catch (error) {
+      unavailable.push({ host: "antigravity", path: root, reason: error instanceof Error ? error.message : String(error) });
+      continue;
+    }
+    for (const convId of entries) {
+      const logPath = join2(root, convId, ".system_generated", "logs", "transcript.jsonl");
+      try {
+        const content = await readFile2(logPath, "utf8");
+        const parsed = parseAntigravityLines(content.split(/\r?\n/u), convId);
+        allUsage.push(...parsed.usage);
+        allCosts.push(...parsed.contextCosts);
+        allInstructions.push(...parsed.instructions);
+      } catch {
+      }
+    }
+  }
+  return {
+    parsed: { usage: allUsage, contextCosts: allCosts, instructions: allInstructions },
+    unavailable
+  };
+}
+
+// craft-usage/latest.ts
+function inspect(file, project) {
+  const fd = fs.openSync(file, "r");
+  try {
+    const { size, mtimeMs } = fs.fstatSync(fd);
+    const chunk = 65536;
+    const offsets = size > chunk ? [0, Math.max(chunk, size - chunk)] : [0];
+    let valid = false, matched = !project, time = 0;
+    for (const pos of offsets) {
+      const buf = Buffer.alloc(chunk);
+      const lines = buf.toString("utf8", 0, fs.readSync(fd, buf, 0, chunk, pos)).split("\n");
+      for (const line of lines) {
+        let obj;
+        try {
+          obj = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (!obj || !(obj.type || obj.message || obj.stepType)) continue;
+        valid = true;
+        const cwd = obj.cwd ?? obj.payload?.cwd;
+        if (project && typeof cwd === "string" && path.resolve(project) === path.resolve(cwd)) matched = true;
+        const timestamp = obj.timestamp ?? obj.createdAt;
+        const t = typeof timestamp === "number" ? timestamp : Date.parse(timestamp);
+        if (Number.isFinite(t)) time = Math.max(time, t);
+      }
+    }
+    if (valid && matched) return { file, time: time || mtimeMs, source: time ? "event" : "mtime" };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+function findLatestSessionFile(host, env = process.env, project) {
+  const roots = { ...resolveHostLogRoots(env), antigravity: resolveAntigravityLogRoots(env) };
+  let latest;
+  for (const [name, dirs] of Object.entries(roots)) {
+    if (host !== "all" && host !== name) continue;
+    const stack = [...dirs];
+    while (stack.length) {
+      const dir = stack.pop();
+      if (!fs.existsSync(dir)) continue;
+      for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+        const file = path.join(dir, item.name);
+        if (item.isDirectory()) stack.push(file);
+        if (!item.isFile() || !item.name.endsWith(".jsonl") || name === "antigravity" && item.name !== "transcript.jsonl") continue;
+        const candidate = inspect(file, project);
+        if (candidate && (!latest || candidate.time > latest.time)) latest = candidate;
+      }
+    }
+  }
+  return latest;
+}
+
+// craft-usage/cli.ts
+import fs5 from "node:fs";
+import path5 from "node:path";
+import { fileURLToPath } from "node:url";
+
+// craft-usage/session-audit.ts
+import fs2 from "node:fs";
+import path2 from "node:path";
+var SUBAGENT_TOOL_RE = /\b(?:spawn_agent|invoke_subagent|agent|task)\b/iu;
+var TRUNCATED_RE = /Warning: truncated output|output was truncated|\[diff truncated/iu;
+var HOOK_SIGNAL_RE = /\[craft-context\]|Super Code (?:stop-gate|write-guard|bash-guard)|\[craft-slim\]|PreInvocation hook|Stop hook blocked/u;
+function toNum(val) {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : 0;
+}
+function toStr(val) {
+  return typeof val === "string" ? val : "";
+}
+function auditSessionContent(raw, fileLabel = "(memory)") {
+  const lines = raw.split(/\r?\n/u).filter((l) => l.trim().length > 0);
+  let host = "unknown";
+  let toolCalls = 0;
+  let subagentCalls = 0;
+  let compactions = 0;
+  let truncatedOutputs = 0, unmarked = 0;
+  let hookEvents = 0;
+  let peakTokens = 0;
+  let contextWindow = 2e5;
+  let totalInput = 0;
+  let totalCacheRead = 0;
+  for (const line of lines) {
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const type = toStr(obj.type);
+    const payload = obj.payload && typeof obj.payload === "object" ? obj.payload : null;
+    const payloadType = toStr(payload?.type);
+    if (host === "unknown") {
+      if (type === "session_meta" || type === "token_usage_record" || payloadType === "token_count") host = "codex";
+      else if (type === "PLANNER_RESPONSE" || type === "USER_INPUT") host = "antigravity";
+      else if (obj.message && typeof obj.message === "object") host = "claude";
+    }
+    if (type === "compacted" || toStr(obj.content).includes("<CONTEXT_SUMMARY>")) {
+      compactions += 1;
+    }
+    if (payloadType === "token_count" && payload?.info && typeof payload.info === "object") {
+      const info = payload.info;
+      const last = info.last_token_usage && typeof info.last_token_usage === "object" ? info.last_token_usage : {};
+      const tot = toNum(last.total_tokens);
+      const inp = toNum(last.input_tokens);
+      const cached = toNum(last.cached_input_tokens);
+      if (tot > peakTokens) peakTokens = tot;
+      const win = toNum(info.model_context_window);
+      if (win > 0) contextWindow = win;
+      totalInput += Math.max(0, inp - cached);
+      totalCacheRead += cached;
+    } else if (typeof obj.input_tokens === "number" || typeof obj.cache_read_tokens === "number") {
+      const inp = toNum(obj.input_tokens);
+      const cached = toNum(obj.cache_read_tokens);
+      const tot = inp + cached + toNum(obj.output_tokens);
+      if (tot > peakTokens) peakTokens = tot;
+      totalInput += inp;
+      totalCacheRead += cached;
+    } else if (obj.message && typeof obj.message === "object") {
+      const msg = obj.message;
+      const usage = msg.usage && typeof msg.usage === "object" ? msg.usage : null;
+      if (usage) {
+        const inp = toNum(usage.input_tokens) + toNum(usage.cache_creation_input_tokens);
+        const cached = toNum(usage.cache_read_input_tokens);
+        const tot = inp + cached + toNum(usage.output_tokens);
+        if (tot > peakTokens) peakTokens = tot;
+        totalInput += inp;
+        totalCacheRead += cached;
+      }
+    }
+    if (payloadType === "function_call" || payloadType === "custom_tool_call") {
+      toolCalls += 1;
+      const toolName = toStr(payload?.name);
+      const bodyStr = toStr(payload?.input) || toStr(payload?.arguments);
+      if (SUBAGENT_TOOL_RE.test(toolName) || /spawn_agent\(/u.test(bodyStr)) subagentCalls += 1;
+    } else if (Array.isArray(obj.tool_calls)) {
+      for (const tc of obj.tool_calls) {
+        toolCalls += 1;
+        if (SUBAGENT_TOOL_RE.test(toStr(tc?.name))) subagentCalls += 1;
+      }
+    } else if (obj.message && typeof obj.message === "object") {
+      const content = obj.message.content;
+      if (Array.isArray(content)) {
+        for (const block of content) {
+          if (block?.type === "tool_use") {
+            toolCalls += 1;
+            if (SUBAGENT_TOOL_RE.test(toStr(block.name))) subagentCalls += 1;
+          }
+        }
+      }
+    }
+    const rawText = toStr(obj.content) || (payloadType.endsWith("_output") ? toStr(payload?.output) : "");
+    if (rawText) {
+      if (TRUNCATED_RE.test(rawText)) {
+        truncatedOutputs++;
+        if (!rawText.includes("[craft-slim]")) unmarked++;
+      }
+      if (HOOK_SIGNAL_RE.test(rawText)) hookEvents += 1;
+    }
+  }
+  const peakUsagePct = Math.round(peakTokens / contextWindow * 100);
+  const cacheDenom = totalInput + totalCacheRead;
+  const cacheHitRatePct = cacheDenom > 0 ? Number((totalCacheRead / cacheDenom * 100).toFixed(1)) : 0;
+  let subagentVerdict = "BALANCED";
+  if (subagentCalls === 0 && (toolCalls >= 60 || compactions > 0 || peakUsagePct >= 75)) {
+    subagentVerdict = "UNDERUSED";
+  } else if (subagentCalls >= 4 && toolCalls <= 15) {
+    subagentVerdict = "OVERUSED";
+  }
+  const recommendations = [];
+  if (unmarked) recommendations.push(`${unmarked} truncated outputs without [craft-slim] marker. Check hook activity.`);
+  if (cacheDenom > 0 && cacheHitRatePct < 20) recommendations.push("Cache hit rate below 20%. Check prompt stability.");
+  if (peakUsagePct >= 75 || compactions > 0) {
+    recommendations.push(`Context peaked at ${peakUsagePct}% (${compactions} compactions): trigger craft-handoff.mjs rollover at 75% to avoid compaction dilution.`);
+  }
+  if (subagentVerdict === "UNDERUSED") {
+    recommendations.push("Subagents UNDERUSED (0 calls on heavy session): delegate noisy multi-repo exploration and independent Verifier review to read-only subagents.");
+  } else if (subagentVerdict === "OVERUSED") {
+    recommendations.push("Subagents OVERUSED on a small task: keep L1/simple single-repo work in the main loop to save 3-10x tokens.");
+  }
+  if (truncatedOutputs >= 5) {
+    recommendations.push(`${truncatedOutputs} truncated tool outputs detected: enable craft-slim and prefer craft-cb outline/read for large files.`);
+  }
+  if (host === "codex" && hookEvents === 0 && toolCalls >= 10) {
+    recommendations.push("0 Craft hook signals detected in Codex: run /hooks inside Codex to trust installed plugin hooks.");
+  }
+  return {
+    file: fileLabel,
+    host,
+    lines: lines.length,
+    toolCalls,
+    subagentCalls,
+    compactions,
+    truncatedOutputs,
+    hookEvents,
+    peakTokens,
+    contextWindow,
+    peakUsagePct,
+    cacheHitRatePct,
+    subagentVerdict,
+    recommendations
+  };
+}
+function auditSessionFile(filePath) {
+  const abs = path2.resolve(filePath);
+  const raw = fs2.readFileSync(abs, "utf8");
+  return auditSessionContent(raw, abs);
+}
+function formatSessionAudit(report) {
+  const out = [
+    `SESSION AUDIT | host=${report.host} | lines=${report.lines} | tools=${report.toolCalls} | subagents=${report.subagentCalls} (${report.subagentVerdict})`,
+    `CONTEXT | peak=${report.peakTokens}/${report.contextWindow} (${report.peakUsagePct}%) | compactions=${report.compactions} | cache_hit=${report.cacheHitRatePct}% | truncated=${report.truncatedOutputs} | hooks=${report.hookEvents}`
+  ];
+  for (const rec of report.recommendations) out.push(`  REC | ${rec}`);
+  if (report.recommendations.length === 0) out.push("  REC | healthy session; no action needed");
+  return out.join("\n");
 }
 
 // craft-usage/aggregate.ts
@@ -955,143 +1150,10 @@ function buildUsageReport(input) {
   };
 }
 
-// craft-usage/antigravity-transcripts.ts
-import { readdir as readdir2, readFile as readFile2 } from "node:fs/promises";
-import { homedir as homedir2 } from "node:os";
-import { join as join2 } from "node:path";
-function resolveAntigravityLogRoots(env = process.env) {
-  if (env.ANTIGRAVITY_DATA_DIR) {
-    return [join2(env.ANTIGRAVITY_DATA_DIR, "brain")];
-  }
-  const gemini = join2(homedir2(), ".gemini");
-  return [
-    join2(gemini, "antigravity-cli", "brain"),
-    join2(gemini, "antigravity", "brain"),
-    join2(gemini, "antigravity-ide", "brain")
-  ];
-}
-function detectPluginBucket(text) {
-  if (/\bcraft-cb(?:\.mjs)?\b|craft_codebase|craft-codebase/iu.test(text)) return "craft-codebase";
-  if (/\bcraft-(?:verify|review|classify)(?:\.mjs)?\b|craft-super-code|super-code/iu.test(text)) return "craft-super-code";
-  if (/\bcraft-ctx(?:\.mjs)?\b|craft_context|craft-context/iu.test(text)) return "craft-context";
-  return null;
-}
-function asNum(value) {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : void 0;
-}
-function extractUsage(raw) {
-  const nested = raw.usage && typeof raw.usage === "object" ? raw.usage : raw.usageMetadata;
-  const src = nested && typeof nested === "object" ? nested : raw;
-  const inputTokens = asNum(src.input_tokens ?? src.promptTokenCount);
-  const outputTokens = asNum(src.output_tokens ?? src.candidatesTokenCount);
-  const cacheReadTokens = asNum(src.cache_read_tokens ?? src.cachedContentTokenCount ?? src.cache_read_input_tokens);
-  const cacheWriteTokens = asNum(src.cache_write_tokens ?? src.cache_creation_input_tokens);
-  const reasoningTokens = asNum(src.reasoning_tokens ?? src.thoughtsTokenCount);
-  const usage = {
-    ...inputTokens !== void 0 ? { input_tokens: inputTokens } : {},
-    ...outputTokens !== void 0 ? { output_tokens: outputTokens } : {},
-    ...cacheReadTokens !== void 0 ? { cache_read_tokens: cacheReadTokens } : {},
-    ...cacheWriteTokens !== void 0 ? { cache_write_tokens: cacheWriteTokens } : {},
-    ...reasoningTokens !== void 0 ? { reasoning_tokens: reasoningTokens } : {}
-  };
-  return Object.keys(usage).length > 0 ? usage : null;
-}
-function parseAntigravityLines(lines, conversationId = "") {
-  const usageById = /* @__PURE__ */ new Map();
-  const contextCosts = [];
-  const instructions = [];
-  const idPrefix = conversationId ? `agy-${conversationId}` : "agy";
-  for (let i = 0; i < lines.length; i += 1) {
-    const rawLine = lines[i]?.trim();
-    if (!rawLine) continue;
-    let obj;
-    try {
-      const parsed = JSON.parse(rawLine);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-      obj = parsed;
-    } catch {
-      continue;
-    }
-    const at = typeof obj.created_at === "string" ? obj.created_at : typeof obj.timestamp === "string" ? obj.timestamp : typeof obj.at === "string" ? obj.at : (/* @__PURE__ */ new Date(0)).toISOString();
-    const serialized = JSON.stringify(obj);
-    const bucket = detectPluginBucket(serialized);
-    if (obj.type === "instruction" && typeof obj.path === "string") {
-      const chars = asNum(obj.chars) ?? (typeof obj.content === "string" ? obj.content.length : 0);
-      instructions.push({
-        host: "antigravity",
-        at,
-        path: obj.path,
-        kind: typeof obj.kind === "string" ? obj.kind : "Skills",
-        chars
-      });
-      continue;
-    }
-    if ((obj.type === "tool_result" || obj.type === "command_result" || obj.type === "GENERIC") && bucket && !extractUsage(obj)) {
-      const output = typeof obj.output === "string" ? obj.output : typeof obj.content === "string" ? obj.content : "";
-      const chars = asNum(obj.chars) ?? output.length;
-      if (chars > 0) {
-        contextCosts.push({ host: "antigravity", at, kind: "tool_result", chars, plugin: bucket });
-      }
-      continue;
-    }
-    const usage = extractUsage(obj);
-    if (usage) {
-      const stepIdx = typeof obj.step_index === "number" ? obj.step_index : i;
-      const id = typeof obj.id === "string" ? obj.id : typeof obj.response_id === "string" ? obj.response_id : `${idPrefix}-${stepIdx}`;
-      const model = typeof obj.model === "string" && obj.model.trim() ? obj.model.trim() : "(unknown)";
-      if (!usageById.has(id)) {
-        usageById.set(id, {
-          host: "antigravity",
-          id,
-          at,
-          model,
-          usage,
-          ...bucket ? { plugin: bucket, plugins: [bucket] } : {}
-        });
-      }
-    }
-  }
-  return {
-    usage: [...usageById.values()],
-    contextCosts,
-    instructions
-  };
-}
-async function readAntigravityLogs(roots) {
-  const allUsage = [];
-  const allCosts = [];
-  const allInstructions = [];
-  const unavailable = [];
-  for (const root of roots) {
-    let entries;
-    try {
-      entries = await readdir2(root);
-    } catch (error) {
-      unavailable.push({ host: "antigravity", path: root, reason: error instanceof Error ? error.message : String(error) });
-      continue;
-    }
-    for (const convId of entries) {
-      const logPath = join2(root, convId, ".system_generated", "logs", "transcript.jsonl");
-      try {
-        const content = await readFile2(logPath, "utf8");
-        const parsed = parseAntigravityLines(content.split(/\r?\n/u), convId);
-        allUsage.push(...parsed.usage);
-        allCosts.push(...parsed.contextCosts);
-        allInstructions.push(...parsed.instructions);
-      } catch {
-      }
-    }
-  }
-  return {
-    parsed: { usage: allUsage, contextCosts: allCosts, instructions: allInstructions },
-    unavailable
-  };
-}
-
 // craft-usage/pricing.ts
-import fs2 from "node:fs";
+import fs3 from "node:fs";
 import os from "node:os";
-import path2 from "node:path";
+import path3 from "node:path";
 var DEFAULT_PRICING_TABLE = {
   "claude-opus-4": { input: 15, output: 75, cache_read: 1.5, cache_write: 18.75 },
   "claude-sonnet-4": { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 },
@@ -1114,10 +1176,10 @@ var DEFAULT_PRICING_TABLE = {
   "deepseek-v3": { input: 0.27, output: 1.1, cache_read: 0.07 }
 };
 function loadPricingTable(env = process.env) {
-  const customPath = env.CRAFT_PRICING_FILE || path2.join(os.homedir(), ".craft", "pricing.json");
+  const customPath = env.CRAFT_PRICING_FILE || path3.join(os.homedir(), ".craft", "pricing.json");
   try {
-    if (!fs2.existsSync(customPath)) return DEFAULT_PRICING_TABLE;
-    const raw = JSON.parse(fs2.readFileSync(customPath, "utf8"));
+    if (!fs3.existsSync(customPath)) return DEFAULT_PRICING_TABLE;
+    const raw = JSON.parse(fs3.readFileSync(customPath, "utf8"));
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return DEFAULT_PRICING_TABLE;
     const merged = { ...DEFAULT_PRICING_TABLE };
     for (const [k, v] of Object.entries(raw)) {
@@ -1164,16 +1226,16 @@ function estimateCostUsd(model, totals, table = DEFAULT_PRICING_TABLE) {
   return { usd: Number(usd.toFixed(6)), matched: hit.key };
 }
 
-// ../craft-common/craft-common-base/dist/trace.js
-import fs3 from "node:fs";
+// ../../../craft-common/craft-common-base/dist/trace.js
+import fs4 from "node:fs";
 import os2 from "node:os";
-import path3 from "node:path";
+import path4 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path3.join(os2.homedir(), ".craft-traces");
-  const primaryDir = path3.resolve(rawPrimary.startsWith("~/") ? path3.join(os2.homedir(), rawPrimary.slice(2)) : rawPrimary);
-  const fallbackDir = options.repoRoot ? path3.join(path3.resolve(options.repoRoot), ".craft", "tmp") : null;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path4.join(os2.homedir(), ".craft-traces");
+  const primaryDir = path4.resolve(rawPrimary.startsWith("~/") ? path4.join(os2.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path4.join(path4.resolve(options.repoRoot), ".craft", "tmp") : null;
   return { primaryDir, fallbackDir };
 }
 function readTraces(options = {}) {
@@ -1186,14 +1248,14 @@ function readTraces(options = {}) {
   for (const dir of dirs) {
     let files;
     try {
-      files = fs3.readdirSync(dir).filter((name) => /^(?:events|trace)-\d{4}-\d{2}-\d{2}\.jsonl$/u.test(name)).sort();
+      files = fs4.readdirSync(dir).filter((name) => /^(?:events|trace)-\d{4}-\d{2}-\d{2}\.jsonl$/u.test(name)).sort();
     } catch {
       continue;
     }
     for (const file of files) {
       let raw;
       try {
-        raw = fs3.readFileSync(path3.join(dir, file), "utf8");
+        raw = fs4.readFileSync(path4.join(dir, file), "utf8");
       } catch {
         continue;
       }
@@ -1233,6 +1295,16 @@ function boolMetric(e, key) {
   return e.metrics[key] === true;
 }
 function summarizeHighlights(plugin, events) {
+  if (plugin === "craft-slim") {
+    const raw = events.reduce((n, e) => n + numMetric(e, "raw_chars"), 0);
+    const saved = raw - events.reduce((n, e) => n + numMetric(e, "slim_chars"), 0);
+    return {
+      total_raw_chars: raw,
+      total_saved_chars: saved,
+      est_saved_tokens: Math.trunc(saved / 3),
+      avg_saved_pct: raw ? Number((saved * 100 / raw).toFixed(2)) : 0
+    };
+  }
   if (plugin === "craft-codebase") {
     const truncated = events.filter((e) => boolMetric(e, "truncated")).length;
     const escalated = events.filter((e) => boolMetric(e, "escalated_gt5")).length;
@@ -1275,6 +1347,10 @@ function summarizeHighlights(plugin, events) {
     const conflicts = upserts.reduce((acc, e) => acc + numMetric(e, "conflict_count"), 0);
     return {
       recalls: recalls.length,
+      adoptions: events.filter((e) => e.cmd === "use" && e.outcome === "ok").length,
+      effective: feedbacks.filter((e) => e.metrics.feedback_outcome === "hit" && e.outcome === "ok").length,
+      misleading: feedbacks.filter((e) => e.metrics.feedback_outcome === "misleading").length,
+      unknown: feedbacks.filter((e) => e.metrics.feedback_outcome === "unknown").length,
       recall_hit_rate: recalls.length ? `${Math.round(recallHits / recalls.length * 100)}%` : "n/a",
       feedbacks: feedbacks.length,
       feedback_closure_rate: recallHits ? `${Math.min(100, Math.round(feedbacks.length / recallHits * 100))}%` : "n/a",
@@ -1293,15 +1369,43 @@ function summarizeHighlights(plugin, events) {
   }
   return {};
 }
+function summarizeTasks(events) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const event of events) {
+    const key = event.metrics.task_hash;
+    if (typeof key !== "string" || !/^[a-f0-9]{24}$/.test(key)) continue;
+    const group = groups.get(key) ?? [];
+    group.push(event);
+    groups.set(key, group);
+  }
+  return Array.from(groups, ([task_hash, group]) => {
+    const slim = group.filter((e) => String(e.plugin) === "craft-slim");
+    const sum = (key, rows = group) => rows.length && rows.every((e) => Number.isFinite(e.metrics[key]) && numMetric(e, key) >= 0) ? rows.reduce((n, e) => n + numMetric(e, key), 0) : null;
+    const raw = sum("raw_chars", slim);
+    const output = sum("slim_chars", slim);
+    const saved = raw === null || output === null ? null : raw - output;
+    return {
+      task_hash,
+      calls: group.length,
+      duration_ms: group.reduce((n, e) => n + e.duration_ms, 0),
+      net_saved_chars: saved,
+      estimated_saved_tokens: saved === null ? null : Math.trunc(saved / 3),
+      measured_tokens: sum("measured_tokens"),
+      retries: sum("retries"),
+      cost_usd: sum("cost_usd")
+    };
+  });
+}
 function buildTraceHealthReport(options = {}) {
   const days = Math.max(1, options.days ?? 7);
-  const events = readTraces({
+  const rawEvents = readTraces({
     days,
-    plugin: options.plugin ?? "all",
+    plugin: options.plugin === "craft-slim" ? "all" : options.plugin ?? "all",
     repoRoot: options.repoRoot,
     traceDir: options.traceDir,
     nowMs: options.nowMs
   });
+  const events = options.plugin === "craft-slim" ? rawEvents.filter((e) => String(e.plugin) === "craft-slim") : rawEvents;
   const byPlugin = /* @__PURE__ */ new Map();
   for (const e of events) {
     const list = byPlugin.get(e.plugin) ?? [];
@@ -1322,7 +1426,7 @@ function buildTraceHealthReport(options = {}) {
       highlights: summarizeHighlights(plugin, list)
     });
   }
-  return { days, total_events: events.length, plugins };
+  return { days, total_events: events.length, plugins, tasks: summarizeTasks(events) };
 }
 function formatTraceHealthReport(report) {
   const lines = [`craft-usage trace (${report.days}d, events=${report.total_events})`];
@@ -1333,6 +1437,9 @@ function formatTraceHealthReport(report) {
   for (const p of report.plugins) {
     const hl = Object.entries(p.highlights).map(([k, v]) => `${k}=${v}`).join(" ");
     lines.push(`${p.plugin} | calls=${p.calls} p50=${p.p50_ms}ms p95=${p.p95_ms}ms | ${hl}`);
+  }
+  for (const task of report.tasks) {
+    lines.push(Object.entries(task).map(([k, v]) => k + "=" + (v ?? "unknown")).join(" "));
   }
   return lines.join("\n");
 }
@@ -1379,6 +1486,7 @@ function fmtTokens(t) {
 async function runCraftUsage(argv, env = process.env) {
   let subcmd = "summary";
   let auditFile = "";
+  let latest = false;
   let days = 7;
   let host = "all";
   let plugin = "all";
@@ -1390,10 +1498,12 @@ async function runCraftUsage(argv, env = process.env) {
     if (arg === "--help" || arg === "-h") {
       return {
         exitCode: 0,
-        output: "Usage: craft-usage [summary|trace|audit <session.jsonl>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--json]"
+        output: "Usage: craft-usage [summary|trace|audit <session.jsonl|--latest>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--json]"
       };
     } else if (arg === "summary" || arg === "trace" || arg === "audit") {
       subcmd = arg;
+    } else if (arg === "--latest" && subcmd === "audit") {
+      latest = true;
     } else if (arg === "--days") {
       days = Number(argv[++i]);
       if (!Number.isSafeInteger(days) || days < 1 || !Number.isFinite(new Date(Date.now() - days * 864e5).getTime())) {
@@ -1423,11 +1533,14 @@ async function runCraftUsage(argv, env = process.env) {
     }
   }
   if (subcmd === "audit") {
-    if (!auditFile || !fs4.existsSync(path4.resolve(auditFile))) {
+    if (latest && auditFile) return { exitCode: 2, output: "choose --latest or a session file" };
+    const selected = latest ? findLatestSessionFile(host, env, root) : void 0;
+    if (selected) auditFile = selected.file;
+    if (!auditFile || !fs5.existsSync(path5.resolve(auditFile))) {
       return { exitCode: 2, output: `craft-usage audit: session file not found: ${auditFile || "(missing)"}` };
     }
-    const report = auditSessionFile(auditFile);
-    return { exitCode: 0, output: json ? JSON.stringify(report, null, 2) : formatSessionAudit(report) };
+    const report = { ...auditSessionFile(auditFile), ...selected ? { selectedBy: selected.source } : {} };
+    return { exitCode: 0, output: json ? JSON.stringify(report, null, 2) : formatSessionAudit(report) + (selected ? "\nSelected by " + selected.source : "") };
   }
   if (subcmd === "trace") {
     const report = buildTraceHealthReport({ days, plugin, repoRoot: root ?? process.cwd(), traceDir });
@@ -1502,7 +1615,7 @@ async function runCraftUsage(argv, env = process.env) {
   }
   return { exitCode: 0, output: lines.join("\n") };
 }
-var invokedDirectly = Boolean(process.argv[1]) && path4.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+var invokedDirectly = Boolean(process.argv[1]) && path5.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   const res = await runCraftUsage(process.argv.slice(2));
   process.stdout.write(`${res.output}

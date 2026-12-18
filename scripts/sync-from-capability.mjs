@@ -7,6 +7,7 @@
  *   3) Hard always-loaded token budget <= 2000 tokens across the 3 core plugins
  */
 import { createHash } from "node:crypto";
+import { sourceProvenance } from "./source-provenance.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,6 +73,8 @@ export function syncFromCapability(sourcePluginsRoot, marketplaceRoot, options =
     return { ok: false, errors, synced, budget: null };
   }
 
+  const budget = checkMarketplaceTokenBudget(sourcePluginsRoot);
+  if (!budget.ok) return {ok:false,errors:["token budget exceeded or missing core plugins"],synced,budget};
   const destPluginsRoot = path.join(marketplaceRoot, "plugins");
   if (apply) {
     fs.mkdirSync(destPluginsRoot, { recursive: true });
@@ -104,8 +107,25 @@ export function syncFromCapability(sourcePluginsRoot, marketplaceRoot, options =
       const releaseVersion = fs.existsSync(firstManifestPath)
         ? (JSON.parse(fs.readFileSync(firstManifestPath, "utf8")).version || existing.version)
         : existing.version;
+      const cap = path.resolve(sourcePluginsRoot, "../..");
+      const provenance = fs.existsSync(path.join(cap, ".git")) ? sourceProvenance(cap, releaseVersion) : null;
+      for (const rel of [".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json"]) {
+        const file = path.join(marketplaceRoot,rel);
+        if (!fs.existsSync(file)) continue;
+        const manifest = JSON.parse(fs.readFileSync(file,"utf8"));
+        manifest.version = releaseVersion;
+        if (rel.startsWith(".claude")) {
+          manifest.description = "Craft 六个本地 CLI 插件";
+          for (const item of manifest.plugins) {
+            const pluginFile = path.join(destPluginsRoot,item.name,".claude-plugin/plugin.json");
+            if (fs.existsSync(pluginFile)) item.description = JSON.parse(fs.readFileSync(pluginFile,"utf8")).description;
+          }
+        }
+        fs.writeFileSync(file,JSON.stringify(manifest,null,2)+"\n");
+      }
       const buildInputs = Array.isArray(existing.build_inputs)
         ? existing.build_inputs.map((entry) => {
+            if (entry?.name === "craft-capability" && provenance) return { ...entry, commit:provenance.source_commit, state:provenance.source_state, snapshot:provenance.source_tree_digest };
             if (entry?.name === "craft-capability" && options.capabilityCommit) {
               return { ...entry, commit: options.capabilityCommit };
             }
@@ -127,6 +147,7 @@ export function syncFromCapability(sourcePluginsRoot, marketplaceRoot, options =
               source_note: `v${releaseVersion} tri-host CLI plugins synchronized from committed craft-capability (${options.capabilityCommit})${options.commonCommit ? ` and craft-common (${options.commonCommit})` : ""}.`,
             }
           : {}),
+        ...(provenance ? { ...provenance, source_repository:buildInputs?.find(e=>e.name==="craft-capability")?.repository ?? "craft-capability" } : {}),
         build_inputs: buildInputs,
         cli_plugins: componentDigests,
       };
@@ -134,11 +155,6 @@ export function syncFromCapability(sourcePluginsRoot, marketplaceRoot, options =
     }
   }
 
-  const budgetRoot = apply ? destPluginsRoot : sourcePluginsRoot;
-  const budget = checkMarketplaceTokenBudget(budgetRoot);
-  if (!budget.ok) {
-    errors.push(`token budget exceeded: ${budget.totalTokens}/${budget.maxTokens} tokens`);
-  }
   return { ok: errors.length === 0, errors, synced, budget };
 }
 
