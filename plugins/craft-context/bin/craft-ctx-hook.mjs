@@ -4,7 +4,7 @@
 import path4 from "node:path";
 import { fileURLToPath } from "node:url";
 
-// ../../../craft-common/craft-common-base/dist/trace.js
+// ../craft-common/craft-common-base/dist/trace.js
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -108,10 +108,10 @@ import os2 from "node:os";
 import path3 from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-// ../../../craft-common/craft-common-base/dist/scope-policy.js
+// ../craft-common/craft-common-base/dist/scope-policy.js
 var COGNITIVE_SCOPE_KINDS = ["user", "project", "workspace", "task", "session", "team", "organization", "global"];
 
-// ../../../craft-common/craft-common-base/dist/validation.js
+// ../craft-common/craft-common-base/dist/validation.js
 function text(value, name) {
   if (typeof value !== "string" || !value.trim())
     throw new Error(`${name} must not be empty`);
@@ -119,7 +119,7 @@ function text(value, name) {
 }
 var SCOPE_KINDS = new Set(COGNITIVE_SCOPE_KINDS);
 
-// ../../../craft-common/craft-common-base/dist/bm25.js
+// ../craft-common/craft-common-base/dist/bm25.js
 var IDENTIFIER = /[A-Za-z]*\d|^[0-9a-f]{8,}$|[-_/.:]{1}/u;
 function tokenize(value) {
   const segmenter = new Intl.Segmenter("zh", { granularity: "word" });
@@ -192,7 +192,7 @@ var Bm25Index = class {
   }
 };
 
-// ../../../craft-common/craft-common-base/dist/craft-config.js
+// ../craft-common/craft-common-base/dist/craft-config.js
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 function stripInlineComment(raw) {
@@ -400,13 +400,13 @@ function loadCraftConfig(repoRoot) {
   return normalizeConfig({}, null);
 }
 
-// ../../../craft-common/craft-common-base/dist/compact-output.js
+// ../craft-common/craft-common-base/dist/compact-output.js
 function formatPipeLine(location, kind, detail) {
   const cleanDetail = detail.replace(/\s+/gu, " ").trim();
   return `${location.trim()} | ${kind.trim()} | ${cleanDetail}`;
 }
 
-// ../../../craft-common/craft-common-ontology/dist/concepts.js
+// ../craft-common/craft-common-ontology/dist/concepts.js
 var CONCEPT_KINDS = [
   "fact",
   "rule",
@@ -434,7 +434,7 @@ function isConceptKind(value) {
   return typeof value === "string" && CONCEPT_KINDS.includes(value);
 }
 
-// ../../../craft-common/craft-common-ontology/dist/validation.js
+// ../craft-common/craft-common-ontology/dist/validation.js
 var CONCEPT_MAX_LENGTH = 300;
 function validateConceptBody(body, name = "body") {
   if (typeof body !== "string" || !body.trim())
@@ -491,13 +491,13 @@ function checkConceptConsistency(records) {
   return issues;
 }
 
-// ../../../craft-common/craft-common-ontology/dist/value-gate.js
+// ../craft-common/craft-common-ontology/dist/value-gate.js
 import { createHash } from "node:crypto";
 
-// ../../../craft-common/craft-common-ontology/dist/evolution.js
+// ../craft-common/craft-common-ontology/dist/evolution.js
 import { createHash as createHash2 } from "node:crypto";
 
-// ../../../craft-common/craft-common-ontology/dist/redlines.js
+// ../craft-common/craft-common-ontology/dist/redlines.js
 var STATIC_CODE_PATTERNS = [
   /(?:表|table)\s*[`'"\w.-]+\s*(?:包含|有|字段为|columns?\s*(?:are|include))/iu,
   /(?:类|class|interface)\s+[A-Za-z_][\w.]*\s*(?:继承|实现|extends|implements)\s+[A-Za-z_][\w.]*/iu,
@@ -804,7 +804,7 @@ function computeRepoIdentity(repoRoot) {
   } catch {
   }
   const repoId = makeShortId("repo", identityPath);
-  return { repoId, repoName, defaultRepoScope: `repo/${repoName.toLowerCase()}` };
+  return { repoId, repoName, gitCommonDir: res.status === 0 ? identityPath : void 0, defaultRepoScope: `repo/${repoName.toLowerCase()}` };
 }
 function stemEnglishWord(word) {
   const lower = word.toLowerCase();
@@ -1012,6 +1012,7 @@ function parseNoteFrontmatter(raw) {
 }
 var CraftContextStore = class {
   repoRoot;
+  sharedTasks;
   repoId;
   defaultRepoScope;
   globalDir;
@@ -1025,6 +1026,7 @@ var CraftContextStore = class {
     }
     const identity = computeRepoIdentity(this.repoRoot);
     this.repoId = identity.repoId;
+    if (identity.gitCommonDir) this.sharedTasks = path3.join(identity.gitCommonDir, "craft", "worktrees.json");
     this.defaultRepoScope = identity.defaultRepoScope;
     const cfg = loadCraftConfig(this.repoRoot).context;
     const rawGlobal = options.globalDir ?? process.env.CRAFT_CTX_GLOBAL_DIR ?? cfg.globalDir ?? path3.join(os2.homedir(), ".craft-context");
@@ -2784,10 +2786,28 @@ var CraftContextStore = class {
    * Assigns deterministic stable `candidateId`, deduplicates across repeated runs via event cursor,
    * respects forget tombstones, and keeps unconfirmed decisions as `draft`.
    */
+  archivedDecisions(selectedTask) {
+    const file = this.sharedTasks;
+    if (!file || !fs3.existsSync(file)) return [];
+    try {
+      const stat = fs3.lstatSync(file);
+      if (!stat.isFile() || stat.size > 8 * 1024 * 1024 || fs3.realpathSync(file) !== file) return [];
+      const data = JSON.parse(fs3.readFileSync(file, "utf8"));
+      if (data?.version !== 1 || !Array.isArray(data.tasks)) return [];
+      return data.tasks.flatMap((task) => {
+        if (typeof task.taskId !== "string" || !/^task-[a-f0-9-]+$/u.test(task.taskId) || !task.archivedAt || !task.mergedInto || !Array.isArray(task.decisions) || selectedTask && selectedTask !== task.taskId && selectedTask !== task.gateId) return [];
+        const lines = task.decisions.filter((d) => typeof d === "string" && !/[\r\n]/u.test(d) && d !== "[redacted]");
+        return [{ taskId: task.taskId, raw: "## Decisions\n" + lines.map((d) => "- " + d).join("\n") }];
+      });
+    } catch {
+      return [];
+    }
+  }
   capturePending(taskId) {
     const dir = path3.join(this.repoRoot, ".craft", "tmp");
     const ledger = taskId ? path3.join(path3.dirname(this.sessionReceiptPath(taskId)), "diagnose-ledger.json") : path3.join(dir, "diagnose-ledger.json");
     const inputs = [
+      ...this.sharedTasks ? [this.sharedTasks] : [],
       ledger,
       path3.join(dir, "ctx-drafts.jsonl"),
       path3.join(dir, "ctx-corrections.jsonl"),
@@ -2883,8 +2903,10 @@ var CraftContextStore = class {
       );
     }
     const handoffPath = path3.join(this.repoRoot, ".scratch", "super-code-handoff", "handoff.md");
-    if (fs3.existsSync(handoffPath)) {
-      const raw = fs3.readFileSync(handoffPath, "utf8");
+    const handoffs = this.archivedDecisions(selectedTask);
+    const archiveIds = new Set(handoffs.map((h) => h.taskId));
+    if (fs3.existsSync(handoffPath)) handoffs.push({ raw: fs3.readFileSync(handoffPath, "utf8") });
+    for (const { raw, taskId: archiveTask } of handoffs) {
       const sectionRe = /^##\s+(?:Decided|Decisions)\s*\r?\n([\s\S]*?)(?=\r?\n##\s+|$)/gimu;
       let match;
       while ((match = sectionRe.exec(raw)) !== null) {
@@ -2895,7 +2917,7 @@ var CraftContextStore = class {
           const safeSummary = sanitizeNoteText(item).replace(/"/gu, "'").trim().slice(0, 100);
           const normItem = safeSummary.toLowerCase().replace(/\s+/gu, " ");
           const candidateId = makeShortId("cand", `handoff_decision|${normItem}`);
-          const fp = hashNormalizedText(`handoff_decision|${normItem}`);
+          const fp = hashNormalizedText(`handoff_decision|${archiveTask ?? ""}|${normItem}`);
           upsertCandidate(
             {
               candidateId,
@@ -2906,14 +2928,16 @@ var CraftContextStore = class {
               summary: safeSummary,
               conclusion: safeSummary,
               boundary: repoScope,
-              verification: "handoff confirmed",
-              detail: "from active handoff ## Decided/Decisions (unconfirmed draft)",
+              verification: "pending decision confirmation",
+              ...archiveTask ? { fromArchive: true } : {},
+              detail: archiveTask ? "archived task decision (unconfirmed draft)" : "from active handoff ## Decided/Decisions (unconfirmed draft)",
               targetScope: "local",
               scopeTag: repoScope,
               tags: ["decision"],
               evidenceRefs: [{
-                evidenceId: makeShortId("ev", `handoff|${normItem}`),
-                kind: "user_confirmed",
+                evidenceId: makeShortId("ev", `handoff|${archiveTask ?? ""}|${normItem}`),
+                ...archiveTask ? { taskId: archiveTask } : {},
+                kind: archiveTask ? "legacy" : "user_confirmed",
                 summary: "handoff decision draft",
                 recordedAt: nowIso
               }],
@@ -3029,7 +3053,8 @@ var CraftContextStore = class {
     const candidates = [...candidatesById.values()];
     state.candidates = Object.fromEntries(candidates.map((c) => [c.candidateId, c]));
     this.writeDistillState(state);
-    return { count: candidates.length, candidates, skippedTombstoned };
+    const visible = selectedTask ? candidates.filter((c) => !c.fromArchive || c.evidenceRefs.some((e) => e.taskId && archiveIds.has(e.taskId))) : candidates;
+    return { count: visible.length, candidates: visible, skippedTombstoned };
   }
   /**
    * Promote a distilled candidate (by stable `candidateId`, NEVER numeric index)

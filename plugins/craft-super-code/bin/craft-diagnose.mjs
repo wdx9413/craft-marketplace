@@ -111,7 +111,7 @@ import fs5 from "node:fs";
 import path5 from "node:path";
 import { randomUUID } from "node:crypto";
 
-// ../../../craft-common/craft-common-base/dist/craft-config.js
+// ../craft-common/craft-common-base/dist/craft-config.js
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 function stripInlineComment(raw) {
@@ -444,7 +444,7 @@ import path4 from "node:path";
 import { parseArgs } from "node:util";
 import { execFileSync } from "node:child_process";
 
-// ../../../craft-common/craft-common-base/dist/trace.js
+// ../craft-common/craft-common-base/dist/trace.js
 import fs3 from "node:fs";
 import os from "node:os";
 import path3 from "node:path";

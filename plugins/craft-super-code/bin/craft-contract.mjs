@@ -12,7 +12,7 @@ import path2 from "node:path";
 import { parseArgs } from "node:util";
 import { execFileSync } from "node:child_process";
 
-// ../../../craft-common/craft-common-base/dist/trace.js
+// ../craft-common/craft-common-base/dist/trace.js
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
