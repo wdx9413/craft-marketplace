@@ -1,0 +1,19 @@
+tests/task-continuity.test.mjs
+  s_1507403c40edfb::t_e4f0be5b77c4ee 10,12,15,19-21,28,30,37,42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "197e0e85aab83c8128953c3db8f463c8acdeff0f",
+  "prompts": {},
+  "sessions": {
+    "s_1507403c40edfb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28950-3e19-7341-b4b2-2feee6788d41",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
