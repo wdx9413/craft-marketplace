@@ -112,7 +112,7 @@ import fs10 from "node:fs";
 import path10 from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 
-// ../../../craft-common/craft-common-base/dist/craft-config.js
+// ../craft-common/craft-common-base/dist/craft-config.js
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 function stripInlineComment(raw) {
@@ -320,7 +320,7 @@ function loadCraftConfig(repoRoot) {
   return normalizeConfig({}, null);
 }
 
-// ../../../craft-common/craft-common-base/dist/compact-output.js
+// ../craft-common/craft-common-base/dist/compact-output.js
 function formatVerifyPass(summary, durationMs) {
   const secs = (Math.max(0, durationMs) / 1e3).toFixed(durationMs < 1e4 ? 2 : 1);
   return `PASS | ${summary.trim()} (${secs}s)`;
@@ -332,7 +332,7 @@ function formatFullLogPointer(logPath, totalLines) {
 // craft-super-code/scripts/craft-verify.mjs
 import { createHash as createHash4 } from "node:crypto";
 
-// ../../../craft-common/craft-common-base/dist/trace.js
+// ../craft-common/craft-common-base/dist/trace.js
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

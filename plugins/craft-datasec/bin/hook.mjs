@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { extname as extname2, join as join3, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// ../../../craft-common/craft-common-base/dist/trace.js
+// ../craft-common/craft-common-base/dist/trace.js
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

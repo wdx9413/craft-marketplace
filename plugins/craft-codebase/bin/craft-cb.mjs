@@ -4,7 +4,7 @@
 import path6 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
-// ../../../craft-common/craft-common-base/dist/craft-config.js
+// ../craft-common/craft-common-base/dist/craft-config.js
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 function stripInlineComment(raw) {
@@ -212,7 +212,7 @@ function loadCraftConfig(repoRoot) {
   return normalizeConfig({}, null);
 }
 
-// ../../../craft-common/craft-common-base/dist/trace.js
+// ../craft-common/craft-common-base/dist/trace.js
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -315,7 +315,7 @@ import fs2 from "node:fs";
 import path3 from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-// ../../../craft-common/craft-common-base/dist/compact-output.js
+// ../craft-common/craft-common-base/dist/compact-output.js
 var DEFAULT_MAX_IMPACT_ITEMS = 15;
 var HARD_MAX_IMPACT_ITEMS = 20;
 var DEFAULT_MAX_OUTPUT_LINES = 150;

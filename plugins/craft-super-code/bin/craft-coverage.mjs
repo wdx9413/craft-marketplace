@@ -6,7 +6,7 @@ import fs4 from "node:fs";
 import path4 from "node:path";
 import { fileURLToPath } from "node:url";
 
-// ../../../craft-common/craft-common-base/dist/trace.js
+// ../craft-common/craft-common-base/dist/trace.js
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

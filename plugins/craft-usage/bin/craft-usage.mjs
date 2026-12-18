@@ -1322,7 +1322,7 @@ function estimateCostUsd(model, totals, table = DEFAULT_PRICING_TABLE) {
   return { usd: Number(usd.toFixed(6)), matched: hit.key };
 }
 
-// ../../../craft-common/craft-common-base/dist/trace.js
+// ../craft-common/craft-common-base/dist/trace.js
 import fs4 from "node:fs";
 import os2 from "node:os";
 import path4 from "node:path";

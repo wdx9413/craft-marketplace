@@ -1,4 +1,4 @@
-# Craft Marketplace 0.31.0
+# Craft Marketplace 0.32.0
 
 六个插件均可单独安装，宿主按需启动。具体发布来源和每包 SHA-256 摘要见 [release.json](release.json)。dirty 表示载荷来自尚未提交的工作树，不能仅从基线提交复现。
 
@@ -132,3 +132,7 @@ GitHub 仓库 issue/PR 只读轮询、0-Token 收件箱与脱敏门禁。配置�
 - GitHub 源只发 GET、只读 open issue/PR，token 仅从环境变量读取，不写入 settings 或消息库。
 - 跨重启用 `message_seen` 去重；单源失败按源上报，不影响其它源。
 - 不做外发消息、不写远端对象；需要双向控制时须显式安装并授权外部插件。
+
+### 0.32 任务接续
+
+Super Code 可通过 craft-worktree recent、resume、checkpoint、recover 和 history 接续任务。Context 以待确认草稿接收归档决策。快照保存在本机 Git 公共目录，未加密，敏感仓库可用 SC_SNAPSHOT=off 禁用自动文件快照。详见插件内 references/cli-tools.md。

@@ -6,10 +6,10 @@ import { createHash as createHash10 } from "node:crypto";
 import fs6 from "node:fs";
 import { homedir as homedir2, tmpdir } from "node:os";
 
-// ../../../craft-common/craft-common-base/dist/digest.js
+// ../craft-common/craft-common-base/dist/digest.js
 import { createHash } from "node:crypto";
 
-// ../../../craft-common/craft-common-base/dist/model-compat.js
+// ../craft-common/craft-common-base/dist/model-compat.js
 function normalizeModelPricing(value) {
   if (value === void 0)
     return void 0;
@@ -35,7 +35,7 @@ function isLoopbackBaseUrl(value) {
   }
 }
 
-// ../../../craft-common/craft-common-settings/dist/model-config.js
+// ../craft-common/craft-common-settings/dist/model-config.js
 function text(value, name, fallback) {
   if (value === void 0)
     return fallback;
@@ -97,7 +97,7 @@ function normalizeModelConfigs(value) {
 import path6 from "node:path";
 import { fileURLToPath } from "node:url";
 
-// ../../../craft-common/craft-common-base/dist/craft-config.js
+// ../craft-common/craft-common-base/dist/craft-config.js
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 function stripInlineComment(raw) {
@@ -305,7 +305,7 @@ function loadCraftConfig(repoRoot) {
   return normalizeConfig({}, null);
 }
 
-// ../../../craft-common/craft-common-base/dist/trace.js
+// ../craft-common/craft-common-base/dist/trace.js
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -401,23 +401,23 @@ function recordTrace(input, options = {}) {
   return { written: false, path: null, event };
 }
 
-// ../../../craft-common/craft-common-settings/dist/settings-source.js
+// ../craft-common/craft-common-settings/dist/settings-source.js
 import { existsSync as existsSync8, readFileSync as readFileSync6 } from "node:fs";
 import { readFile as readFile2 } from "node:fs/promises";
 
-// ../../../craft-common/craft-common-store-local/dist/store.js
+// ../craft-common/craft-common-store-local/dist/store.js
 import { closeSync as closeSync3, constants as constants3, existsSync as existsSync7, fstatSync as fstatSync3, fsyncSync as fsyncSync3, lstatSync as lstatSync6, mkdirSync as mkdirSync7, openSync as openSync3, readFileSync as readFileSync5, readdirSync as readdirSync2, realpathSync as realpathSync2, renameSync as renameSync2, statSync as statSync2, unlinkSync as unlinkSync4, writeFileSync as writeFileSync4 } from "node:fs";
 import { createHash as createHash7, randomUUID as randomUUID4 } from "node:crypto";
 import { backup, DatabaseSync as DatabaseSync4 } from "node:sqlite";
 import { performance as performance2 } from "node:perf_hooks";
 import { AsyncLocalStorage } from "node:async_hooks";
 
-// ../../../craft-common/craft-common-store-local/dist/store-migrations.js
+// ../craft-common/craft-common-store-local/dist/store-migrations.js
 import { copyFileSync, existsSync as existsSync2 } from "node:fs";
 import { mkdirSync } from "node:fs";
 import { basename, join as join2 } from "node:path";
 
-// ../../../craft-common/craft-common-store-local/dist/paths.js
+// ../craft-common/craft-common-store-local/dist/paths.js
 import { createHash as createHash2, randomUUID } from "node:crypto";
 import { chmod, mkdir, open, rename, unlink } from "node:fs/promises";
 import { appendFileSync, closeSync, constants, existsSync as existsSync3, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync2, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -468,14 +468,14 @@ async function atomicPrivateJson(path7, value, platform = process.platform) {
     await chmod(path7, 384);
 }
 
-// ../../../craft-common/craft-common-store-local/dist/content-store.js
+// ../craft-common/craft-common-store-local/dist/content-store.js
 import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { existsSync as existsSync4, linkSync as linkSync2, lstatSync as lstatSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync3, readdirSync, renameSync, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname as dirname2, isAbsolute, join as join4, relative, resolve as resolve2, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-// ../../../craft-common/craft-common-store-local/dist/record-files.js
+// ../craft-common/craft-common-store-local/dist/record-files.js
 import { createHash as createHash4, randomUUID as randomUUID3 } from "node:crypto";
 import { closeSync as closeSync2, constants as constants2, fstatSync as fstatSync2, fsyncSync as fsyncSync2, linkSync as linkSync3, lstatSync as lstatSync3, mkdirSync as mkdirSync4, openSync as openSync2, readFileSync as readFileSync4, readSync, unlinkSync as unlinkSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname3, isAbsolute as isAbsolute2, join as join5, relative as relative2, resolve as resolve3, sep as sep2 } from "node:path";
@@ -514,7 +514,7 @@ var PROSE_FIELDS = new Map(Object.entries({
   semantic_memory: ["content"]
 }));
 
-// ../../../craft-common/craft-common-store-local/dist/trace-shards.js
+// ../craft-common/craft-common-store-local/dist/trace-shards.js
 import { createHash as createHash5 } from "node:crypto";
 import { existsSync as existsSync5, lstatSync as lstatSync4, mkdirSync as mkdirSync5 } from "node:fs";
 import { dirname as dirname4, join as join6 } from "node:path";
@@ -522,18 +522,18 @@ import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
 var TRACE_KINDS = /* @__PURE__ */ new Set(["trace", "trace_event", "trace_feedback", "telemetry_event", "trace_archive"]);
 var TRACE_SHARDED_KINDS = /* @__PURE__ */ new Set([...TRACE_KINDS, "codex_hook_turn", "codex_hook_signal", "context_hook_session"]);
 
-// ../../../craft-common/craft-common-store-local/dist/codebase-shards.js
+// ../craft-common/craft-common-store-local/dist/codebase-shards.js
 import { createHash as createHash6 } from "node:crypto";
 import { existsSync as existsSync6, lstatSync as lstatSync5, mkdirSync as mkdirSync6 } from "node:fs";
 import { dirname as dirname5, join as join7 } from "node:path";
 import { DatabaseSync as DatabaseSync3 } from "node:sqlite";
 
-// ../../../craft-common/craft-common-store-local/dist/store.js
+// ../craft-common/craft-common-store-local/dist/store.js
 import { dirname as dirname6, isAbsolute as isAbsolute3, join as join8, parse, relative as relative3, resolve as resolve4, sep as sep3 } from "node:path";
 var contextLockBudget = new AsyncLocalStorage();
 var projectFenceTransaction = new AsyncLocalStorage();
 
-// ../../../craft-common/craft-common-settings/dist/settings-source.js
+// ../craft-common/craft-common-settings/dist/settings-source.js
 var LocalJsonSettingsSource = class {
   file;
   constructor(file) {
