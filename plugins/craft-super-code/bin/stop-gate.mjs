@@ -1840,14 +1840,23 @@ function hookTask(root, input, kind, env = process.env, protectedBranches = ["ma
 }
 
 // craft-super-code/hooks/stop-gate.mjs
-import fs13 from "node:fs";
-import path13 from "node:path";
+import fs14 from "node:fs";
+import path14 from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 
 // craft-super-code/hooks/context-monitor.mjs
+import fs12 from "node:fs";
+import path12 from "node:path";
+
+// craft-super-code/scripts/lib/rollover.mjs
 import fs11 from "node:fs";
 import path11 from "node:path";
 import os3 from "node:os";
+function rolloverDir(env) {
+  return path11.join(env.XDG_STATE_HOME || path11.join(os3.homedir(), ".local/state"), "craft", "rollover");
+}
+
+// craft-super-code/hooks/context-monitor.mjs
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var inject = (message) => ({ injectSteps: [{ systemMessage: { systemMessage: "\u4EC5\u5728\u672C\u8F6E\u6700\u7EC8\u56DE\u590D\u672B\u5C3E\u63D0\u793A\uFF0C\u4E0D\u8981\u542F\u52A8\u4F1A\u8BDD\u3002" + message } }] });
 var COMPACTIONS = 3;
@@ -1859,18 +1868,25 @@ function handleContextMonitor(input, options = {}) {
   const compact = input.hook_event_name === "PostCompact";
   const preview = input.hookEventName === "PreInvocation" && input.invocationNum === 0;
   const submit = input.hook_event_name === "UserPromptSubmit";
-  if (!compact && !preview && !submit && !options.stop) return {};
+  const post = input.hook_event_name === "PostToolUse";
+  if (!post && !compact && !preview && !submit && !options.stop) return {};
   try {
-    const root = path11.resolve(options.root || input.cwd || input.workspacePaths?.[0] || process.cwd());
+    const dir = rolloverDir(env);
+    const file = path12.join(dir, digest(session) + ".json");
+    const counts = fs12.existsSync(file) ? JSON.parse(fs12.readFileSync(file, "utf8")) : { compact: 0, turns: 0 };
+    if (post && !counts.pending) return {};
+    const root = path12.resolve(options.root || input.cwd || input.workspacePaths?.[0] || process.cwd());
     const state = options.state || readTaskState(root, { taskId: env.SC_TASK_ID });
     const task = state.task;
     const request = submit || preview ? parseRequest(input.prompt || input.lastUserInput) : {};
     const finished = task?.deliveryStatus === "completed" || task?.action === "READY" || task?.mode === "auto" && task.deliveryStatus === "passed";
-    const key = digest(JSON.stringify([root, state.currentBranch, state.taskId, session]));
-    const dir = path11.join(env.XDG_STATE_HOME || path11.join(os3.homedir(), ".local/state"), "craft", "rollover");
-    const file = path11.join(dir, key + ".json");
-    const counts = fs11.existsSync(file) ? JSON.parse(fs11.readFileSync(file, "utf8")) : { compact: 0, turns: 0 };
     if (submit || preview) {
+      const intent = String(input.prompt || input.lastUserInput || "").trim();
+      if (/^(换个会话继续|准备交接)[。！!]?$/u.test(intent)) {
+        const instruction = intent.startsWith("\u6362") ? "\u7528\u6237\u5DF2\u660E\u786E\u8981\u6C42\u6362\u4E2A\u4F1A\u8BDD\u7EE7\u7EED\u3002\u8C03\u7528 craft-rollover\uFF0C\u5148\u5237\u65B0\u5FEB\u7167\u518D\u542F\u52A8\u5E76\u63A5\u7EED\u539F\u4EFB\u52A1\uFF0C\u65E0\u9700\u518D\u6B21\u786E\u8BA4\u3002" : "\u8C03\u7528 craft-rollover \u51C6\u5907\u4EA4\u63A5\u5E76\u5C55\u793A\u9009\u9879\uFF0C\u4E0D\u542F\u52A8\u4F1A\u8BDD\u3002";
+        if (preview) return { injectSteps: [{ systemMessage: { systemMessage: instruction } }] };
+        return { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: instruction } };
+      }
       if (!request.fresh && env.SC_CONTINUITY !== "off" && (request.goal || request.constraints?.length)) {
         updateBrief({ root, state, session, env, data: request, snapshot: collectSnapshot(root), save: true });
       }
@@ -1878,15 +1894,15 @@ function handleContextMonitor(input, options = {}) {
         const category = request.fresh ? "switchShown" : "driftShown";
         if (counts[category]) return {};
         counts[category] = true;
-        fs11.mkdirSync(dir, { recursive: true, mode: 448 });
+        fs12.mkdirSync(dir, { recursive: true, mode: 448 });
         atomic(file, JSON.stringify(counts));
         const message = request.fresh ? "\u72EC\u7ACB\u9700\u6C42\u5EFA\u8BAE\u5F00\u7A7A\u767D\u4F1A\u8BDD\uFF0C\u4E0D\u7EE7\u627F\u4E0A\u4E00\u4EFB\u52A1\u7684\u4EA4\u63A5\u548C\u6388\u6743\u3002\u82E5\u4ECD\u662F\u539F\u4EFB\u52A1\u53EF\u7EE7\u7EED\u3002" : "\u5EFA\u8BAE\u6838\u5BF9\u6700\u65B0\u5DEE\u5F02\u548C\u7528\u6237\u7EA6\u675F\uFF0C\u6536\u5C3E\u540E\u53EF\u8F93\u5165\u300C\u51C6\u5907\u4EA4\u63A5\u300D\u5728\u65B0\u4F1A\u8BDD\u7EE7\u7EED\u3002";
         return preview ? inject(message) : { systemMessage: message };
       }
-      if (submit) return {};
+      if (submit && !counts.pending) return {};
     }
     if (finished) return {};
-    if (counts.shown) return {};
+    if (counts.shown && !compact) return {};
     if (compact) {
       counts.compact++;
       if (input.context_usage_pct >= 75 && input.context_usage_pct <= 100) counts.high = true;
@@ -1896,18 +1912,23 @@ function handleContextMonitor(input, options = {}) {
       counts.turns++;
     }
     if (options.signal) counts.signal = options.signal;
-    const due = counts.signal || counts.high || counts.compact >= COMPACTIONS || counts.compact === 0 && counts.turns + Number(preview) >= FALLBACK_TURNS;
+    const threshold = /^[1-9]\d{0,2}$/u.test(env.SC_ROLLOVER_AFTER) ? Number(env.SC_ROLLOVER_AFTER) : COMPACTIONS;
+    const due = counts.next != null ? counts.compact >= counts.next : counts.signal || counts.high || counts.compact >= threshold || counts.compact === 0 && counts.turns + Number(preview) >= FALLBACK_TURNS;
     if (preview && !due) return {};
     counts.shown = due && !compact && options.host !== "antigravity";
-    fs11.mkdirSync(dir, { recursive: true, mode: 448 });
+    counts.pending = Boolean(due && !counts.shown);
+    if (counts.shown) counts.next = counts.compact + 2;
+    fs12.mkdirSync(dir, { recursive: true, mode: 448 });
     atomic(file, JSON.stringify(counts));
     if (!counts.shown) return {};
     let reason = counts.compact ? `\u5DF2\u538B\u7F29 ${counts.compact} \u6B21` : `\u5DF2\u5B8C\u6210 ${counts.turns} \u8F6E\u5BF9\u8BDD`;
     if (counts.high) reason = "\u538B\u7F29\u540E\u4E0A\u4E0B\u6587\u5360\u7528\u4ECD\u8F83\u9AD8";
     if (counts.signal) reason = counts.signal;
-    if (preview) return inject(reason + "\u3002\u4ECD\u6709\u5F85\u529E\u65F6\u53EF\u8F93\u5165\u300C\u51C6\u5907\u4EA4\u63A5\u300D\uFF0C\u4E5F\u53EF\u7EE7\u7EED\u5F53\u524D\u4F1A\u8BDD\u3002");
+    const advice = reason + "\u3002\u540C\u4E00\u4EFB\u52A1\u4ECD\u6709\u5F85\u529E\u65F6\uFF0C\u5728\u672C\u8F6E\u5B89\u5168\u505C\u987F\u70B9\u81EA\u52A8\u8C03\u7528 craft-rollover \u51C6\u5907\u4EA4\u63A5\uFF0C\u4F7F\u7528\u5BBF\u4E3B\u4EA4\u4E92\u9009\u9879\u63D0\u4F9B\u300C\u6362\u4E2A\u4F1A\u8BDD\u7EE7\u7EED\u300D\u300C\u7EE7\u7EED\u5F53\u524D\u4F1A\u8BDD\u300D\u300C\u67E5\u770B\u4EA4\u63A5\u8BE6\u60C5\u300D\u3002\u53EA\u6709\u7528\u6237\u9009\u62E9\u6362\u4F1A\u8BDD\u624D\u542F\u52A8\u3002\u5DF2\u5B8C\u6210\u3001\u72EC\u7ACB\u65B0\u9700\u6C42\u6216\u6B63\u5728\u4EA4\u63A5\u65F6\u8DF3\u8FC7\u3002";
+    if (preview) return inject(advice);
+    if (post || submit) return { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: advice } };
     const action = options.host === "codex" ? "$craft-rollover" : "/craft-super-code:craft-rollover";
-    return { systemMessage: `${reason}\u3002\u5982\u9700\u65B0\u4F1A\u8BDD\u7EE7\u7EED\uFF0C\u8F93\u5165 ${action} \u51C6\u5907\u4EA4\u63A5\u3002\u5FFD\u7565\u5373\u53EF\u7EE7\u7EED\u5F53\u524D\u4F1A\u8BDD\u3002` };
+    return { systemMessage: `${reason}\u3002\u56DE\u590D\u300C\u6362\u4E2A\u4F1A\u8BDD\u7EE7\u7EED\u300D\u5373\u53EF\u4EA4\u63A5\uFF0C\u6216\u7528 ${action} \u67E5\u770B\u8BE6\u60C5\u3002` };
   } catch (error) {
     process.stderr.write("[craft] context advice unavailable: " + error.message + "\n");
     return {};
@@ -1931,15 +1952,15 @@ async function runContextMonitorCli({ stdin = process.stdin, stdout = process.st
   stdout.write(`${JSON.stringify(processRawContextMonitor(raw))}
 `);
 }
-var invokedDirectly2 = fs11.existsSync(process.argv[1]) && fs11.realpathSync(process.argv[1]) === fileURLToPath2(import.meta.url) && path11.basename(process.argv[1]) === "context-monitor.mjs";
+var invokedDirectly2 = fs12.existsSync(process.argv[1]) && fs12.realpathSync(process.argv[1]) === fileURLToPath2(import.meta.url) && path12.basename(process.argv[1]) === "context-monitor.mjs";
 if (invokedDirectly2) {
   await runContextMonitorCli();
 }
 
 // craft-super-code/scripts/craft-loop.mjs
 import { createHash as createHash4 } from "node:crypto";
-import fs12 from "node:fs";
-import path12 from "node:path";
+import fs13 from "node:fs";
+import path13 from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 var DEFAULT_MAX_ITERATIONS = 10;
 var HARD_MAX_ITERATIONS = 50;
@@ -1952,13 +1973,13 @@ var LOOP_STATUS = Object.freeze({
 var UsageError2 = class extends Error {
 };
 function loopStatePath(root) {
-  return path12.join(path12.resolve(root), ".super-code", "loop", "state.json");
+  return path13.join(path13.resolve(root), ".super-code", "loop", "state.json");
 }
 function loopLedgerPath(root) {
-  return path12.join(path12.resolve(root), ".super-code", "loop", "ledger.md");
+  return path13.join(path13.resolve(root), ".super-code", "loop", "ledger.md");
 }
 function loopSummaryPath(root) {
-  return path12.join(path12.resolve(root), ".super-code", "loop", "summary.md");
+  return path13.join(path13.resolve(root), ".super-code", "loop", "summary.md");
 }
 var VALID_CLAIM_STATUS = /* @__PURE__ */ new Set(["PROVED", "REFUTED", "OPEN", "RETRACT"]);
 function appendLedgerClaim(root, { status, text: text2, locator = "", retractId = null }) {
@@ -1972,13 +1993,13 @@ function appendLedgerClaim(root, { status, text: text2, locator = "", retractId 
     throw new UsageError2("--retract-id must be a positive integer when --status RETRACT");
   }
   const file = loopLedgerPath(root);
-  fs12.mkdirSync(path12.dirname(file), { recursive: true });
-  const existing = fs12.existsSync(file) ? fs12.readFileSync(file, "utf8").split(/\r?\n/u).filter((l) => /^\d+\.\s/u.test(l)) : [];
+  fs13.mkdirSync(path13.dirname(file), { recursive: true });
+  const existing = fs13.existsSync(file) ? fs13.readFileSync(file, "utf8").split(/\r?\n/u).filter((l) => /^\d+\.\s/u.test(l)) : [];
   const id = existing.length + 1;
   const prefix = normStatus === "RETRACT" ? `${id}. RETRACT ${Number(retractId)}:` : `${id}. ${normStatus}:`;
   const loc = String(locator || "").trim();
   const line = loc ? `${prefix} ${cleanText} \u2014 ${loc}` : `${prefix} ${cleanText}`;
-  fs12.appendFileSync(file, `${line}
+  fs13.appendFileSync(file, `${line}
 `, "utf8");
   return { id, status: normStatus, line, path: file };
 }
@@ -1986,13 +2007,13 @@ function writeLoopSummary(root, text2) {
   const clean = String(text2 || "").trim();
   if (!clean) throw new UsageError2("--text is required for summary");
   const file = loopSummaryPath(root);
-  fs12.mkdirSync(path12.dirname(file), { recursive: true });
-  fs12.writeFileSync(file, `${clean}
+  fs13.mkdirSync(path13.dirname(file), { recursive: true });
+  fs13.writeFileSync(file, `${clean}
 `, "utf8");
   return { path: file, bytes: Buffer.byteLength(clean, "utf8") };
 }
 function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
-  const absDir = path12.resolve(dir);
+  const absDir = path13.resolve(dir);
   const results = [];
   let answered = 0;
   let partial = 0;
@@ -2000,11 +2021,11 @@ function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
   for (const rawStem of stems) {
     const stem = String(rawStem || "").trim();
     if (!stem) continue;
-    const answerFile = path12.join(absDir, `${stem}.answer.md`);
-    const partialFile = path12.join(absDir, `${stem}.partial.md`);
+    const answerFile = path13.join(absDir, `${stem}.answer.md`);
+    const partialFile = path13.join(absDir, `${stem}.partial.md`);
     const sentinel = `=== END OF ANSWER ${stem} ===`;
-    if (fs12.existsSync(answerFile)) {
-      const content = fs12.readFileSync(answerFile, "utf8");
+    if (fs13.existsSync(answerFile)) {
+      const content = fs13.readFileSync(answerFile, "utf8");
       const trimmedEnd = content.trimEnd();
       const lastLine = trimmedEnd.split(/\r?\n/u).at(-1)?.trim() || "";
       if (lastLine === sentinel) {
@@ -2013,24 +2034,24 @@ function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
         continue;
       }
       if (trimmedEnd.length > 0) {
-        if (fs12.existsSync(partialFile)) {
-          const prev = fs12.readFileSync(partialFile, "utf8");
+        if (fs13.existsSync(partialFile)) {
+          const prev = fs13.readFileSync(partialFile, "utf8");
           if (content.length >= prev.length) {
-            fs12.renameSync(partialFile, path12.join(absDir, `${stem}.partial.prev.md`));
-            fs12.renameSync(answerFile, partialFile);
+            fs13.renameSync(partialFile, path13.join(absDir, `${stem}.partial.prev.md`));
+            fs13.renameSync(answerFile, partialFile);
           } else {
-            fs12.renameSync(answerFile, path12.join(absDir, `${stem}.partial.prev.md`));
+            fs13.renameSync(answerFile, path13.join(absDir, `${stem}.partial.prev.md`));
           }
         } else {
-          fs12.renameSync(answerFile, partialFile);
+          fs13.renameSync(answerFile, partialFile);
         }
         partial += 1;
         results.push({ stem, status: "partial", file: partialFile });
         continue;
       }
-      fs12.rmSync(answerFile, { force: true });
+      fs13.rmSync(answerFile, { force: true });
     }
-    if (fs12.existsSync(partialFile) && fs12.readFileSync(partialFile, "utf8").trim().length > 0) {
+    if (fs13.existsSync(partialFile) && fs13.readFileSync(partialFile, "utf8").trim().length > 0) {
       partial += 1;
       results.push({ stem, status: "partial", file: partialFile });
     } else {
@@ -2044,20 +2065,20 @@ function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
 }
 function readLoopState(root) {
   const file = loopStatePath(root);
-  if (!fs12.existsSync(file)) return null;
+  if (!fs13.existsSync(file)) return null;
   try {
-    return JSON.parse(fs12.readFileSync(file, "utf8"));
+    return JSON.parse(fs13.readFileSync(file, "utf8"));
   } catch {
     return null;
   }
 }
 function writeLoopState(root, state) {
   const file = loopStatePath(root);
-  fs12.mkdirSync(path12.dirname(file), { recursive: true });
+  fs13.mkdirSync(path13.dirname(file), { recursive: true });
   const temp = `${file}.${process.pid}.tmp`;
-  fs12.writeFileSync(temp, `${JSON.stringify(state, null, 2)}
+  fs13.writeFileSync(temp, `${JSON.stringify(state, null, 2)}
 `, "utf8");
-  fs12.renameSync(temp, file);
+  fs13.renameSync(temp, file);
 }
 function startLoop(root, { prompt, max = DEFAULT_MAX_ITERATIONS, promise = null, features = [] }) {
   const cleanPrompt = String(prompt).trim();
@@ -2067,7 +2088,7 @@ function startLoop(root, { prompt, max = DEFAULT_MAX_ITERATIONS, promise = null,
     throw new UsageError2(`--max must be an integer between 1 and ${HARD_MAX_ITERATIONS}`);
   }
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const runId = `sha256:${createHash4("sha256").update(`${path12.resolve(root)}|${cleanPrompt}|${nowIso}`).digest("hex").slice(0, 16)}`;
+  const runId = `sha256:${createHash4("sha256").update(`${path13.resolve(root)}|${cleanPrompt}|${nowIso}`).digest("hex").slice(0, 16)}`;
   const normalizedFeatures = features.map((text2) => String(text2).trim()).filter(Boolean).map((title, idx) => ({ id: `F${idx + 1}`, title, done: false }));
   const state = {
     schema: "super-code.loop.v1",
@@ -2192,7 +2213,7 @@ function main2(argv = process.argv.slice(2)) {
     return 0;
   }
   const started = performance.now();
-  const root = path12.resolve(args.root);
+  const root = path13.resolve(args.root);
   try {
     if (args.command === "start") {
       const state = startLoop(root, args);
@@ -2270,7 +2291,7 @@ function main2(argv = process.argv.slice(2)) {
     return 2;
   }
 }
-var invokedDirectly3 = Boolean(process.argv[1]) && fs12.existsSync(process.argv[1]) && fs12.realpathSync(process.argv[1]) === fileURLToPath3(import.meta.url) && path12.basename(process.argv[1]) === "craft-loop.mjs";
+var invokedDirectly3 = Boolean(process.argv[1]) && fs13.existsSync(process.argv[1]) && fs13.realpathSync(process.argv[1]) === fileURLToPath3(import.meta.url) && path13.basename(process.argv[1]) === "craft-loop.mjs";
 if (invokedDirectly3) {
   process.exitCode = main2();
 }
@@ -2286,7 +2307,7 @@ function decideStopGate(input, options = {}) {
   if (String(env.SC_STOP_GATE || "").trim().toLowerCase() === "off") return allow();
   if (isAntigravity && input?.terminationReason && input.terminationReason !== "NO_TOOL_CALL") return allow();
   const started = performance.now();
-  const root = path13.resolve(input?.cwd || options.root || (Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : "") || process.cwd());
+  const root = path14.resolve(input?.cwd || options.root || (Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : "") || process.cwd());
   const host = isAntigravity ? "antigravity" : options.host;
   let managed;
   if (input?.cwd || input?.workspacePaths?.length || options.root) {
@@ -2381,7 +2402,7 @@ async function runStopGateCli({ stdin = process.stdin, stdout = process.stdout, 
   stdout.write(`${JSON.stringify(processRawStopGate(raw, { host }))}
 `);
 }
-var invokedDirectly4 = Boolean(process.argv[1]) && fs13.existsSync(process.argv[1]) && fs13.realpathSync(process.argv[1]) === fileURLToPath4(import.meta.url) && path13.basename(process.argv[1]) === "stop-gate.mjs";
+var invokedDirectly4 = Boolean(process.argv[1]) && fs14.existsSync(process.argv[1]) && fs14.realpathSync(process.argv[1]) === fileURLToPath4(import.meta.url) && path14.basename(process.argv[1]) === "stop-gate.mjs";
 if (invokedDirectly4) {
   const hostIdx = process.argv.indexOf("--host");
   const host = hostIdx >= 0 ? process.argv[hostIdx + 1] : void 0;
