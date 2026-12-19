@@ -1,11 +1,11 @@
-# Craft Marketplace 0.32.0
+# Craft Marketplace 0.33.0
 
 六个插件均可单独安装，宿主按需启动。具体发布来源和每包 SHA-256 摘要见 [release.json](release.json)。dirty 表示载荷来自尚未提交的工作树，不能仅从基线提交复现。
 
 | 插件 | 入口 | 用途 |
 | --- | --- | --- |
 | craft-context | craft-ctx | 记忆、笔记、经验和知识的检索、采用、验证、晋升和撤销 |
-| craft-super-code | craft-classify、craft-verify、craft-coverage、craft-review | 分级、授权、验证、评审和交接，含 craft-git、craft-contract、craft-diagnose |
+| craft-super-code | craft-classify、craft-verify、craft-coverage、craft-review、craft-delivery | 分级、授权、验证、评审、独立验收和交接，含 craft-git、craft-contract、craft-diagnose |
 | craft-codebase | craft-cb | 语义位置、依赖、变更影响与测试定位 |
 | craft-slim | craft-slim | 对受支持的命令输出分级压缩，保留错误和退出状态 |
 | craft-usage | craft-usage | 三端 Token、费用估算、Trace 和会话审计 |
