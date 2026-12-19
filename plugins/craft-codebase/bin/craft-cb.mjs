@@ -1,12 +1,482 @@
 #!/usr/bin/env node
 
+// craft-codebase/contracts.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { existsSync as existsSync2 } from "node:fs";
+import { join as join2, posix } from "node:path";
+
+// craft-codebase/repository-files.ts
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { extname, isAbsolute, join, resolve } from "node:path";
+import { homedir } from "node:os";
+var LANGUAGE_EXTENSIONS = Object.freeze({
+  "typescript-javascript": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
+  python: [".py"],
+  java: [".java"],
+  go: [".go"],
+  rust: [".rs"],
+  "c-cpp": [".c", ".h", ".cc", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".cpp", ".mm", ".m"],
+  csharp: [".cs"],
+  ruby: [".rb"],
+  php: [".php"],
+  jvm: [".kt", ".kts", ".scala", ".sc", ".groovy"],
+  swift: [".swift"],
+  dart: [".dart"],
+  lua: [".lua"],
+  shell: [".sh", ".bash"],
+  elixir: [".ex", ".exs"],
+  haskell: [".hs", ".lhs"],
+  ocaml: [".ml", ".mli"],
+  clojure: [".clj", ".cljs", ".cljc", ".edn"],
+  perl: [".pl", ".pm"],
+  r: [".r"],
+  julia: [".jl"],
+  zig: [".zig"],
+  elm: [".elm"],
+  erlang: [".erl", ".hrl"],
+  fsharp: [".fs", ".fsi", ".fsx"],
+  solidity: [".sol"],
+  terraform: [".tf", ".tfvars", ".hcl"],
+  nix: [".nix"],
+  web: [".vue", ".svelte", ".astro", ".html", ".css", ".scss", ".sass", ".less"],
+  sql: [".sql"],
+  powershell: [".ps1", ".psm1"],
+  graphql: [".graphql", ".gql"],
+  protobuf: [".proto"],
+  config: [".toml", ".yaml", ".yml"]
+});
+var LANGUAGE_GROUPS = Object.freeze(Object.fromEntries(
+  Object.entries(LANGUAGE_EXTENSIONS).flatMap(([group, extensions]) => extensions.map((extension) => [extension, group]))
+));
+var EXTENSIONS = new Set(Object.keys(LANGUAGE_GROUPS));
+var GENERATED = /(^|\/)(?:node_modules|vendor|dist|build|target|\.git|\.craft_data|\.next|venv|\.venv|virtualenv|__pycache__)(\/|$)/u;
+var REPOSITORY_SELECTION_LIMITS = Object.freeze({
+  maxFiles: 1500,
+  maxFileBytes: 1024 * 1024,
+  maxTotalBytes: 24 * 1024 * 1024
+});
+var MAX_FILES = REPOSITORY_SELECTION_LIMITS.maxFiles;
+var MAX_FILE_BYTES = REPOSITORY_SELECTION_LIMITS.maxFileBytes;
+var MAX_TOTAL_BYTES = REPOSITORY_SELECTION_LIMITS.maxTotalBytes;
+var GO_CONTEXT_FILES = /* @__PURE__ */ new Set(["go.mod", "go.sum", "go.work", "go.work.sum"]);
+var MAX_CONTEXT_FILE_BYTES = 512 * 1024;
+var MAX_CONTEXT_TOTAL_BYTES = 1024 * 1024;
+var git = (root, args, input) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", input, timeout: 5e3, maxBuffer: 8 * 1024 * 1024, stdio: ["pipe", "pipe", "ignore"] });
+var fileVersion = (stat) => [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
+function hasSymlinkPath(root, path8) {
+  let current = root;
+  for (const component of path8.split("/")) {
+    current = join(current, component);
+    try {
+      if (lstatSync(current).isSymbolicLink()) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+function repositoryFiles(root, _query = "", runGit = git, includeManifests = false) {
+  if (typeof _query !== "string") throw new Error("Expected text query");
+  root = realpathSync(root);
+  const configPath = join(root, ".craft-codebase.json");
+  if (existsSync(configPath) && lstatSync(configPath).isSymbolicLink()) throw new Error("Repository config must be a regular file");
+  const config = existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : {};
+  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("Invalid .craft-codebase.json");
+  if (config.enabled !== void 0 && typeof config.enabled !== "boolean") throw new Error("enabled must be boolean");
+  const excludes = config.exclude_paths ?? [];
+  if (!Array.isArray(excludes) || excludes.some((p) => typeof p !== "string" || !p || isAbsolute(p) || p.includes("\\") || p.split("/").includes(".."))) throw new Error("exclude_paths must contain repository-relative paths");
+  if (config.enabled === false || process.env.CRAFT_CODEBASE_AUTO_INDEX === "0") return { root, state: "disabled", files: [], context_files: [], context_files_omitted: 0, omitted: 0, omitted_by_language: {}, omitted_by_reason: {} };
+  const paths = [...new Set(runGit(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean))].sort();
+  const symlinkPaths = new Set(paths.filter((path8) => {
+    const extension = extname(path8).toLowerCase();
+    return EXTENSIONS.has(extension) && !GENERATED.test(path8) && !excludes.some((p) => path8 === p || path8.startsWith(`${String(p).replace(/\/$/u, "")}/`)) && hasSymlinkPath(root, path8);
+  }));
+  let ignored = "";
+  try {
+    ignored = runGit(root, ["check-ignore", "--no-index", "-z", "--stdin"], paths.filter((path8) => !symlinkPaths.has(path8)).map((path8) => `${path8}\0`).join(""));
+  } catch (error) {
+    if (error.status !== 1) throw error;
+  }
+  const ignoredPaths = new Set(ignored.split("\0"));
+  const context_files = [];
+  let contextFilesBytes = 0, context_files_omitted = 0;
+  for (const path8 of paths) {
+    const manifest = includeManifests && /(?:^|\/)(?:package\.json|pom\.xml|pyproject\.toml|Cargo\.toml|.*\.schema\.json|(?:openapi|swagger)\.json)$/i.test(path8);
+    if (!manifest && !GO_CONTEXT_FILES.has(path8.split("/").pop()) || ignoredPaths.has(path8) || GENERATED.test(path8) || excludes.some((p) => path8 === p || path8.startsWith(`${String(p).replace(/\/$/u, "")}/`))) continue;
+    const absolute = join(root, path8);
+    if (!existsSync(absolute) || hasSymlinkPath(root, path8)) {
+      context_files_omitted++;
+      continue;
+    }
+    const stat = lstatSync(absolute);
+    if (!stat.isFile() || stat.size > MAX_CONTEXT_FILE_BYTES || contextFilesBytes + stat.size > MAX_CONTEXT_TOTAL_BYTES) {
+      context_files_omitted++;
+      continue;
+    }
+    const content = readFileSync(absolute, "utf8");
+    if (content.includes("\0")) {
+      context_files_omitted++;
+      continue;
+    }
+    contextFilesBytes += stat.size;
+    context_files.push({ path: path8, content, digest: createHash("sha256").update(content).digest("hex"), file_version: fileVersion(stat) });
+  }
+  const candidates = /* @__PURE__ */ new Map();
+  const omitted_by_language = {};
+  const omitted_by_reason = {};
+  const omit = (extension, reason = "unspecified") => {
+    const group = LANGUAGE_GROUPS[extension];
+    omitted_by_language[group] = (omitted_by_language[group] ?? 0) + 1;
+    omitted_by_reason[reason] = (omitted_by_reason[reason] ?? 0) + 1;
+  };
+  for (const path8 of paths) {
+    const extension = extname(path8).toLowerCase();
+    if (ignoredPaths.has(path8) || !EXTENSIONS.has(extension) || GENERATED.test(path8) || excludes.some((p) => path8 === p || path8.startsWith(`${String(p).replace(/\/$/u, "")}/`))) continue;
+    const absolute = join(root, path8);
+    if (!existsSync(absolute)) {
+      if (symlinkPaths.has(path8)) omit(extension, "symlink");
+      continue;
+    }
+    const stat = lstatSync(absolute);
+    if (!stat.isFile() || hasSymlinkPath(root, path8)) {
+      omit(extension, "symlink");
+      continue;
+    }
+    if (stat.size > MAX_FILE_BYTES) {
+      omit(extension, "too_large");
+      continue;
+    }
+    const group = LANGUAGE_GROUPS[extension];
+    const queue = candidates.get(group) ?? [];
+    queue.push({ path: path8, absolute, size: stat.size, extension, file_version: fileVersion(stat) });
+    candidates.set(group, queue);
+  }
+  const groups = [...candidates.keys()].sort();
+  const cursors = new Map(groups.map((group) => [group, 0]));
+  const files = [];
+  let bytes = 0;
+  let progressed = true;
+  while (files.length < MAX_FILES && bytes < MAX_TOTAL_BYTES && progressed) {
+    progressed = false;
+    for (const group of groups) {
+      if (bytes >= MAX_TOTAL_BYTES) break;
+      const queue = candidates.get(group);
+      const cursor = cursors.get(group);
+      if (cursor >= queue.length) continue;
+      progressed = true;
+      const candidate = queue[cursor];
+      cursors.set(group, cursor + 1);
+      if (bytes + candidate.size > MAX_TOTAL_BYTES) {
+        omit(candidate.extension, "total_budget");
+        continue;
+      }
+      const content = readFileSync(candidate.absolute, "utf8");
+      if (content.includes("\0")) {
+        omit(candidate.extension, "binary");
+        continue;
+      }
+      bytes += candidate.size;
+      files.push({ path: candidate.path, content, digest: createHash("sha256").update(content).digest("hex"), language: candidate.extension.slice(1), file_version: candidate.file_version });
+    }
+  }
+  for (const [group, queue] of candidates) {
+    const remaining = queue.length - cursors.get(group);
+    if (remaining > 0) {
+      omitted_by_language[group] = (omitted_by_language[group] ?? 0) + remaining;
+      const reason = bytes >= MAX_TOTAL_BYTES ? "total_budget" : "file_budget";
+      omitted_by_reason[reason] = (omitted_by_reason[reason] ?? 0) + remaining;
+    }
+  }
+  files.sort((left, right) => left.path < right.path ? -1 : 1);
+  const omitted = Object.values(omitted_by_language).reduce((sum, count) => sum + count, 0);
+  return { root, state: "ready", files, context_files, context_files_omitted, omitted, omitted_by_language, omitted_by_reason };
+}
+
+// craft-codebase/contracts.ts
+function fields(file, text, load) {
+  const result = /* @__PURE__ */ new Map();
+  const add = (owner, name, type, required) => {
+    const id = owner + "." + name;
+    if (result.has(id)) throw new Error("Ambiguous field");
+    result.set(id, { name, type, required });
+  };
+  if (file.endsWith(".json")) {
+    const doc = JSON.parse(text);
+    const schemas = doc.components?.schemas ?? doc.definitions ?? doc.$defs ?? { root: doc };
+    const documents = /* @__PURE__ */ new Map([[file, doc]]);
+    let budget = 5e3;
+    const resolve2 = (schema, source = file, depth = 0) => {
+      if (--budget < 0 || depth > 24 || schema.oneOf || schema.anyOf) throw Error("Unsupported or cyclic schema");
+      if (schema.$ref) {
+        const [relative, pointer] = schema.$ref.split("#");
+        if (!/^\/(?:[\w.-]+\/)*[\w.-]+$/u.test(pointer || "") || !/^[\w./-]*$/u.test(relative) || relative.startsWith("/") || relative.split("/").includes("..")) throw Error("Unsafe reference");
+        const target = relative ? posix.join(posix.dirname(source), relative) : source;
+        if (!documents.has(target)) {
+          if (documents.size >= 16) throw Error("Reference budget exceeded");
+          documents.set(target, JSON.parse(load(target)));
+        }
+        let value = documents.get(target);
+        for (const key of pointer.slice(1).split("/")) {
+          if (!Object.hasOwn(value, key)) throw Error("Missing reference");
+          value = value[key];
+        }
+        return resolve2(value, target, depth + 1);
+      }
+      if (schema.allOf) {
+        const properties = /* @__PURE__ */ Object.create(null);
+        const required = /* @__PURE__ */ new Set();
+        for (const part of [...schema.allOf, { properties: schema.properties, required: schema.required }]) {
+          const item = resolve2(part, source, depth + 1);
+          for (const name of item.required ?? []) required.add(name);
+          for (const [name, value] of Object.entries(item.properties ?? {})) {
+            if (name in properties) throw Error("Overlapping composition");
+            properties[name] = value;
+          }
+        }
+        return { properties, required: [...required] };
+      }
+      if (schema.type === "array") return { ...schema, items: resolve2(schema.items, source, depth + 1) };
+      if (!schema.properties) return schema;
+      return {
+        ...schema,
+        properties: Object.fromEntries(Object.entries(schema.properties).map(([name, value]) => [name, resolve2(value, source, depth + 1)]))
+      };
+    };
+    const visit = (owner, schema) => {
+      if (schema.required !== void 0 && !Array.isArray(schema.required)) throw new Error("Invalid required list");
+      for (const [name, field] of Object.entries(schema.properties)) {
+        const item = field.type === "array" ? field.items : field;
+        const type = item.type ?? (item.properties && "object");
+        if (typeof type !== "string") throw new Error("Unresolved schema");
+        const array = field.type === "array";
+        add(owner, name, array ? "array/" + type : type, Boolean(schema.required?.includes(name)));
+        if (item.properties) visit(owner + "." + name + (array ? "[]" : ""), item);
+      }
+    };
+    for (const [key, schema] of Object.entries(schemas)) visit(key, resolve2(schema));
+    if ((doc.definitions || doc.$defs) && doc.properties) visit("root", resolve2(doc));
+  } else {
+    const source = text.replace(/\/\*[\s\S]*?\*\/|(?:\/\/|#|--).*$/gm, "");
+    for (const [, owner, body] of source.matchAll(/\bmessage\s+(\w+)\s*\{([^{}]*)\}/g)) {
+      for (const [, label, type, name, tag] of body.matchAll(/(?:(required|repeated|optional)\s+)?([\w.]+)\s+(\w+)\s*=\s*(\d+)/g)) {
+        add(owner, name, [label === "repeated", type, tag].join("/"), label === "required");
+      }
+    }
+    for (const [, owner, body] of source.matchAll(/\b(?:type|input)\s+(\w+)\s*\{([^{}]*)\}/g)) {
+      for (const [, name, type, required] of body.matchAll(/(\w+)\s*:\s*(\w+|\[\w+!?\])(!?)/g)) add(owner, name, type, !!required);
+    }
+    for (const [, owner, body] of source.matchAll(/\bCREATE\s+TABLE\s+(\w+)\s*\(([^;]+)\)/gi)) {
+      for (const row of body.split(",")) {
+        const col = /^\s*(\w+)\s+(\w+)/.exec(row);
+        if (col) add(owner, col[1], col[2].toLowerCase(), /not\s+null/i.test(row));
+      }
+    }
+  }
+  return result;
+}
+function compareContract(root, file, base, peers, limit = 50) {
+  const unresolved = { status: "unresolved", file };
+  const repo = repositoryFiles(root, "", void 0, true);
+  const current = [...repo.files, ...repo.context_files].find((f) => f.path === file);
+  if (base.startsWith("-") || !/\.(?:proto|graphql|gql|sql|json)$/.test(file) || !Number.isInteger(limit) || limit < 1 || limit > 500) return unresolved;
+  try {
+    if (!current) {
+      const deleted = execFileSync2("git", [
+        "--literal-pathspecs",
+        "diff",
+        "--no-ext-diff",
+        "--no-renames",
+        "--name-only",
+        "--diff-filter=D",
+        "-z",
+        base,
+        "--",
+        file
+      ], {
+        cwd: root,
+        timeout: 3e3,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"]
+      });
+      if (deleted !== file + "\0" || existsSync2(join2(root, file))) return unresolved;
+    }
+    const old = execFileSync2("git", ["cat-file", "blob", base + ":" + file], {
+      cwd: root,
+      timeout: 3e3,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+    const indexed = new Map(repo.context_files.map((entry) => [entry.path, entry.content]));
+    const load = (name) => {
+      const content = indexed.get(name);
+      if (content === void 0 || !name.endsWith(".schema.json")) throw Error("Unavailable schema");
+      return content;
+    };
+    const before = fields(file, old, (name) => {
+      load(name);
+      return execFileSync2("git", ["cat-file", "blob", base + ":" + name], {
+        cwd: root,
+        timeout: 3e3,
+        encoding: "utf8",
+        maxBuffer: 524288,
+        stdio: ["ignore", "pipe", "ignore"]
+      });
+    });
+    const after = current ? fields(file, current.content, load) : /* @__PURE__ */ new Map();
+    if (!before.size || current && !after.size && !file.endsWith(".json")) return { ...unresolved, reason: "no-supported-fields" };
+    const changes = [];
+    for (const [field, prior] of before) {
+      const next = after.get(field);
+      if (!next) changes.push({ field, name: prior.name, issue: "removed" });
+      else {
+        if (next.type !== prior.type) changes.push({ field, name: prior.name, issue: "type-or-tag" });
+        if (next.required !== prior.required) changes.push({ field, name: prior.name, issue: "required-changed" });
+      }
+    }
+    for (const [field, next] of after) {
+      if (next.required && !before.has(field)) changes.push({ field, name: next.name, issue: "new-required" });
+    }
+    const affected = new Set(changes.map((change) => change.name));
+    const consumers = peers.map((peer) => {
+      const files = repositoryFiles(peer);
+      const matches = [];
+      let truncated = false;
+      for (const entry of files.files) {
+        const names = /* @__PURE__ */ new Set();
+        for (const token of entry.content.matchAll(/\w+/g)) if (affected.has(token[0])) names.add(token[0]);
+        if (names.size > limit) truncated = true;
+        if (names.size) matches.push({ path: entry.path, fields: [...names].slice(0, limit) });
+      }
+      const tests = matches.filter((item) => /(?:^|\/)(?:tests?\/|test[-_])|[.-](?:test|spec)\./iu.test(item.path));
+      return { peer: files.root, tests: tests.slice(0, limit).map((item) => item.path), state: files.state, omitted: files.omitted, candidates: matches.slice(0, limit), truncated: truncated || matches.length > limit };
+    });
+    return {
+      status: "partial",
+      provider: file,
+      deleted: !current,
+      base,
+      changes: changes.slice(0, limit),
+      truncated: changes.length > limit,
+      consumers,
+      confidence: "structural-subset-and-text-candidates"
+    };
+  } catch {
+    return { ...unresolved, reason: "unsupported-or-unavailable-contract" };
+  }
+}
+
+// craft-codebase/profile.ts
+import { posix as posix2 } from "node:path";
+import { execFileSync as execFileSync3 } from "node:child_process";
+function inspectProject(root, command, target, limit = 50) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error("expected --max 1..500");
+  if (command === "history") {
+    if (!target || target.startsWith("/") || target.split("/").includes("..")) throw new Error("expected relative file");
+    return execFileSync3(
+      "git",
+      ["--literal-pathspecs", "log", "-n", String(limit), "--format=%H %as", "--", target],
+      { cwd: root, encoding: "utf8", timeout: 3e3 }
+    ).trim().split("\n").filter(Boolean);
+  }
+  const repo = repositoryFiles(root, "", void 0, true);
+  const languages = /* @__PURE__ */ new Map();
+  const modules = /* @__PURE__ */ new Map();
+  const contracts = [];
+  const entries = [];
+  const matches = [];
+  if (command === "field" && !/^[a-zA-Z_$][\w$]{0,127}$/.test(target)) throw new Error("expected field identifier");
+  const pattern = command !== "field" ? /(?:)/ : new RegExp(`(?<![\\w$])${target.replaceAll("$", "\\$")}(?![\\w$])`);
+  const manifests = repo.context_files.map((file) => {
+    if (!/(^|\/)package\.json$/.test(file.path)) return { path: file.path };
+    try {
+      const pkg = JSON.parse(file.content);
+      return { path: file.path, scripts: Object.keys(pkg.scripts ?? {}), dependencies: Object.keys(pkg.dependencies ?? {}) };
+    } catch {
+      return { path: file.path, unresolved: true };
+    }
+  });
+  for (const file of [...repo.files, ...repo.context_files.map((f) => ({ ...f, language: "manifest" }))]) {
+    languages.set(file.language, (languages.get(file.language) ?? 0) + 1);
+    const module = file.path.includes("/") ? file.path.split("/")[0] : ".";
+    modules.set(module, (modules.get(module) ?? 0) + 1);
+    if (/\.(proto|graphql|gql|sql|schema\.json)$|(?:openapi|swagger)\./i.test(file.path)) contracts.push(file.path);
+    if (/(?:^|\/)(?:main|index|app|server|cli|__main__)\./i.test(file.path)) entries.push(file.path);
+    if (command !== "field" || matches.length > limit) continue;
+    let line = 0;
+    for (const text of file.content.split("\n")) {
+      line++;
+      const match = pattern.exec(text);
+      if (!match) continue;
+      const tail = text.slice(match.index + target.length);
+      let kind = "reference";
+      if (/^\s*=(?!=|>)/.test(tail)) kind = "possible-write";
+      else if (/^\s*\??:/.test(tail)) kind = "possible-definition";
+      matches.push({ file: file.path, line, kind });
+      if (matches.length > limit) break;
+    }
+  }
+  const candidates = command === "field" ? matches : contracts;
+  const coverage = {
+    state: repo.state,
+    scanned: repo.files.length + manifests.length,
+    omitted: repo.omitted + repo.context_files_omitted,
+    reasons: repo.omitted_by_reason,
+    confidence: "text-candidates",
+    truncated: candidates.length > limit
+  };
+  if (command === "field" || command === "contracts") return { ...coverage, candidates: candidates.slice(0, limit) };
+  return {
+    ...coverage,
+    manifests,
+    languages: Object.fromEntries(languages),
+    modules: Object.fromEntries(modules),
+    entries: entries.slice(0, limit),
+    contracts: contracts.slice(0, limit),
+    truncated: coverage.truncated || entries.length > limit
+  };
+}
+function boundary(root, from, to, limit = 50) {
+  if (![from, to].every((dir) => dir && /^[\w.-]+(?:\/[\w.-]+)*$/u.test(dir) && !dir.split("/").some((segment) => segment === "." || segment === "..")) || !Number.isInteger(limit) || limit < 1 || limit > 500) throw Error("Expected two repo-relative directories and --max 1..500");
+  const repo = repositoryFiles(root);
+  const candidates = [];
+  let scanned = 0;
+  let unresolved = 0;
+  for (const file of repo.files) {
+    if (!file.path.startsWith(from + "/")) continue;
+    if (!/^[cm]?[jt]sx?$/u.test(file.language)) {
+      unresolved++;
+      continue;
+    }
+    scanned++;
+    const imports = /(?:\bfrom\s+|\b(?:import|require)\s*\(?\s*)['"](\.{1,2}\/[^'"\r\n]+)['"]/gu;
+    for (const match of file.content.matchAll(imports)) {
+      const target = posix2.join(posix2.dirname(file.path), match[1]);
+      if (!target.startsWith(to + "/")) continue;
+      if (candidates.length <= limit) candidates.push({ file: file.path, target });
+    }
+  }
+  return {
+    from,
+    to,
+    scanned,
+    unresolved,
+    omitted: repo.omitted,
+    state: repo.state,
+    confidence: "relative-import-candidates",
+    truncated: candidates.length > limit,
+    candidates: candidates.slice(0, limit)
+  };
+}
+
 // craft-codebase/cli.ts
-import path6 from "node:path";
+import path7 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // ../craft-common/craft-common-base/dist/craft-config.js
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync as existsSync3, readFileSync as readFileSync2 } from "node:fs";
+import { join as join3 } from "node:path";
 function stripInlineComment(raw) {
   let quote = null;
   for (let i = 0; i < raw.length; i += 1) {
@@ -202,20 +672,26 @@ function normalizeConfig(raw, sourcePath) {
 var CONFIG_CANDIDATES = [".craft/config.yaml", ".craft/config.yml", ".craft/config.json"];
 function loadCraftConfig(repoRoot) {
   for (const rel of CONFIG_CANDIDATES) {
-    const full = join(repoRoot, rel);
-    if (!existsSync(full))
+    const full = join3(repoRoot, rel);
+    if (!existsSync3(full))
       continue;
-    const rawText = readFileSync(full, "utf8");
+    const rawText = readFileSync2(full, "utf8");
     const parsed = rel.endsWith(".json") ? JSON.parse(rawText) : parseSimpleYaml(rawText);
     return normalizeConfig(asObject(parsed), full);
   }
   return normalizeConfig({}, null);
 }
 
-// ../craft-common/craft-common-base/dist/trace.js
+// ../craft-common/craft-common-base/dist/task-signals.js
+import { createHash as createHash2 } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+
+// ../craft-common/craft-common-base/dist/trace.js
+import { createHash as createHash3 } from "node:crypto";
+import fs2 from "node:fs";
+import os from "node:os";
+import path2 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
 function detectTraceHost(env = process.env) {
@@ -233,9 +709,9 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path.join(os.homedir(), ".craft-traces");
-  const primaryDir = path.resolve(rawPrimary.startsWith("~/") ? path.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
-  const fallbackDir = options.repoRoot ? path.join(path.resolve(options.repoRoot), ".craft", "tmp") : null;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path2.join(os.homedir(), ".craft-traces");
+  const primaryDir = path2.resolve(rawPrimary.startsWith("~/") ? path2.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path2.join(path2.resolve(options.repoRoot), ".craft", "tmp") : null;
   return { primaryDir, fallbackDir };
 }
 function formatDayUtc(date) {
@@ -245,13 +721,13 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
   let removed = 0;
   try {
-    for (const name of fs.readdirSync(dir)) {
+    for (const name of fs2.readdirSync(dir)) {
       const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
       if (!m)
         continue;
       const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
-        fs.rmSync(path.join(dir, name), { force: true });
+        fs2.rmSync(path2.join(dir, name), { force: true });
         removed += 1;
       }
     }
@@ -262,10 +738,10 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
 }
 function appendJsonl(dir, filename, line, retentionDays, nowMs) {
   try {
-    fs.mkdirSync(dir, { recursive: true, mode: 448 });
-    const target = path.join(dir, filename);
-    const isNewFile = !fs.existsSync(target);
-    fs.appendFileSync(target, `${line}
+    fs2.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path2.join(dir, filename);
+    const isNewFile = !fs2.existsSync(target);
+    fs2.appendFileSync(target, `${line}
 `, { encoding: "utf8", mode: 384 });
     if (isNewFile)
       pruneOldTraces(dir, retentionDays, nowMs);
@@ -287,10 +763,10 @@ function recordTrace(input, options = {}) {
     plugin: input.plugin,
     cmd: input.cmd,
     host: input.host ?? detectTraceHost(env),
-    repo: repoRoot ? path.basename(path.resolve(repoRoot)) : "(unknown)",
+    repo: repoRoot ? path2.basename(path2.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: input.metrics ?? {}
+    metrics: repoRoot && env.SC_TASK_ID && !input.metrics?.task_hash ? { ...input.metrics, task_hash: createHash3("sha256").update(JSON.stringify([path2.resolve(repoRoot), env.SC_TASK_ID])).digest("hex").slice(0, 24) } : input.metrics ?? {}
   };
   const day = formatDayUtc(now);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -309,10 +785,10 @@ function recordTrace(input, options = {}) {
 }
 
 // craft-codebase/structural-index.ts
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import fs2 from "node:fs";
-import path3 from "node:path";
+import { execFileSync as execFileSync4 } from "node:child_process";
+import { createHash as createHash4 } from "node:crypto";
+import fs3 from "node:fs";
+import path4 from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // ../craft-common/craft-common-base/dist/compact-output.js
@@ -362,9 +838,9 @@ function capOutputLines(lines, maxLines = DEFAULT_MAX_OUTPUT_LINES) {
 }
 
 // craft-codebase/structural-parser.ts
-import path2 from "node:path";
+import path3 from "node:path";
 function detectLanguage(filePath) {
-  const ext = path2.extname(filePath).toLowerCase();
+  const ext = path3.extname(filePath).toLowerCase();
   if (ext === ".java") return "java";
   if (ext === ".ts" || ext === ".tsx" || ext === ".mts" || ext === ".cts") return "typescript";
   if (ext === ".js" || ext === ".jsx" || ext === ".mjs" || ext === ".cjs") return "javascript";
@@ -913,20 +1389,20 @@ var JS_TO_TS_SWAP = [
   [".cjs", [".cts"]]
 ];
 function normalizePosixPath(p) {
-  return p.split(path3.sep).join("/");
+  return p.split(path4.sep).join("/");
 }
 function readGoModuleName(repoRoot) {
-  const goModPath = path3.join(repoRoot, "go.mod");
-  if (!fs2.existsSync(goModPath)) return null;
-  const text = fs2.readFileSync(goModPath, "utf8");
+  const goModPath = path4.join(repoRoot, "go.mod");
+  if (!fs3.existsSync(goModPath)) return null;
+  const text = fs3.readFileSync(goModPath, "utf8");
   const m = text.match(/^\s*module\s+(\S+)/mu);
   return m ? m[1] : null;
 }
 function resolveImportTargets(fromRelPath, target, kind, repoFiles, goModule = null) {
   if (kind === "es" || kind === "reexport" || kind === "require" || kind === "dynamic") {
     if (!target.startsWith(".")) return [];
-    const fromDir = path3.posix.dirname(fromRelPath);
-    const base = path3.posix.normalize(path3.posix.join(fromDir, target));
+    const fromDir = path4.posix.dirname(fromRelPath);
+    const base = path4.posix.normalize(path4.posix.join(fromDir, target));
     if (repoFiles.has(base)) return [base];
     for (const [jsExt, tsExts] of JS_TO_TS_SWAP) {
       if (base.endsWith(jsExt)) {
@@ -948,11 +1424,11 @@ function resolveImportTargets(fromRelPath, target, kind, repoFiles, goModule = n
     if (target.startsWith(".")) {
       const dots = target.match(/^\.+/u)[0].length;
       const rest = target.slice(dots).replace(/\./gu, "/");
-      let dir = path3.posix.dirname(fromRelPath);
+      let dir = path4.posix.dirname(fromRelPath);
       for (let i = 1; i < dots; i += 1) {
-        dir = path3.posix.dirname(dir);
+        dir = path4.posix.dirname(dir);
       }
-      const base = dir === "." ? rest : rest ? path3.posix.join(dir, rest) : dir;
+      const base = dir === "." ? rest : rest ? path4.posix.join(dir, rest) : dir;
       if (repoFiles.has(`${base}.py`)) return [`${base}.py`];
       if (repoFiles.has(`${base}/__init__.py`)) return [`${base}/__init__.py`];
       return [];
@@ -967,7 +1443,7 @@ function resolveImportTargets(fromRelPath, target, kind, repoFiles, goModule = n
     const goFilesByDir = /* @__PURE__ */ new Map();
     for (const f of repoFiles) {
       if (!f.endsWith(".go") || f.endsWith("_test.go")) continue;
-      const d = path3.posix.dirname(f);
+      const d = path4.posix.dirname(f);
       const list = goFilesByDir.get(d) ?? [];
       list.push(f);
       goFilesByDir.set(d, list);
@@ -990,7 +1466,7 @@ function resolveImportTargets(fromRelPath, target, kind, repoFiles, goModule = n
   if (target.endsWith(".*")) {
     const pkgDir = target.slice(0, -2).replace(/\./gu, "/");
     return javaFiles.filter((f) => {
-      const dir = path3.posix.dirname(f);
+      const dir = path4.posix.dirname(f);
       return dir === pkgDir || dir.endsWith(`/${pkgDir}`);
     }).sort();
   }
@@ -1070,12 +1546,12 @@ var StructuralCodebaseIndex = class {
   #db;
   #excludes;
   constructor(repoRoot, options = {}) {
-    this.repoRoot = path3.resolve(repoRoot);
+    this.repoRoot = path4.resolve(repoRoot);
     this.#backend = options.backend ?? defaultStructuralBackend;
     const cfg = loadCraftConfig(this.repoRoot);
     this.#excludes = /* @__PURE__ */ new Set([...DEFAULT_EXCLUDES, ...cfg.codebase.exclude ?? []]);
-    this.dbPath = options.dbPath ?? path3.join(this.repoRoot, ".craft", "cache", "codebase.sqlite");
-    fs2.mkdirSync(path3.dirname(this.dbPath), { recursive: true });
+    this.dbPath = options.dbPath ?? path4.join(this.repoRoot, ".craft", "cache", "codebase.sqlite");
+    fs3.mkdirSync(path4.dirname(this.dbPath), { recursive: true });
     this.#db = new DatabaseSync(this.dbPath);
     this.#db.exec(`
       PRAGMA journal_mode = WAL;
@@ -1130,24 +1606,24 @@ var StructuralCodebaseIndex = class {
     this.#db.close();
   }
   walkSourceFiles(scopeRel) {
-    const startDir = scopeRel ? path3.resolve(this.repoRoot, scopeRel) : this.repoRoot;
-    if (!fs2.existsSync(startDir)) return [];
-    const stat = fs2.statSync(startDir);
+    const startDir = scopeRel ? path4.resolve(this.repoRoot, scopeRel) : this.repoRoot;
+    if (!fs3.existsSync(startDir)) return [];
+    const stat = fs3.statSync(startDir);
     if (stat.isFile()) {
-      const rel = normalizePosixPath(path3.relative(this.repoRoot, startDir));
+      const rel = normalizePosixPath(path4.relative(this.repoRoot, startDir));
       return detectLanguage(rel) ? [rel] : [];
     }
     const found = [];
     const stack = [startDir];
     while (stack.length > 0) {
       const dir = stack.pop();
-      for (const entry of fs2.readdirSync(dir, { withFileTypes: true })) {
+      for (const entry of fs3.readdirSync(dir, { withFileTypes: true })) {
         if (this.#excludes.has(entry.name)) continue;
-        const full = path3.join(dir, entry.name);
+        const full = path4.join(dir, entry.name);
         if (entry.isDirectory()) {
           stack.push(full);
         } else if (entry.isFile() && detectLanguage(entry.name)) {
-          found.push(normalizePosixPath(path3.relative(this.repoRoot, full)));
+          found.push(normalizePosixPath(path4.relative(this.repoRoot, full)));
         }
       }
     }
@@ -1171,15 +1647,15 @@ var StructuralCodebaseIndex = class {
     this.#db.exec("BEGIN");
     try {
       for (const rel of diskFiles) {
-        const full = path3.join(this.repoRoot, rel);
-        const st = fs2.statSync(full);
+        const full = path4.join(this.repoRoot, rel);
+        const st = fs3.statSync(full);
         const existing = getFile.get(rel);
         if (existing && existing.imports_indexed === 1 && existing.mtime_ms === st.mtimeMs && existing.size === st.size) {
           reused += 1;
           continue;
         }
-        const content = fs2.readFileSync(full, "utf8");
-        const sha = createHash("sha256").update(content, "utf8").digest("hex");
+        const content = fs3.readFileSync(full, "utf8");
+        const sha = createHash4("sha256").update(content, "utf8").digest("hex");
         const language = detectLanguage(rel);
         if (existing && existing.imports_indexed === 1 && existing.sha256 === sha) {
           upsertFile.run(rel, language, st.mtimeMs, st.size, sha);
@@ -1224,7 +1700,7 @@ var StructuralCodebaseIndex = class {
   }
   /** Command 1: `craft-cb outline <file>` — pipe-delimited skeleton without bodies. */
   outline(fileRel) {
-    const rel = normalizePosixPath(path3.relative(this.repoRoot, path3.resolve(this.repoRoot, fileRel)));
+    const rel = normalizePosixPath(path4.relative(this.repoRoot, path4.resolve(this.repoRoot, fileRel)));
     this.sync(rel);
     const rows = this.#db.prepare(
       "SELECT rel_path, kind, start_line, end_line, signature FROM symbols WHERE rel_path = ? ORDER BY start_line ASC"
@@ -1260,12 +1736,12 @@ var StructuralCodebaseIndex = class {
   readSlice(spec, maxLines = 150) {
     const match = spec.match(/^(.+):(\d+)-(\d+)$/u);
     if (!match) throw new Error(`read expects <file:start-end>, got: ${spec}`);
-    const rel = normalizePosixPath(path3.relative(this.repoRoot, path3.resolve(this.repoRoot, match[1])));
+    const rel = normalizePosixPath(path4.relative(this.repoRoot, path4.resolve(this.repoRoot, match[1])));
     const reqStart = Math.max(1, Number(match[2]));
     const reqEnd = Math.max(reqStart, Number(match[3]));
-    const fullPath = path3.join(this.repoRoot, rel);
-    if (!fs2.existsSync(fullPath)) throw new Error(`file not found: ${rel}`);
-    const lines = fs2.readFileSync(fullPath, "utf8").replace(/\r\n/gu, "\n").split("\n");
+    const fullPath = path4.join(this.repoRoot, rel);
+    if (!fs3.existsSync(fullPath)) throw new Error(`file not found: ${rel}`);
+    const lines = fs3.readFileSync(fullPath, "utf8").replace(/\r\n/gu, "\n").split("\n");
     const lang = detectLanguage(rel) ?? "typescript";
     const expandedStart = expandLeadingContext(lines, reqStart, lang);
     const boundedEnd = Math.min(lines.length, reqEnd);
@@ -1275,6 +1751,34 @@ var StructuralCodebaseIndex = class {
       numbered.push(`${String(ln).padStart(4, " ")} | ${lines[ln - 1]}`);
     }
     return capOutputLines(numbered, maxLines);
+  }
+  callers(target, testsOnly, limit = DEFAULT_MAX_IMPACT_ITEMS) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error("Invalid traversal limit");
+    this.sync();
+    const refs = this.#db.prepare("SELECT rel_path, line FROM refs WHERE symbol_name = ? ORDER BY rel_path, line LIMIT ?");
+    const enclosing = this.#db.prepare("SELECT name FROM symbols WHERE rel_path = ? AND start_line <= ? AND end_line >= ? ORDER BY start_line DESC, end_line LIMIT 1");
+    const queue = [[target]];
+    const seen = /* @__PURE__ */ new Set();
+    const lines = [];
+    let visited = 0;
+    while (queue.length) {
+      const chain = queue.shift();
+      const name = chain[chain.length - 1];
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const sites = refs.all(name, limit * 4 + 1);
+      for (const site of sites) {
+        if (++visited > limit * 4 || lines.length >= limit) return { lines, truncated: true, confidence: "candidate" };
+        const test = TEST_FILE_PATTERN.test(site.rel_path);
+        const owner = enclosing.get(site.rel_path, site.line, site.line);
+        if (!test && owner) queue.push([...chain, owner.name]);
+        if (test === testsOnly) {
+          const reason = chain.join(" <- ");
+          lines.push(formatPipeLine(site.rel_path + ":" + site.line, test ? "test" : "caller", reason));
+        }
+      }
+    }
+    return { lines, truncated: false, confidence: "candidate" };
   }
   /**
    * Command 4: `craft-cb impact <symbol>` — direct callers + related test files,
@@ -1323,8 +1827,8 @@ var StructuralCodebaseIndex = class {
    * reverse `importedBy` files across TS/JS, Python, Go, and Java.
    */
   deps(fileRel) {
-    const rel = normalizePosixPath(path3.relative(this.repoRoot, path3.resolve(this.repoRoot, fileRel)));
-    if (!fs2.existsSync(path3.join(this.repoRoot, rel))) {
+    const rel = normalizePosixPath(path4.relative(this.repoRoot, path4.resolve(this.repoRoot, fileRel)));
+    if (!fs3.existsSync(path4.join(this.repoRoot, rel))) {
       throw new Error(`file not found: ${rel}`);
     }
     this.sync();
@@ -1379,7 +1883,7 @@ var StructuralCodebaseIndex = class {
     };
   }
   readGitText(args) {
-    return execFileSync("git", [...args], {
+    return execFileSync4("git", [...args], {
       cwd: this.repoRoot,
       encoding: "utf8",
       stdio: ["pipe", "pipe", "pipe"]
@@ -1595,8 +2099,8 @@ var StructuralCodebaseIndex = class {
 
 // craft-codebase/lsp-broker.ts
 import { spawn } from "node:child_process";
-import fs3 from "node:fs";
-import path4 from "node:path";
+import fs4 from "node:fs";
+import path5 from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 var DEFAULT_LSP_QUERY_TIMEOUT_MS = 5e3;
 var LspRpcError = class extends Error {
@@ -1682,9 +2186,9 @@ function findSymbolIdentifierPosition(content, line1Based, symbolName, encoding)
 }
 function safeRealpath(targetPath) {
   try {
-    return fs3.realpathSync(targetPath);
+    return fs4.realpathSync(targetPath);
   } catch {
-    return path4.resolve(targetPath);
+    return path5.resolve(targetPath);
   }
 }
 function uriToPaths(uri, cwd) {
@@ -1694,17 +2198,17 @@ function uriToPaths(uri, cwd) {
   const fsPath = fileURLToPath(uri);
   const realCwd = safeRealpath(cwd);
   const realTarget = safeRealpath(fsPath);
-  const rel = path4.relative(realCwd, realTarget).split(path4.sep).join("/");
-  if (!rel.startsWith("..") && !path4.isAbsolute(rel)) {
+  const rel = path5.relative(realCwd, realTarget).split(path5.sep).join("/");
+  if (!rel.startsWith("..") && !path5.isAbsolute(rel)) {
     return { absPath: realTarget, relPath: rel };
   }
-  return { absPath: realTarget, relPath: fsPath.split(path4.sep).join("/") };
+  return { absPath: realTarget, relPath: fsPath.split(path5.sep).join("/") };
 }
 function readCachedLine(absPath, line0, cache) {
   if (!absPath) return "";
   let lines = cache.get(absPath);
   if (lines === void 0) {
-    lines = fs3.existsSync(absPath) ? fs3.readFileSync(absPath, "utf8").replace(/\r\n/gu, "\n").split("\n") : null;
+    lines = fs4.existsSync(absPath) ? fs4.readFileSync(absPath, "utf8").replace(/\r\n/gu, "\n").split("\n") : null;
     cache.set(absPath, lines);
   }
   return lines?.[line0] ?? "";
@@ -1835,14 +2339,14 @@ var SingleShotLspClient = class {
   request(method, params, timeoutMs) {
     if (this.#closedError) return Promise.reject(this.#closedError);
     const id = this.#nextId++;
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve2, reject) => {
       const boundedMs = Math.max(10, timeoutMs);
       const timer = setTimeout(() => {
         this.#pending.delete(id);
         reject(new LspRpcError("timeout", `LSP ${method} timed out after ${boundedMs}ms`));
       }, boundedMs);
       timer.unref?.();
-      this.#pending.set(id, { method, resolve, reject, timer });
+      this.#pending.set(id, { method, resolve: resolve2, reject, timer });
       this.write({ jsonrpc: "2.0", id, method, params });
     });
   }
@@ -1856,17 +2360,17 @@ var SingleShotLspClient = class {
     }
     this.#child.stdin.end();
     if (this.#child.exitCode === null) {
-      await new Promise((resolve) => {
+      await new Promise((resolve2) => {
         const killTimer = setTimeout(() => {
           if (this.#child.exitCode === null && !this.#child.killed) {
             this.#child.kill("SIGTERM");
           }
-          resolve();
+          resolve2();
         }, graceful ? 200 : 10);
         killTimer.unref?.();
         this.#child.once("close", () => {
           clearTimeout(killTimer);
-          resolve();
+          resolve2();
         });
       });
     }
@@ -1893,12 +2397,12 @@ var LazyLspBroker = class {
     const kind = method.includes("reference") ? "reference" : "implementation";
     if (this.#transport) {
       try {
-        const raw = await new Promise((resolve, reject) => {
+        const raw = await new Promise((resolve2, reject) => {
           const timer = setTimeout(() => reject(new LspRpcError("timeout", `LSP query timed out after ${timeoutMs}ms`)), timeoutMs);
           timer.unref?.();
           this.#transport(spec, method, params, timeoutMs).then((res) => {
             clearTimeout(timer);
-            resolve(res);
+            resolve2(res);
           }).catch((err) => {
             clearTimeout(timer);
             reject(err);
@@ -1963,8 +2467,8 @@ var LazyLspBroker = class {
   async querySymbol(spec, target, options = {}) {
     const timeoutMs = Math.max(20, spec.queryTimeoutMs ?? DEFAULT_LSP_QUERY_TIMEOUT_MS);
     const methods = options.methods ?? ["implementation", "references"];
-    const fullPath = path4.resolve(spec.cwd, target.relPath);
-    const content = target.content ?? fs3.readFileSync(fullPath, "utf8");
+    const fullPath = path5.resolve(spec.cwd, target.relPath);
+    const content = target.content ?? fs4.readFileSync(fullPath, "utf8");
     const fileUri = pathToFileURL(safeRealpath(fullPath)).href;
     const languageId = target.languageId ?? spec.language;
     if (this.#transport) {
@@ -2023,7 +2527,7 @@ var LazyLspBroker = class {
         {
           processId: process.pid,
           rootUri,
-          workspaceFolders: [{ uri: rootUri, name: path4.basename(spec.cwd) }],
+          workspaceFolders: [{ uri: rootUri, name: path5.basename(spec.cwd) }],
           capabilities: {
             general: { positionEncodings: ["utf-16", "utf-8"] },
             textDocument: {
@@ -2138,16 +2642,16 @@ var LazyLspBroker = class {
 
 // craft-codebase/arch-hotspots.ts
 import { spawnSync } from "node:child_process";
-import fs4 from "node:fs";
-import path5 from "node:path";
+import fs5 from "node:fs";
+import path6 from "node:path";
 function scanArchHotspots(repoRoot, options = {}) {
-  const absRoot = path5.resolve(repoRoot);
+  const absRoot = path6.resolve(repoRoot);
   const maxCommits = Math.max(10, options.maxCommits ?? 100);
   const maxCandidates = Math.max(1, options.maxCandidates ?? 10);
-  const hasGlossary = fs4.existsSync(path5.join(absRoot, "GLOSSARY.md"));
-  const adrDir = path5.join(absRoot, "docs", "adr");
-  const adrCount = fs4.existsSync(adrDir) && fs4.statSync(adrDir).isDirectory() ? fs4.readdirSync(adrDir).filter((f) => f.endsWith(".md")).length : 0;
-  const git = spawnSync("git", ["log", `-n`, String(maxCommits), "--name-only", "--pretty=format:"], {
+  const hasGlossary = fs5.existsSync(path6.join(absRoot, "GLOSSARY.md"));
+  const adrDir = path6.join(absRoot, "docs", "adr");
+  const adrCount = fs5.existsSync(adrDir) && fs5.statSync(adrDir).isDirectory() ? fs5.readdirSync(adrDir).filter((f) => f.endsWith(".md")).length : 0;
+  const git2 = spawnSync("git", ["log", `-n`, String(maxCommits), "--name-only", "--pretty=format:"], {
     cwd: absRoot,
     encoding: "utf8",
     timeout: 5e3,
@@ -2156,12 +2660,12 @@ function scanArchHotspots(repoRoot, options = {}) {
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }
   });
   const freq = /* @__PURE__ */ new Map();
-  if (git.status === 0 && git.stdout) {
-    for (const rawLine of git.stdout.split(/\r?\n/u)) {
+  if (git2.status === 0 && git2.stdout) {
+    for (const rawLine of git2.stdout.split(/\r?\n/u)) {
       const rel = rawLine.trim().replace(/\\/gu, "/");
       if (!rel || !detectLanguage(rel)) continue;
       if (/(?:^|\/)(?:tests?|__tests__|fixtures?)\/|(?:\.test\.|\.spec\.|_test\.)/iu.test(rel)) continue;
-      if (!fs4.existsSync(path5.join(absRoot, rel))) continue;
+      if (!fs5.existsSync(path6.join(absRoot, rel))) continue;
       freq.set(rel, (freq.get(rel) ?? 0) + 1);
     }
   }
@@ -2170,8 +2674,8 @@ function scanArchHotspots(repoRoot, options = {}) {
   const candidates = [];
   try {
     for (const [file, commits] of ranked) {
-      const absFile = path5.join(absRoot, file);
-      const raw = fs4.readFileSync(absFile, "utf8");
+      const absFile = path6.join(absRoot, file);
+      const raw = fs5.readFileSync(absFile, "utf8");
       const lines = raw.split(/\r?\n/u).length;
       const outline = index.outline(file);
       const symbols = outline.length;
@@ -2248,12 +2752,31 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
   if (opts.help) {
     return {
       exitCode: 0,
-      output: "Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]"
+      output: "Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|architecture> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]"
     };
   }
   const cmd = opts.positional[0];
   const target = opts.positional[1] ?? (cmd === "diff-impact" ? opts.baseRef : "");
-  if (cmd === "hotspots") {
+  if (["profile", "map", "onboard", "field", "history", "contracts"].includes(cmd) || cmd === "architecture" && target) {
+    try {
+      if (cmd === "architecture") {
+        const result = boundary(opts.root, target, opts.positional[2], opts.maxItems);
+        return { exitCode: 0, output: JSON.stringify(result) };
+      }
+      if (cmd === "contracts" && target) {
+        const report = compareContract(opts.root, target, opts.baseRef, opts.positional.slice(2), opts.maxItems);
+        return { exitCode: 0, output: JSON.stringify(report) };
+      }
+      const reports = [opts.root, ...opts.positional.slice(2)].map((root) => ({
+        root: path7.resolve(root),
+        result: inspectProject(root, cmd, target, opts.maxItems)
+      }));
+      return { exitCode: 0, output: JSON.stringify(reports, null, 2) };
+    } catch (error) {
+      return { exitCode: 1, output: error.message };
+    }
+  }
+  if (cmd === "hotspots" || cmd === "architecture") {
     const started2 = performance.now();
     const report = scanArchHotspots(opts.root, { maxCandidates: opts.maxItems });
     const output = opts.json ? JSON.stringify(report, null, 2) : formatArchHotspots(report);
@@ -2268,7 +2791,7 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
     return { exitCode: 0, output };
   }
   if (!cmd || !target) {
-    return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots> and <target>" };
+    return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|architecture> and <target>" };
   }
   const started = performance.now();
   const index = new StructuralCodebaseIndex(opts.root);
@@ -2325,6 +2848,9 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
         metrics: { lang: detectLanguage(filePart) ?? "unknown", output_lines: lines.length, output_chars: output.length }
       });
       return { exitCode: 0, output };
+    }
+    if (cmd === "tests" || cmd === "flow") {
+      return { exitCode: 0, output: JSON.stringify(index.callers(target, cmd === "tests", opts.maxItems)) };
     }
     if (cmd === "impact") {
       const res = index.impact(target, { maxItems: opts.maxItems });
@@ -2389,7 +2915,7 @@ async function runCraftCbAsync(argv, defaultRoot = process.cwd(), broker = new L
     index.close();
   }
   const lspStarted = performance.now();
-  const lspCfg = lang ? loadCraftConfig(path6.resolve(opts.root)).codebase.lsp?.[lang] : void 0;
+  const lspCfg = lang ? loadCraftConfig(path7.resolve(opts.root)).codebase.lsp?.[lang] : void 0;
   let lspNote;
   let lspMode = "fallback";
   if (!definition || !lang || !lspCfg) {
@@ -2400,7 +2926,7 @@ async function runCraftCbAsync(argv, defaultRoot = process.cwd(), broker = new L
         language: lang,
         command: lspCfg.command,
         args: lspCfg.args,
-        cwd: path6.resolve(opts.root),
+        cwd: path7.resolve(opts.root),
         queryTimeoutMs: lspCfg.queryTimeoutMs
       },
       { relPath: definition.relPath, line: definition.startLine, symbolName: target }
@@ -2425,7 +2951,7 @@ async function runCraftCbAsync(argv, defaultRoot = process.cwd(), broker = new L
   return { exitCode: 0, output: `${base.output}
 ${lspNote}` };
 }
-var invokedDirectly = Boolean(process.argv[1]) && path6.resolve(process.argv[1]) === fileURLToPath2(import.meta.url);
+var invokedDirectly = Boolean(process.argv[1]) && path7.resolve(process.argv[1]) === fileURLToPath2(import.meta.url);
 if (invokedDirectly) {
   const result = await runCraftCbAsync(process.argv.slice(2));
   process.stdout.write(`${result.output}

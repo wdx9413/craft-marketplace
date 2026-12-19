@@ -1,5 +1,24 @@
 {
   "craft-datasec-guard": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./bin/hook.mjs antigravity PreInvocation",
+        "timeout": 15
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./bin/hook.mjs antigravity PostToolUse",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "*",

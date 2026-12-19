@@ -1,16 +1,135 @@
 #!/usr/bin/env node
 
+// craft-datasec/rules.ts
+var TOKEN_PREFIX = `${"CRAFT"}_${"DATASEC"}_`;
+var EMAIL_LOCAL_MAX = 64;
+var MAX_SCAN_CHARS = 8 * 1024 * 1024;
+var PHONE = String.raw`(?<![0-9A-Za-z])(?:\+?86[ .-]?)?1[3-9]\d(?:\d{8}|[ .-]\d{4}[ .-]\d{4})(?![0-9A-Za-z]|\.\d)`;
+var EMAIL = String.raw`(?<![A-Z0-9._%+-])[A-Z0-9][A-Z0-9._%+-]{0,${EMAIL_LOCAL_MAX}}@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![A-Z0-9.-])`;
+var DEFAULT_RULES = [
+  { name: "phone", pattern: PHONE },
+  { name: "identity", pattern: String.raw`(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)`, enabled: false },
+  { name: "email", pattern: EMAIL, flags: "i" },
+  { name: "ipv4", pattern: String.raw`(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)(?![\d.])`, enabled: false },
+  { name: "bank", pattern: String.raw`(?<!\d)(?:62|4|5[1-5])\d{14,17}(?!\d)`, enabled: false },
+  { name: "api_key", pattern: String.raw`\b(?:api[_-]?(?:key|secret)|(?:access[_-]?)?token|secret[_-]?key|authorization)\b["']?\s*[:=]\s*["']?(?:Bearer\s+)?([A-Z0-9_./+=~-]{8,})`, flags: "i", group: 1 },
+  { name: "password", pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: "i", group: 1 },
+  { name: "provider_key", pattern: String.raw`\b(?:sk-[\w-]{24,}|gh[pousr]_[\w]{30,}|AKIA[A-Z0-9]{16})\b` },
+  { name: "jwt", pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}` },
+  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
+  { name: "chinese_name", pattern: String.raw`姓名["'\s:：]+([\p{Script=Han}]{2,4})`, flags: "u", group: 1, enabled: false },
+  { name: "service_400", pattern: String.raw`(?<!\d)400[ -]?\d{3}[ -]?\d{4}(?!\d)`, enabled: false },
+  { name: "landline", pattern: String.raw`(?<!\d)0(?:10|2\d|[3-9]\d{2})[ -]?\d{7,8}(?!\d)`, enabled: false },
+  { name: "license_plate", pattern: String.raw`[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-Z][A-HJ-NP-Z0-9]{5,6}`, flags: "u", enabled: false },
+  { name: "us_ssn", pattern: String.raw`(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)`, enabled: false },
+  { name: "iban", pattern: String.raw`\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b`, enabled: false },
+  { name: "cn_address", pattern: String.raw`(?:[\p{Script=Han}]{2,6}(?:省|市|自治区))[\p{Script=Han}0-9]{2,20}(?:区|县|市)[\p{Script=Han}0-9A-Za-z-]{2,30}(?:路|街|道|巷|弄|号|栋|楼|室)`, flags: "u", enabled: false }
+];
+var FULLWIDTH = /[０-９＠]/;
+function fold(text) {
+  return text.replace(/[０-９＠]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 65248));
+}
+var TOKEN_PATTERN = new RegExp(`\\[${TOKEN_PREFIX}[a-z0-9_]+_[a-f0-9]{32}\\]`, "g");
+var Sanitizer = class {
+  rules;
+  token;
+  isProtected;
+  bypass;
+  count = 0;
+  names = /* @__PURE__ */ new Set();
+  /** Every replaced span, in order. Ask mode uses it to record per-value review digests. */
+  values = [];
+  constructor(rules, token, isProtected, bypass) {
+    this.token = token;
+    this.isProtected = isProtected;
+    this.bypass = bypass;
+    const active = rules.filter((rule) => rule.enabled !== false);
+    for (const rule of DEFAULT_RULES) {
+      if ((rule.name === "password" || rule.name === "api_key") && active.some((item) => item.name === rule.name)) {
+        const prefix = rule.pattern.split(String.raw`\s*[:=]`)[0];
+        active.push({ ...rule, pattern: prefix + String.raw`\s*[:=]\s*(["'])((?:\\.|(?!\1)[^\\\r\n])+)\1`, group: 2 });
+      }
+    }
+    this.rules = active.map((rule) => {
+      const group = rule.group ?? 0;
+      if (!/^[a-z][a-z0-9_]{0,31}$/.test(rule.name) || !rule.pattern || !Number.isInteger(group) || group < 0) throw new Error("Invalid rule");
+      return { name: rule.name, regex: new RegExp(rule.pattern, [...new Set(`gd${rule.flags ?? ""}`)].join("")), group, needsAt: rule.pattern.includes("@") };
+    });
+    if (!this.rules.length) throw new Error("No rules enabled");
+  }
+  text(text) {
+    if (text.length > MAX_SCAN_CHARS) throw new Error("Text exceeds the redaction scan limit");
+    const subject = FULLWIDTH.test(text) ? fold(text) : text;
+    const hasAt = subject.includes("@");
+    const protectedRanges = [...subject.matchAll(TOKEN_PATTERN)].filter((match) => this.isProtected === void 0 || this.isProtected(match[0])).map((match) => [match.index, match.index + match[0].length]);
+    const matches = [];
+    for (const rule of this.rules) {
+      if (rule.needsAt && !hasAt) continue;
+      for (const match of subject.matchAll(rule.regex)) {
+        const range = match.indices[rule.group];
+        if (range && range[0] < range[1]) matches.push({ start: range[0], end: range[1], name: rule.name });
+      }
+    }
+    matches.sort((a, b) => a.start - b.start || b.end - a.end);
+    let end = 0, result = "";
+    for (const match of matches) {
+      if (match.start < end || protectedRanges.some(([start, stop]) => match.start < stop && match.end > start)) continue;
+      const value = text.slice(match.start, match.end);
+      const candidate = subject.slice(match.start, match.end);
+      if (match.name === "email" && !/^[^@]+@[^@]+$/.test(candidate)) throw new Error("Invalid email rule match");
+      if (match.name !== "email" && this.bypass?.(match.name, value)) continue;
+      const replacement = match.name === "email" ? `${candidate[0]}*@${candidate.slice(candidate.indexOf("@") + 1)}` : this.token(match.name, value);
+      result += text.slice(end, match.start) + replacement;
+      end = match.end;
+      this.count++;
+      this.names.add(match.name);
+      this.values.push({ name: match.name, value });
+    }
+    return result + text.slice(end);
+  }
+  field(key, value, depth) {
+    if (typeof value === "string" && /^(?:password|passwd|pwd|api[_-]?(?:key|secret)|(?:access[_-]?)?token|secret[_-]?key|authorization)$/i.test(key)) {
+      const name = /^(?:password|passwd|pwd)$/i.test(key) ? "password" : "api_key";
+      if (value && this.rules.some((rule) => rule.name === name)) {
+        if (this.bypass?.(name, value)) return value;
+        this.count++;
+        this.names.add(name);
+        this.values.push({ name, value });
+        return this.token(name, value);
+      }
+    }
+    return this.value(value, depth);
+  }
+  value(value, depth = 0) {
+    if (depth > 64) throw new Error("Result nesting exceeds text redaction limit");
+    if (typeof value === "string") return this.text(value);
+    if (typeof value === "number") {
+      const safe = this.text(String(value));
+      return safe === String(value) ? value : safe;
+    }
+    if (Array.isArray(value)) return value.map((item) => this.value(item, depth + 1));
+    if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [this.text(key), this.field(key, item, depth + 1)]));
+    return value;
+  }
+};
+
 // craft-slim/slim.mjs
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import fs2 from "node:fs";
-import path2 from "node:path";
+import { createHash as createHash3 } from "node:crypto";
+import fs3 from "node:fs";
+import path3 from "node:path";
 import { fileURLToPath } from "node:url";
 
-// ../craft-common/craft-common-base/dist/trace.js
+// ../craft-common/craft-common-base/dist/task-signals.js
+import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+
+// ../craft-common/craft-common-base/dist/trace.js
+import { createHash as createHash2 } from "node:crypto";
+import fs2 from "node:fs";
+import os from "node:os";
+import path2 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
 function detectTraceHost(env = process.env) {
@@ -28,9 +147,9 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path.join(os.homedir(), ".craft-traces");
-  const primaryDir = path.resolve(rawPrimary.startsWith("~/") ? path.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
-  const fallbackDir = options.repoRoot ? path.join(path.resolve(options.repoRoot), ".craft", "tmp") : null;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path2.join(os.homedir(), ".craft-traces");
+  const primaryDir = path2.resolve(rawPrimary.startsWith("~/") ? path2.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path2.join(path2.resolve(options.repoRoot), ".craft", "tmp") : null;
   return { primaryDir, fallbackDir };
 }
 function formatDayUtc(date) {
@@ -40,13 +159,13 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
   let removed = 0;
   try {
-    for (const name of fs.readdirSync(dir)) {
+    for (const name of fs2.readdirSync(dir)) {
       const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
       if (!m)
         continue;
       const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
-        fs.rmSync(path.join(dir, name), { force: true });
+        fs2.rmSync(path2.join(dir, name), { force: true });
         removed += 1;
       }
     }
@@ -57,10 +176,10 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
 }
 function appendJsonl(dir, filename, line, retentionDays, nowMs) {
   try {
-    fs.mkdirSync(dir, { recursive: true, mode: 448 });
-    const target = path.join(dir, filename);
-    const isNewFile = !fs.existsSync(target);
-    fs.appendFileSync(target, `${line}
+    fs2.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path2.join(dir, filename);
+    const isNewFile = !fs2.existsSync(target);
+    fs2.appendFileSync(target, `${line}
 `, { encoding: "utf8", mode: 384 });
     if (isNewFile)
       pruneOldTraces(dir, retentionDays, nowMs);
@@ -82,10 +201,10 @@ function recordTrace(input, options = {}) {
     plugin: input.plugin,
     cmd: input.cmd,
     host: input.host ?? detectTraceHost(env),
-    repo: repoRoot ? path.basename(path.resolve(repoRoot)) : "(unknown)",
+    repo: repoRoot ? path2.basename(path2.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: input.metrics ?? {}
+    metrics: repoRoot && env.SC_TASK_ID && !input.metrics?.task_hash ? { ...input.metrics, task_hash: createHash2("sha256").update(JSON.stringify([path2.resolve(repoRoot), env.SC_TASK_ID])).digest("hex").slice(0, 24) } : input.metrics ?? {}
   };
   const day = formatDayUtc(now);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -111,9 +230,9 @@ var DEFAULT_MAX_RAW_FILES = 50;
 var DEFAULT_MAX_RAW_AGE_MS = 7 * 24 * 60 * 60 * 1e3;
 var DEFAULT_SLIM_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 var VALID_KINDS = /* @__PURE__ */ new Set(["auto", "diff", "status", "grep", "list", "json", "log"]);
-var FATAL_ERROR_RE = /error|fail|exception|panic|assert|fatal|traceback|✖|✘|\bERR\b/iu;
+var FATAL_ERROR_RE = /error|fail|exception|panic|assert|fatal|traceback|✖|✘|\bERR\b|\b(?:timeout|timed out|segmentation fault|out of memory|killed|permission denied|not ok|exit(?: code)?[=: ]+[1-9]\d*)\b/iu;
 var WARN_RE = /\bwarn(?:ing)?\b|deprecated|⚠/iu;
-var SLIM_LOG_FILE_RE = /^\d+-[a-f0-9]{8}\.log$/u;
+var SLIM_LOG_FILE_RE = /^\d+-(?:[a-f0-9]{24}-)?[a-f0-9]{8}\.log$/u;
 function stripAnsi(text) {
   return String(text ?? "").replace(/\x1b\[[0-9;]*[A-Za-z]/gu, "");
 }
@@ -454,14 +573,14 @@ function pruneSlimLogs(dir, options = {}) {
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   let removed = 0;
   try {
-    const entries = fs2.readdirSync(dir).filter((name) => SLIM_LOG_FILE_RE.test(name));
+    const entries = fs3.readdirSync(dir).filter((name) => SLIM_LOG_FILE_RE.test(name));
     const kept = [];
     for (const name of entries) {
-      const full = path2.join(dir, name);
-      const st = fs2.lstatSync(full);
+      const full = path3.join(dir, name);
+      const st = fs3.lstatSync(full);
       if (!st.isFile() || st.isSymbolicLink()) continue;
       if (nowMs - st.mtimeMs > maxAgeMs) {
-        fs2.rmSync(full, { force: true });
+        fs3.rmSync(full, { force: true });
         removed += 1;
       } else {
         kept.push({ name, full, size: st.size, mtimeMs: st.mtimeMs });
@@ -475,7 +594,7 @@ function pruneSlimLogs(dir, options = {}) {
         bytes += old.size;
         continue;
       }
-      fs2.rmSync(old.full, { force: true });
+      fs3.rmSync(old.full, { force: true });
       removed += 1;
     }
   } catch {
@@ -484,11 +603,11 @@ function pruneSlimLogs(dir, options = {}) {
   return removed;
 }
 function persistRawLog(root, fileName, clean, options = {}) {
-  const dir = path2.join(root, ".craft", "tmp", "slim");
-  fs2.mkdirSync(dir, { recursive: true, mode: 448 });
+  const dir = path3.join(root, ".craft", "tmp", "slim");
+  fs3.mkdirSync(dir, { recursive: true, mode: 448 });
   if (process.platform !== "win32") {
     try {
-      fs2.chmodSync(dir, 448);
+      fs3.chmodSync(dir, 448);
     } catch {
     }
   }
@@ -503,37 +622,94 @@ function persistRawLog(root, fileName, clean, options = {}) {
     const keep = Math.max(0, maxRawBytes - note.byteLength);
     buf = Buffer.concat([buf.subarray(0, keep), note.subarray(0, maxRawBytes - keep)]);
   }
-  const file = path2.join(dir, fileName);
-  fs2.writeFileSync(file, buf, { mode: 384 });
+  const file = path3.join(dir, fileName);
+  fs3.writeFileSync(file, buf, { mode: 384, flag: "wx" });
   if (process.platform !== "win32") {
     try {
-      fs2.chmodSync(file, 384);
+      fs3.chmodSync(file, 384);
     } catch {
     }
   }
   pruneSlimLogs(dir, options);
   return {
-    rawPath: path2.relative(root, file).split(path2.sep).join("/"),
+    rawPath: path3.relative(root, file).split(path3.sep).join("/"),
     rawTruncated
   };
 }
+function readSlimLog(root, ref) {
+  const name = path3.basename(ref);
+  const dir = path3.join(root, ".craft/tmp/slim");
+  if (!SLIM_LOG_FILE_RE.test(name) || ref !== ".craft/tmp/slim/" + name || fs3.realpathSync(dir) !== path3.join(fs3.realpathSync(root), ".craft/tmp/slim")) throw new Error("Invalid log path");
+  const file = path3.join(dir, name);
+  const stat = fs3.lstatSync(file);
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > DEFAULT_MAX_RAW_BYTES || Date.now() - stat.mtimeMs > DEFAULT_MAX_RAW_AGE_MS) throw new Error("Unavailable log");
+  const value = fs3.readFileSync(file, "utf8");
+  const scan = new Sanitizer(DEFAULT_RULES, () => "");
+  scan.text(value);
+  if (scan.count || value.includes("[CRAFT_")) throw new Error("Unsafe log");
+  return value;
+}
+function expandLog(args) {
+  const lines = readSlimLog(args.root, args.expand).split(/\r?\n/u);
+  if (args.lines !== void 0) {
+    const range = /^([1-9]\d*):([1-9]\d*)$/.exec(args.lines);
+    if (!range || +range[1] > +range[2]) throw new Error("Expected START:END");
+    return lines.slice(+range[1] - 1, +range[2]).join("\n");
+  }
+  if (args.errors) return lines.filter((line) => FATAL_ERROR_RE.test(line)).join("\n");
+  return lines.filter((line) => line.includes(args.contains ?? "")).join("\n");
+}
+function changedLines(root, previous, lines, maxLines) {
+  const old = readSlimLog(root, ".craft/tmp/slim/" + previous).split(/\r?\n/u);
+  let start = 0;
+  while (start < lines.length && lines[start] === old[start]) start++;
+  let end = lines.length;
+  let oldEnd = old.length;
+  while (end > start && oldEnd > start && lines[end - 1] === old[oldEnd - 1]) {
+    end--;
+    oldEnd--;
+  }
+  if (end - start + 5 > maxLines) return null;
+  return [
+    "[craft-slim] changed lines " + (start + 1) + " (removed " + (oldEnd - start) + ", added " + (end - start) + ")",
+    ...lines.slice(Math.max(0, start - 2), end + 2)
+  ].join("\n");
+}
 function compressOutput(rawText, options = {}) {
   const started = performance.now();
-  const clean = stripAnsi(rawText);
+  const scan = new Sanitizer(DEFAULT_RULES, () => "[REDACTED]");
+  const input = stripAnsi(rawText);
+  let clean;
+  try {
+    clean = scan.text(input);
+  } catch {
+    return { text: "[craft-slim] Output withheld: sensitivity scan failed", compressed: false, rawPath: null };
+  }
   const pressurePct = Number(options.contextUsagePct ?? process.env.CRAFT_SLIM_CONTEXT_PCT ?? 0);
   const pressureScale = Number.isFinite(pressurePct) && pressurePct >= 70 ? 0.55 : 1;
   const baseMaxLines = Math.max(10, Number(options.maxLines || DEFAULT_MAX_LINES));
   const baseMaxChars = Math.max(400, Number(options.maxChars || DEFAULT_MAX_CHARS));
   const maxLines = Math.max(10, Math.round(baseMaxLines * pressureScale));
   const maxChars = Math.max(400, Math.round(baseMaxChars * pressureScale));
-  const root = path2.resolve(options.root || process.cwd());
+  const root = path3.resolve(options.root || process.cwd());
   const taskId = (options.env ?? process.env).SC_TASK_ID;
   const taskMetric = taskId ? {
-    task_hash: createHash("sha256").update(JSON.stringify([path2.resolve(root), taskId])).digest("hex").slice(0, 24)
+    task_hash: createHash3("sha256").update(JSON.stringify([path3.resolve(root), taskId])).digest("hex").slice(0, 24)
   } : {};
-  const saveRaw = options.saveRaw !== false;
+  const cacheParents = [".craft", ".craft/tmp", ".craft/tmp/slim"];
+  const saveRaw = options.saveRaw !== false && scan.count === 0 && !clean.includes("[CRAFT_") && cacheParents.every((parent) => !fs3.lstatSync(path3.join(root, parent), { throwIfNoEntry: false })?.isSymbolicLink());
   const lines = clean.split(/\r?\n/u);
   const kind = detectKind(options.hint || "auto", clean);
+  const tool = options.command?.[0];
+  const breaker = saveRaw && tool && path3.join(
+    root,
+    ".craft/tmp/slim",
+    "disabled-" + createHash3("sha256").update(JSON.stringify([tool, kind])).digest("hex").slice(0, 24)
+  );
+  const marker = breaker && fs3.lstatSync(breaker, { throwIfNoEntry: false });
+  if (marker && Date.now() - marker.mtimeMs < 864e5) {
+    return { text: clean, kind, compressed: false, rawPath: null, savedChars: 0, reason: "quality-breaker" };
+  }
   if (lines.length <= maxLines && clean.length <= maxChars) {
     return {
       text: clean,
@@ -550,6 +726,7 @@ function compressOutput(rawText, options = {}) {
       rawPath: null
     };
   }
+  const critical = new Set(lines.filter((line) => FATAL_ERROR_RE.test(line)));
   let body;
   if (kind === "diff") body = compressDiff(lines, maxLines);
   else if (kind === "status") body = compressStatus(lines, maxLines);
@@ -562,8 +739,65 @@ function compressOutput(rawText, options = {}) {
 ... [truncated to ${maxChars} chars]`;
   }
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
-  const hash = createHash("sha256").update(clean).digest("hex").slice(0, 8);
-  const fileName = `${nowMs}-${hash}.log`;
+  const scope = taskId ? createHash3("sha256").update(JSON.stringify([taskId, kind, options.command])).digest("hex").slice(0, 24) + "-" : "";
+  const hash = scope + createHash3("sha256").update(taskId ? taskId + "\0" + clean : clean).digest("hex").slice(0, 8);
+  let stamp = nowMs;
+  while (saveRaw && fs3.lstatSync(path3.join(root, ".craft/tmp/slim", `${stamp}-${hash}.log`), { throwIfNoEntry: false })) stamp++;
+  const fileName = `${stamp}-${hash}.log`;
+  if (saveRaw && taskId) {
+    const dir = path3.join(root, ".craft", "tmp", "slim");
+    if (fs3.existsSync(dir) && fs3.lstatSync(dir).isDirectory()) {
+      const latest = fs3.readdirSync(dir).filter((f) => SLIM_LOG_FILE_RE.test(f) && f.includes("-" + scope)).sort((a, b) => parseInt(b, 10) - parseInt(a, 10))[0];
+      if (latest && !latest.endsWith("-" + hash + ".log")) {
+        try {
+          const delta = changedLines(root, latest, lines, maxLines);
+          if (delta && delta.length <= maxChars) body = delta;
+        } catch {
+        }
+      }
+      const previous = latest?.endsWith("-" + hash + ".log") && latest;
+      if (previous && !critical.size) {
+        const file = path3.join(dir, previous);
+        const stat = fs3.lstatSync(file);
+        if (stat.isFile() && nowMs - stat.mtimeMs <= DEFAULT_MAX_RAW_AGE_MS && stat.size === Buffer.byteLength(clean) && fs3.readFileSync(file, "utf8") === clean) {
+          const rawPath2 = ".craft/tmp/slim/" + previous;
+          const text2 = "[craft-slim] identical " + lines.length + " lines | raw: " + rawPath2;
+          return {
+            text: text2,
+            rawPath: rawPath2,
+            compressed: true,
+            kind,
+            rawChars: clean.length,
+            slimChars: text2.length,
+            savedChars: clean.length - text2.length,
+            repeated: true
+          };
+        }
+      }
+    }
+  }
+  const retained = new Set(body.split(/\r?\n/u).map((line) => line.trim().replace(/ \(x\d+\)$/, "")));
+  const missing = [...critical].filter((line) => !retained.has(line.trim()));
+  if (missing.length && missing.length <= maxLines && body.length + missing.join("\n").length < maxChars) {
+    body += "\n" + missing.join("\n");
+  } else if (missing.length) {
+    if (breaker) {
+      try {
+        fs3.mkdirSync(path3.dirname(breaker), { recursive: true, mode: 448 });
+        if (marker?.isFile()) fs3.unlinkSync(breaker);
+        fs3.writeFileSync(breaker, "", { flag: "wx", mode: 384 });
+      } catch {
+      }
+    }
+    return {
+      text: clean,
+      kind,
+      compressed: false,
+      rawPath: null,
+      savedChars: 0,
+      reason: "missing-critical-evidence"
+    };
+  }
   const candidateRawPath = saveRaw ? `.craft/tmp/slim/${fileName}` : null;
   const gitignoreHint = saveRaw ? checkSlimGitIgnore(root, options.gitCheckFn) : null;
   const slimLines = body.split(/\r?\n/u).length;
@@ -655,6 +889,10 @@ function parseSlimArgs(argv) {
     else if (tok === "--max-lines") args.maxLines = Number(argv[++i]);
     else if (tok === "--max-chars") args.maxChars = Number(argv[++i]);
     else if (tok === "--root") args.root = argv[++i] || process.cwd();
+    else if (tok === "--expand") args.expand = argv[++i];
+    else if (tok === "--lines") args.lines = argv[++i];
+    else if (tok === "--errors") args.errors = true;
+    else if (tok === "--file" || tok === "--contains") args.contains = argv[++i];
     else if (tok === "--no-save") args.saveRaw = false;
     else if (tok === "--json") args.json = true;
     else if (tok === "--help" || tok === "-h") args.help = true;
@@ -665,11 +903,18 @@ function parseSlimArgs(argv) {
 }
 function runWrappedCommand(cmdArgs, options = {}, execSyncFn = spawnSync) {
   const res = execSyncFn(cmdArgs[0], cmdArgs.slice(1), {
-    cwd: path2.resolve(options.root || process.cwd()),
+    cwd: path3.resolve(options.root || process.cwd()),
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
     windowsHide: true
   });
+  if (res.error || res.signal) {
+    const text = "[craft-slim] command interrupted or output incomplete";
+    return {
+      exitCode: res.error?.code === "ETIMEDOUT" ? 124 : 1,
+      result: { text, compressed: false, rawPath: null, reason: "incomplete" }
+    };
+  }
   const combined = `${res.stdout || ""}${res.stderr ? (res.stdout ? "\n" : "") + res.stderr : ""}`;
   const result = compressOutput(combined, options);
   return { exitCode: typeof res.status === "number" ? res.status : 1, result };
@@ -686,8 +931,27 @@ async function main(argv = process.argv.slice(2), io = {}) {
     return 2;
   }
   if (args.help) {
-    stdout.write("Usage: craft-slim [--hint auto|diff|status|grep|list|json|log] [--max-lines N] [--max-chars N] [--root DIR] [--no-save] [--json] [-- <command...>]\n");
+    stdout.write("Usage: craft-slim [--expand PATH [--lines START:END|--errors|--file NAME|--contains TEXT]] [--hint auto|diff|status|grep|list|json|log] [--max-lines N] [--max-chars N] [--root DIR] [--no-save] [--json] [-- <command...>]\n");
     return 0;
+  }
+  if (Object.hasOwn(args, "expand")) {
+    try {
+      const start = performance.now();
+      const text = expandLog(args);
+      stdout.write(text + "\n");
+      recordTrace({
+        plugin: "craft-slim",
+        cmd: "expand",
+        outcome: "ok",
+        durationMs: performance.now() - start,
+        repoRoot: args.root,
+        metrics: { expanded_chars: text.length }
+      });
+      return 0;
+    } catch {
+      stderr.write("craft-slim: unavailable log or invalid range\n");
+      return 2;
+    }
   }
   if (args.command.length > 0) {
     const { exitCode, result: result2 } = runWrappedCommand(args.command, args, io.execSyncFn);
@@ -703,7 +967,7 @@ async function main(argv = process.argv.slice(2), io = {}) {
 `);
   return 0;
 }
-var invokedDirectly = Boolean(process.argv[1]) && fs2.existsSync(process.argv[1]) && fs2.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) && (path2.basename(process.argv[1]) === "craft-slim.mjs" || path2.basename(process.argv[1]) === "slim.mjs");
+var invokedDirectly = Boolean(process.argv[1]) && fs3.existsSync(process.argv[1]) && fs3.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) && (path3.basename(process.argv[1]) === "craft-slim.mjs" || path3.basename(process.argv[1]) === "slim.mjs");
 if (invokedDirectly) {
   process.exitCode = await main();
 }

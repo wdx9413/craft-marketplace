@@ -82,3 +82,35 @@ test("shipped marketplace plugins include datasec/super-code/context hooks, refe
   assert.equal(fs.existsSync(path.join(pluginsRoot, "craft-context", "hooks.json")), true);
   assert.equal(fs.existsSync(path.join(pluginsRoot, "craft-usage", "bin", "craft-usage.mjs")), true);
 });
+
+test('full candidate sync records shared sources and packages new binaries before staging', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'candidate-sync-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const init = dir => {
+    fs.mkdirSync(dir, { recursive: true });
+    const git = (...args) => execFileSync('git', args, { cwd: dir });
+    git('init', '-q');
+    git('-c', 'user.name=test', '-c', 'user.email=local', 'commit', '--allow-empty', '-qm', 'fixture');
+  };
+  const market = path.join(tmp, 'market');
+  const build = path.join(tmp, 'capability/dist/plugins');
+  const names = ['craft-codebase', 'craft-super-code', 'craft-context', 'craft-datasec', 'craft-slim', 'craft-usage'];
+  init(market);
+  for (const name of names) makePlugin(build, name);
+  const release = path.join(market, 'release.json');
+  fs.writeFileSync(release, JSON.stringify({ build_inputs: [{ name: 'craft-common' }] }));
+  assert.equal(syncFromCapability(build, market, { apply: true }).ok, true);
+  init(path.join(tmp, 'craft-common'));
+  fs.mkdirSync(path.join(build, 'craft-usage/bin'));
+  fs.writeFileSync(path.join(build, 'craft-usage/bin/craft-doctor.mjs'), 'export {};');
+  assert.equal(syncFromCapability(build, market, { apply: true }).ok, true);
+  assert.match(JSON.parse(fs.readFileSync(release)).build_inputs[0].snapshot, /^sha256:/);
+  fs.mkdirSync(path.join(market, 'catalog'));
+  fs.writeFileSync(path.join(market, 'catalog/host-priority.json'), '{"hosts":[]}');
+  const run = (file, ...args) => execFileSync(process.execPath, [path.resolve('scripts', file), ...args], { cwd: market, encoding: 'utf8' });
+  for (const args of [[], ['--all'], ['plugins', '--all']]) assert.match(run('token-budget-check.mjs', ...args), /PASS/);
+  run('pack-marketplace.mjs');
+  const packed = JSON.parse(fs.readFileSync(path.join(market, 'dist/craft-marketplace-0.28.0.manifest.json')));
+  assert.ok(packed.files.includes('plugins/craft-usage/bin/craft-doctor.mjs'));
+});

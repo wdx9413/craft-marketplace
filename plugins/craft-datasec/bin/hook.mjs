@@ -2,13 +2,19 @@
 
 // craft-datasec/cli.ts
 import { homedir } from "node:os";
-import { extname as extname2, join as join3, resolve } from "node:path";
+import { extname as extname2, join as join3, resolve as resolve3 } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// ../craft-common/craft-common-base/dist/trace.js
+// ../craft-common/craft-common-base/dist/task-signals.js
+import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+
+// ../craft-common/craft-common-base/dist/trace.js
+import { createHash as createHash2 } from "node:crypto";
+import fs2 from "node:fs";
+import os from "node:os";
+import path2 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
 function detectTraceHost(env = process.env) {
@@ -26,9 +32,9 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path.join(os.homedir(), ".craft-traces");
-  const primaryDir = path.resolve(rawPrimary.startsWith("~/") ? path.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
-  const fallbackDir = options.repoRoot ? path.join(path.resolve(options.repoRoot), ".craft", "tmp") : null;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path2.join(os.homedir(), ".craft-traces");
+  const primaryDir = path2.resolve(rawPrimary.startsWith("~/") ? path2.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path2.join(path2.resolve(options.repoRoot), ".craft", "tmp") : null;
   return { primaryDir, fallbackDir };
 }
 function formatDayUtc(date) {
@@ -38,13 +44,13 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
   let removed = 0;
   try {
-    for (const name of fs.readdirSync(dir)) {
+    for (const name of fs2.readdirSync(dir)) {
       const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
       if (!m)
         continue;
       const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
-        fs.rmSync(path.join(dir, name), { force: true });
+        fs2.rmSync(path2.join(dir, name), { force: true });
         removed += 1;
       }
     }
@@ -55,10 +61,10 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
 }
 function appendJsonl(dir, filename, line, retentionDays, nowMs) {
   try {
-    fs.mkdirSync(dir, { recursive: true, mode: 448 });
-    const target = path.join(dir, filename);
-    const isNewFile = !fs.existsSync(target);
-    fs.appendFileSync(target, `${line}
+    fs2.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path2.join(dir, filename);
+    const isNewFile = !fs2.existsSync(target);
+    fs2.appendFileSync(target, `${line}
 `, { encoding: "utf8", mode: 384 });
     if (isNewFile)
       pruneOldTraces(dir, retentionDays, nowMs);
@@ -80,10 +86,10 @@ function recordTrace(input, options = {}) {
     plugin: input.plugin,
     cmd: input.cmd,
     host: input.host ?? detectTraceHost(env),
-    repo: repoRoot ? path.basename(path.resolve(repoRoot)) : "(unknown)",
+    repo: repoRoot ? path2.basename(path2.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: input.metrics ?? {}
+    metrics: repoRoot && env.SC_TASK_ID && !input.metrics?.task_hash ? { ...input.metrics, task_hash: createHash2("sha256").update(JSON.stringify([path2.resolve(repoRoot), env.SC_TASK_ID])).digest("hex").slice(0, 24) } : input.metrics ?? {}
   };
   const day = formatDayUtc(now);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -102,8 +108,8 @@ function recordTrace(input, options = {}) {
 }
 
 // craft-datasec/hook.ts
-import { mkdirSync as mkdirSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { extname, join as join2 } from "node:path";
+import { lstatSync as lstatSync2, realpathSync, mkdirSync as mkdirSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { extname, join as join2, relative, resolve, isAbsolute } from "node:path";
 
 // craft-datasec/rules.ts
 var TOKEN_PREFIX = `${"CRAFT"}_${"DATASEC"}_`;
@@ -117,10 +123,11 @@ var DEFAULT_RULES = [
   { name: "email", pattern: EMAIL, flags: "i" },
   { name: "ipv4", pattern: String.raw`(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)(?![\d.])`, enabled: false },
   { name: "bank", pattern: String.raw`(?<!\d)(?:62|4|5[1-5])\d{14,17}(?!\d)`, enabled: false },
-  { name: "api_key", pattern: String.raw`\b(?:api[_-]?(?:key|secret)|access[_-]?token|secret[_-]?key|authorization)\b["']?\s*[:=]\s*["']?(?:Bearer\s+)?([A-Z0-9_./+=~-]{8,})`, flags: "i", group: 1, enabled: false },
-  { name: "password", pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: "i", group: 1, enabled: false },
-  { name: "jwt", pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`, enabled: false },
-  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----`, enabled: false },
+  { name: "api_key", pattern: String.raw`\b(?:api[_-]?(?:key|secret)|(?:access[_-]?)?token|secret[_-]?key|authorization)\b["']?\s*[:=]\s*["']?(?:Bearer\s+)?([A-Z0-9_./+=~-]{8,})`, flags: "i", group: 1 },
+  { name: "password", pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: "i", group: 1 },
+  { name: "provider_key", pattern: String.raw`\b(?:sk-[\w-]{24,}|gh[pousr]_[\w]{30,}|AKIA[A-Z0-9]{16})\b` },
+  { name: "jwt", pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}` },
+  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
   { name: "chinese_name", pattern: String.raw`姓名["'\s:：]+([\p{Script=Han}]{2,4})`, flags: "u", group: 1, enabled: false },
   { name: "service_400", pattern: String.raw`(?<!\d)400[ -]?\d{3}[ -]?\d{4}(?!\d)`, enabled: false },
   { name: "landline", pattern: String.raw`(?<!\d)0(?:10|2\d|[3-9]\d{2})[ -]?\d{7,8}(?!\d)`, enabled: false },
@@ -156,7 +163,14 @@ var Sanitizer = class {
     this.token = token;
     this.isProtected = isProtected;
     this.bypass = bypass;
-    this.rules = rules.filter((rule) => rule.enabled !== false).map((rule) => {
+    const active = rules.filter((rule) => rule.enabled !== false);
+    for (const rule of DEFAULT_RULES) {
+      if ((rule.name === "password" || rule.name === "api_key") && active.some((item) => item.name === rule.name)) {
+        const prefix = rule.pattern.split(String.raw`\s*[:=]`)[0];
+        active.push({ ...rule, pattern: prefix + String.raw`\s*[:=]\s*(["'])((?:\\.|(?!\1)[^\\\r\n])+)\1`, group: 2 });
+      }
+    }
+    this.rules = active.map((rule) => {
       const group = rule.group ?? 0;
       if (!/^[a-z][a-z0-9_]{0,31}$/.test(rule.name) || !rule.pattern || !Number.isInteger(group) || group < 0) throw new Error("Invalid rule");
       return { name: rule.name, regex: new RegExp(rule.pattern, [...new Set(`gd${rule.flags ?? ""}`)].join("")), group, needsAt: rule.pattern.includes("@") };
@@ -193,6 +207,19 @@ var Sanitizer = class {
     }
     return result + text.slice(end);
   }
+  field(key, value, depth) {
+    if (typeof value === "string" && /^(?:password|passwd|pwd|api[_-]?(?:key|secret)|(?:access[_-]?)?token|secret[_-]?key|authorization)$/i.test(key)) {
+      const name = /^(?:password|passwd|pwd)$/i.test(key) ? "password" : "api_key";
+      if (value && this.rules.some((rule) => rule.name === name)) {
+        if (this.bypass?.(name, value)) return value;
+        this.count++;
+        this.names.add(name);
+        this.values.push({ name, value });
+        return this.token(name, value);
+      }
+    }
+    return this.value(value, depth);
+  }
   value(value, depth = 0) {
     if (depth > 64) throw new Error("Result nesting exceeds text redaction limit");
     if (typeof value === "string") return this.text(value);
@@ -201,13 +228,13 @@ var Sanitizer = class {
       return safe === String(value) ? value : safe;
     }
     if (Array.isArray(value)) return value.map((item) => this.value(item, depth + 1));
-    if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [this.text(key), this.value(item, depth + 1)]));
+    if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [this.text(key), this.field(key, item, depth + 1)]));
     return value;
   }
 };
 
 // craft-datasec/vault.ts
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash as createHash3, createHmac, randomBytes } from "node:crypto";
 import { constants, closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -228,13 +255,13 @@ function isPrivateFile(stat, platform = process.platform, uid = process.getuid?.
   if (!stat.isFile()) return false;
   return platform === "win32" || (stat.mode & 63) === 0 && stat.uid === uid;
 }
-function privateDirectory(path3) {
-  mkdirSync(path3, { recursive: true, mode: 448 });
-  const stat = lstatSync(path3);
+function privateDirectory(path4) {
+  mkdirSync(path4, { recursive: true, mode: 448 });
+  const stat = lstatSync(path4);
   if (!isPrivateDirectory(stat)) throw new Error("Unsafe vault directory");
 }
-function openPrivate(path3, flags = constants.O_RDONLY) {
-  const fd = openSync(path3, flags | constants.O_NOFOLLOW, 384);
+function openPrivate(path4, flags = constants.O_RDONLY) {
+  const fd = openSync(path4, flags | constants.O_NOFOLLOW, 384);
   try {
     const stat = fstatSync(fd);
     if (!isPrivateFile(stat)) throw new Error("Unsafe vault file");
@@ -244,8 +271,8 @@ function openPrivate(path3, flags = constants.O_RDONLY) {
     throw error;
   }
 }
-function readPrivate(path3) {
-  const fd = openPrivate(path3);
+function readPrivate(path4) {
+  const fd = openPrivate(path4);
   try {
     return readFileSync(fd);
   } finally {
@@ -262,7 +289,7 @@ function readApprovals(root, session, host) {
     if (!isValidVaultHost(host)) throw new Error("Invalid vault Host");
     base = join(root, host);
   }
-  const directory = join(base, createHash("sha256").update(session).digest("hex"));
+  const directory = join(base, createHash3("sha256").update(session).digest("hex"));
   let key;
   try {
     if (!isPrivateDirectory(lstatSync(directory))) return () => false;
@@ -320,12 +347,12 @@ function sweep(root, now = Date.now()) {
   }
   for (const entry of entries) {
     if (entry.startsWith(".")) continue;
-    const path3 = join(root, entry);
+    const path4 = join(root, entry);
     try {
-      const stat = lstatSync(path3);
+      const stat = lstatSync(path4);
       if (!stat.isDirectory() || stat.isSymbolicLink() || now - stat.mtimeMs < TTL_MS) continue;
       if (!isPrivateDirectory(stat)) continue;
-      rmSync(path3, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      rmSync(path4, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
     } catch {
     }
   }
@@ -353,7 +380,7 @@ var TokenVault = class {
       root = join(root, host);
       privateDirectory(root);
     }
-    this.directory = join(root, createHash("sha256").update(session).digest("hex"));
+    this.directory = join(root, createHash3("sha256").update(session).digest("hex"));
     this.sessionHash = basename(this.directory);
     privateDirectory(this.directory);
     sweep(root);
@@ -581,7 +608,7 @@ var TokenVault = class {
       if (!existsSync(root)) return;
       if (!isPrivateDirectory(lstatSync(root))) throw new Error("Unsafe vault directory");
     }
-    const directory = join(root, createHash("sha256").update(session).digest("hex"));
+    const directory = join(root, createHash3("sha256").update(session).digest("hex"));
     if (!existsSync(directory)) return;
     if (!isPrivateDirectory(lstatSync(directory))) throw new Error("Unsafe vault directory");
     rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
@@ -604,17 +631,29 @@ var TokenVault = class {
 var MODES = ["silent", "notify", "ask"];
 var FAILURE = "craft-datasec\uFF1A\u672C\u5730\u8131\u654F\u5931\u8D25\uFF0C\u5185\u5BB9\u5DF2\u9690\u85CF\u3002\u8BF7\u68C0\u67E5\u672C\u5730\u89C4\u5219\u548C\u79C1\u6709\u6620\u5C04\u76EE\u5F55\u3002";
 var BINARY = /\.(?:xls[xmb]?|xlt[xm]|pdf|png|jpe?g|gif|webp|bmp|svg|ico|zip|gz|tar|7z|docx?|pptx?|mp[34]|wav)$/i;
-var EDIT = /^(?:Edit|Write|MultiEdit|NotebookEdit|apply_patch)$/;
+var EDIT = /^(?:Edit|Write|MultiEdit|NotebookEdit)$/;
 var READONLY = /^(?:Read|Grep|Glob|LS|NotebookRead|WebFetch|WebSearch|TodoWrite)$/;
 var TOKEN_MARK = `[${TOKEN_PREFIX}`;
 function notice(mode, count, names, reviewable = mode === "ask") {
   const categories = [...new Set(names)].join("\u3001") || "\u654F\u611F\u5185\u5BB9";
   if (mode !== "ask") return `craft-datasec\uFF1A\u5DF2\u62E6\u622A\u5E76\u8131\u654F ${count} \u5904\uFF08${categories}\uFF0C\u6A21\u5F0F=notify\uFF09\u3002`;
-  return reviewable ? `craft-datasec\uFF1A\u68C0\u6D4B\u5230 ${count} \u5904\u654F\u611F\u4FE1\u606F\uFF08${categories}\uFF09\uFF0C\u5DF2\u6309\u8131\u654F\u7ED3\u679C\u7EE7\u7EED\uFF1B\u9700\u8981\u539F\u6587\u8BF7\u8FD0\u884C craft datasec review \u9010\u9879\u653E\u884C\u3002` : `craft-datasec\uFF1A\u68C0\u6D4B\u5230 ${count} \u5904\u654F\u611F\u4FE1\u606F\uFF08${categories}\uFF09\uFF0C\u5DF2\u6309\u8131\u654F\u7ED3\u679C\u7EE7\u7EED\u3002`;
+  return reviewable ? `craft-datasec\uFF1A\u68C0\u6D4B\u5230 ${count} \u5904\u654F\u611F\u4FE1\u606F\uFF08${categories}\uFF09\uFF0C\u5DF2\u6309\u8131\u654F\u7ED3\u679C\u7EE7\u7EED\uFF1B\u53EF\u901A\u8FC7 craft datasec review \u6838\u5BF9\u6620\u5C04\uFF0C\u4F8B\u5916\u4EC5\u9650\u5DF2\u6388\u6743\u7684\u672C\u5730\u7F16\u8F91\u3002` : `craft-datasec\uFF1A\u68C0\u6D4B\u5230 ${count} \u5904\u654F\u611F\u4FE1\u606F\uFF08${categories}\uFF09\uFF0C\u5DF2\u6309\u8131\u654F\u7ED3\u679C\u7EE7\u7EED\u3002`;
 }
 function argumentNotice(mode, count, names) {
   const categories = [...new Set(names)].join("\u3001") || "\u654F\u611F\u5185\u5BB9";
   return mode === "ask" ? `craft-datasec\uFF1A\u5DE5\u5177\u53C2\u6570\u5305\u542B ${count} \u5904\u654F\u611F\u4FE1\u606F\uFF08${categories}\uFF09\uFF0C\u662F\u5426\u7EE7\u7EED\u7531\u4F60\u51B3\u5B9A\u3002` : `craft-datasec\uFF1A\u5DE5\u5177\u53C2\u6570\u5305\u542B ${count} \u5904\u654F\u611F\u4FE1\u606F\uFF08${categories}\uFF0C\u6A21\u5F0F=notify\uFF09\u3002`;
+}
+function blockedShell(env, name) {
+  return env.CRAFT_DATASEC_BLOCK_SHELL === "1" && /^(?:Bash|PowerShell|shell|shell_command|exec|exec_command|run_command|write_stdin|send_command_input)$/iu.test(name);
+}
+function opaqueAttachments(payload) {
+  return [payload.attachments, payload.images, payload.files].some((value) => value != null && (!Array.isArray(value) || value.length > 0));
+}
+function riskyShell(name, input) {
+  if (!/^(Bash|PowerShell)$/iu.test(name)) return false;
+  const value = input;
+  const command = typeof value.command === "string" ? value.command : JSON.stringify(input);
+  return /(?:^|[|;&\n])\s*(?:env|set|export)(?:\s+-p)?\s*(?:$|[|;&\n>])/iu.test(command) || /(?:^|[^\w])(?:printenv|Get-ChildItem\s+Env:|process\.env|os\.environ|\.env(?:\.[\w-]+)?|\.npmrc|\.netrc|id_rsa|id_ed25519|credentials|auth\.json|secrets?\.ya?ml)(?![\w-])/iu.test(command);
 }
 function denied(reason) {
   return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } };
@@ -634,6 +673,23 @@ function blank(value, depth = 0) {
   if (Array.isArray(value)) return value.map((item) => blank(item, depth + 1));
   if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item], index) => [/^[A-Za-z_$][\w$-]*$/.test(key) ? key : `hidden_${index}`, blank(item, depth + 1)]));
   return value;
+}
+function localEdit(cwd, args) {
+  if (!cwd || !isAbsolute(cwd) || !args || typeof args !== "object" || Array.isArray(args)) return false;
+  const target = args.file_path ?? args.notebook_path;
+  if (typeof target !== "string" || !target || target.includes(TOKEN_MARK) || target.includes("://")) return false;
+  if (args.file_path !== void 0 && args.notebook_path !== void 0) return false;
+  const root = realpathSync(cwd);
+  const file = resolve(root, target);
+  const rel = relative(root, file);
+  if (!rel || isAbsolute(rel) || rel.startsWith("..")) return false;
+  let part = root;
+  for (const name of rel.split(/[\\/]/)) {
+    part = join2(part, name);
+    const stat = lstatSync2(part, { throwIfNoEntry: false });
+    if (stat && (part === file ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory())) return false;
+  }
+  return true;
 }
 function restore(value, vault) {
   if (typeof value === "string") return vault.restore(value);
@@ -662,8 +718,36 @@ function record(root, input, mode, count, names, sessionHash, hits = [], host) {
   } catch {
   }
 }
-function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "silent") {
-  if (event === "UserPromptSubmit") return {};
+function scopedApproval(input, root, host, env) {
+  const args = input.tool_input;
+  if (!env.SC_TASK_ID || !env.CRAFT_DATASEC_EDIT_SCOPE || !EDIT.test(input.tool_name ?? "") || !args || typeof args !== "object" || Array.isArray(args) || !localEdit(input.cwd, args)) return void 0;
+  const scope = JSON.parse(env.CRAFT_DATASEC_EDIT_SCOPE);
+  const file = resolve(realpathSync(input.cwd), String(args.file_path ?? args.notebook_path));
+  if (scope.task !== env.SC_TASK_ID || scope.target !== file || !Number.isSafeInteger(scope.until) || scope.until <= Date.now() || scope.until > Date.now() + 36e5) return void 0;
+  const approved = readApprovals(root, input.session_id ?? "", host);
+  return (rule, value) => rule === scope.rule && approved(rule, value);
+}
+function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "silent", env = process.env) {
+  if (event === "PostToolUseFailure") {
+    if (typeof input.error === "string") {
+      const scan = new Sanitizer(rules, () => "");
+      scan.text(input.error);
+      if (!scan.count) return {};
+    }
+    return { continue: false, stopReason: "craft-datasec\uFF1A\u5DE5\u5177\u9519\u8BEF\u53EF\u80FD\u5305\u542B\u654F\u611F\u5185\u5BB9\uFF0C\u8BF7\u5728\u672C\u5730\u68C0\u67E5\u3002" };
+  }
+  if (event === "UserPromptSubmit") {
+    const block = { decision: "block", reason: FAILURE };
+    try {
+      const scan = new Sanitizer(rules, () => "");
+      if (typeof input.prompt !== "string" || input.hook_event_name && input.hook_event_name !== event) return block;
+      if (opaqueAttachments(input)) return { decision: "block", reason: "craft-datasec\uFF1A\u8BF7\u5148\u5728\u672C\u5730\u68C0\u67E5\u9644\u4EF6\u5E76\u79FB\u9664\u672A\u9A8C\u8BC1\u5185\u5BB9\u3002" };
+      scan.text(input.prompt);
+      return scan.count ? { decision: "block", reason: "craft-datasec\uFF1A\u8BF7\u5148\u5728\u672C\u5730\u8131\u654F\u540E\u518D\u63D0\u4EA4\u3002" } : {};
+    } catch {
+      return block;
+    }
+  }
   if (event === "SessionEnd") {
     if (input.session_id) TokenVault.removeSession(root, input.session_id, host);
     return {};
@@ -675,11 +759,13 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
     if (event === "PreToolUse") {
       const args = input.tool_input ?? {};
       const name = input.tool_name ?? "";
+      if (host === "claude" && riskyShell(name, args)) return denied("craft-datasec\uFF1A\u547D\u4EE4\u53EF\u80FD\u8F93\u51FA\u51ED\u636E\uFF0C\u8BF7\u5728\u672C\u5730\u68C0\u67E5\u3002");
+      if (blockedShell(env, name)) return denied("craft-datasec\uFF1A\u5F53\u524D\u4F1A\u8BDD\u5DF2\u7981\u7528\u547D\u4EE4\u5DE5\u5177\uFF0C\u8BF7\u5728\u672C\u5730\u68C0\u67E5\u8F93\u51FA\u3002");
       const detector = new Sanitizer(
         rules,
         () => "[REDACTED]",
         void 0,
-        mode === "silent" ? void 0 : readApprovals(root, input.session_id ?? "", host)
+        mode === "silent" ? void 0 : scopedApproval(input, root, host, env)
       );
       detector.value(args);
       if (detector.count) {
@@ -695,6 +781,7 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
         if (READONLY.test(name)) return {};
         return denied("craft-datasec\uFF1A\u5360\u4F4D\u7B26\u53EA\u5141\u8BB8\u5728\u672C\u5730\u6587\u4EF6\u7F16\u8F91\u5DE5\u5177\u4E2D\u8FD8\u539F\uFF0C\u4E0D\u80FD\u81EA\u52A8\u7528\u4E8E\u547D\u4EE4\u6216\u8FDC\u7A0B\u8C03\u7528\u3002");
       }
+      if (!localEdit(input.cwd, args)) return denied("craft-datasec\uFF1A\u65E0\u6CD5\u9A8C\u8BC1\u672C\u5730\u7F16\u8F91\u76EE\u6807\u3002");
       return { hookSpecificOutput: { hookEventName: event, updatedInput: restore(args, getVault()) } };
     }
     if (input.tool_response === void 0) throw new Error("Missing tool result");
@@ -702,7 +789,7 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
       rules,
       (name, text) => getVault().token(name, text),
       (token) => getVault().isKnown(token),
-      (rule, value) => getVault().isAllowed(rule, value)
+      () => false
     );
     const safe = sanitizer.value(input.tool_response);
     if (!sanitizer.count) return {};
@@ -730,13 +817,13 @@ function blankResult(value) {
 }
 
 // craft-datasec/custom-rules.ts
-import fs2 from "node:fs";
-import path2 from "node:path";
+import fs3 from "node:fs";
+import path3 from "node:path";
 var RULE_NAME_RE = /^[a-z][a-z0-9_]{0,31}$/u;
 var DEFAULT_PAUSE_TTL_MS = 30 * 60 * 1e3;
 function isRegularNonSymlink(filePath) {
   try {
-    const stat = fs2.lstatSync(filePath);
+    const stat = fs3.lstatSync(filePath);
     return stat.isFile() && !stat.isSymbolicLink();
   } catch {
     return false;
@@ -744,7 +831,7 @@ function isRegularNonSymlink(filePath) {
 }
 function isRegularDir(dirPath) {
   try {
-    const stat = fs2.lstatSync(dirPath);
+    const stat = fs3.lstatSync(dirPath);
     return stat.isDirectory() && !stat.isSymbolicLink();
   } catch {
     return false;
@@ -752,24 +839,24 @@ function isRegularDir(dirPath) {
 }
 function loadCustomDatasecRules(repoRoot) {
   if (!repoRoot) return [];
-  const craftDir = path2.join(repoRoot, ".craft");
+  const craftDir = path3.join(repoRoot, ".craft");
   if (!isRegularDir(craftDir)) return [];
   const files = [];
   for (const name of ["datasec-rules.local.md", "datasec-rules.md"]) {
-    const f = path2.join(craftDir, name);
+    const f = path3.join(craftDir, name);
     if (isRegularNonSymlink(f)) files.push(f);
   }
-  const rulesDir = path2.join(craftDir, "datasec-rules");
+  const rulesDir = path3.join(craftDir, "datasec-rules");
   if (isRegularDir(rulesDir)) {
-    for (const entry of fs2.readdirSync(rulesDir).sort()) {
+    for (const entry of fs3.readdirSync(rulesDir).sort()) {
       if (!entry.endsWith(".md")) continue;
-      const f = path2.join(rulesDir, entry);
+      const f = path3.join(rulesDir, entry);
       if (isRegularNonSymlink(f)) files.push(f);
     }
   }
   const rules = [];
   for (const file of files) {
-    const raw = fs2.readFileSync(file, "utf8");
+    const raw = fs3.readFileSync(file, "utf8");
     const blocks = raw.split(/\n(?=---\s*\n\s*name\s*:)/u);
     for (const block of blocks) {
       const m = /^---\s*\n([\s\S]*?)\n---/u.exec(block.trim());
@@ -795,12 +882,12 @@ function loadCustomDatasecRules(repoRoot) {
   return rules;
 }
 function pauseStatePath(root) {
-  return path2.join(root, "pause-state.json");
+  return path3.join(root, "pause-state.json");
 }
 function setPauseState(root, paused, options = {}) {
   const file = pauseStatePath(root);
   if (!paused) {
-    if (fs2.existsSync(file)) fs2.rmSync(file, { force: true });
+    if (fs3.existsSync(file)) fs3.rmSync(file, { force: true });
     return { paused: false };
   }
   const nowMs = options.nowMs ?? Date.now();
@@ -810,20 +897,20 @@ function setPauseState(root, paused, options = {}) {
     expiresAt: new Date(nowMs + ttlMs).toISOString(),
     reason: (options.reason || "manual temporary pause").slice(0, 120)
   };
-  fs2.mkdirSync(root, { recursive: true });
-  fs2.writeFileSync(file, `${JSON.stringify(state, null, 2)}
+  fs3.mkdirSync(root, { recursive: true });
+  fs3.writeFileSync(file, `${JSON.stringify(state, null, 2)}
 `, "utf8");
   return state;
 }
 function readPauseState(root, nowMs = Date.now()) {
   const file = pauseStatePath(root);
-  if (!fs2.existsSync(file)) return { paused: false };
+  if (!fs3.existsSync(file)) return { paused: false };
   try {
-    const parsed = JSON.parse(fs2.readFileSync(file, "utf8"));
+    const parsed = JSON.parse(fs3.readFileSync(file, "utf8"));
     if (!parsed.paused) return { paused: false };
     const exp = parsed.expiresAt ? Date.parse(parsed.expiresAt) : 0;
     if (!Number.isFinite(exp) || exp <= nowMs) {
-      fs2.rmSync(file, { force: true });
+      fs3.rmSync(file, { force: true });
       return { paused: false, autoResumed: true };
     }
     return parsed;
@@ -832,16 +919,96 @@ function readPauseState(root, nowMs = Date.now()) {
   }
 }
 
+// craft-datasec/command-output.ts
+import { spawnSync } from "node:child_process";
+function protectCommand(argv, rules) {
+  let exitCode = 2;
+  try {
+    const scan = new Sanitizer(rules, () => "", () => false);
+    scan.text(argv.join(" "));
+    if (!argv.length || scan.count) throw new Error("Invalid command");
+    const child = spawnSync(argv[0], argv.slice(1), {
+      shell: false,
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 6e4,
+      maxBuffer: 4 * 1024 * 1024
+    });
+    if (child.error || child.status === null) throw new Error("Incomplete command");
+    exitCode = child.status;
+    const decode = (bytes) => {
+      if (bytes.includes(0)) throw new Error("Binary output");
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      scan.text(text);
+      return text;
+    };
+    const stdout = decode(child.stdout);
+    const stderr = decode(child.stderr);
+    scan.text(stdout + stderr);
+    scan.text(stderr + stdout);
+    if (scan.count) throw new Error("Sensitive output");
+    return { exitCode, stdout, stderr };
+  } catch {
+    return { exitCode, stderr: "craft-datasec: command or output withheld. Inspect locally.\n" };
+  }
+}
+
+// craft-datasec/local-check.ts
+import { execFileSync } from "node:child_process";
+import { lstatSync as lstatSync3, readFileSync as readFileSync2, realpathSync as realpathSync2 } from "node:fs";
+import { resolve as resolve2, sep } from "node:path";
+var limit = 4 * 1024 * 1024;
+function localText(args, binary) {
+  const decode = (bytes) => {
+    if (bytes.includes(0)) throw new Error("Binary");
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  };
+  if (args.length === 3 && args[1] === "--file") {
+    const file = resolve2(args[2]);
+    const stat = lstatSync3(file);
+    if (!stat.isFile() || stat.size > limit || binary.test(file) || !realpathSync2(file).startsWith(realpathSync2(".") + sep)) throw new Error("Unsupported input");
+    return decode(readFileSync2(file));
+  }
+  if (args.length !== 2 || args[1] !== "--staged" || args[0] !== "check") throw new Error("Invalid options");
+  const git = (...params) => execFileSync("git", params, {
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 3e3,
+    maxBuffer: limit
+  });
+  const records = new TextDecoder("utf-8", { fatal: true }).decode(git(
+    "diff",
+    "--cached",
+    "--raw",
+    "--no-abbrev",
+    "--no-ext-diff",
+    "--no-renames",
+    "--diff-filter=d",
+    "-z",
+    "--"
+  )).split("\0");
+  if (records.length > 201) throw new Error("Too many files");
+  let remaining = limit;
+  const parts = [];
+  for (let i = 0; i < records.length - 1; i += 2) {
+    const [, mode, , oid] = records[i].split(" ");
+    if (!/^100(?:644|755)$/u.test(mode) || binary.test(records[i + 1])) throw new Error("Unsupported index entry");
+    const bytes = git("cat-file", "blob", oid);
+    remaining -= bytes.length;
+    if (remaining < 0) throw new Error("Too large");
+    parts.push(decode(bytes));
+  }
+  return parts.join("\n");
+}
+
 // craft-datasec/cli.ts
 var CLAUDE_CODEX_EVENTS = ["PreToolUse", "PostToolUse", "UserPromptSubmit", "SessionEnd"];
-var ANTIGRAVITY_EVENTS = ["PreToolUse", "Stop"];
+var ANTIGRAVITY_EVENTS = ["PreToolUse", "PreInvocation", "PostToolUse", "Stop"];
 var BINARY_EXT = /\.(?:xls[xmb]?|xlt[xm]|pdf|png|jpe?g|gif|webp|bmp|svg|ico|zip|gz|tar|7z|docx?|pptx?|mp[34]|wav)$/i;
 function resolveMode(env = process.env) {
   const fromEnv = env.CRAFT_DATASEC_MODE;
   if (fromEnv && MODES.includes(fromEnv)) return fromEnv;
   return "silent";
 }
-function handleAntigravityEvent(event, payload, root, rules, mode) {
+function handleAntigravityEvent(event, payload, root, rules, mode, env) {
   const conversationId = typeof payload.conversationId === "string" ? payload.conversationId : "";
   if (event === "Stop") {
     if (conversationId) {
@@ -852,15 +1019,27 @@ function handleAntigravityEvent(event, payload, root, rules, mode) {
     }
     return {};
   }
+  if (event === "PreInvocation" || event === "PostToolUse") {
+    const scan = new Sanitizer(rules, () => "[REDACTED]", () => false);
+    if (event === "PreInvocation") {
+      if (opaqueAttachments(payload)) return { decision: "deny", reason: FAILURE };
+      if (typeof payload.lastUserInput !== "string") return {};
+      scan.text(payload.lastUserInput);
+    } else {
+      scan.value(payload);
+    }
+    return scan.count ? { decision: "deny", reason: "craft-datasec\uFF1A\u68C0\u6D4B\u5230\u654F\u611F\u5185\u5BB9\uFF0C\u8BF7\u5728\u672C\u5730\u8131\u654F\u3002" } : {};
+  }
   if (event !== "PreToolUse") return {};
   const toolCall = payload.toolCall && typeof payload.toolCall === "object" && !Array.isArray(payload.toolCall) ? payload.toolCall : {};
   const toolName = typeof toolCall.name === "string" ? toolCall.name : "";
+  if (blockedShell(env, toolName)) return { decision: "deny", reason: "craft-datasec\uFF1A\u5F53\u524D\u4F1A\u8BDD\u5DF2\u7981\u7528\u547D\u4EE4\u5DE5\u5177\u3002" };
   const args = toolCall.args && typeof toolCall.args === "object" ? toolCall.args : {};
   const detector = new Sanitizer(
     rules,
     () => "[REDACTED]",
     void 0,
-    mode === "silent" ? void 0 : readApprovals(root, conversationId, "antigravity")
+    () => false
   );
   detector.value(args);
   if (detector.count > 0) {
@@ -882,7 +1061,9 @@ function handleAntigravityEvent(event, payload, root, rules, mode) {
   return {};
 }
 function resolveActiveRules(repoRoot, env = process.env) {
-  const base = env.CRAFT_DATASEC_RULES ? enabledBuiltinRules(env.CRAFT_DATASEC_RULES) : DEFAULT_RULES;
+  const requested = [env.CRAFT_DATASEC_RULES, env.CRAFT_DATASEC_PROFILE === "strict" ? "identity,bank" : ""].filter(Boolean);
+  const disabled = new Set(env.CRAFT_DATASEC_DISABLED_RULES?.split(",").map((s) => s.trim()));
+  const base = enabledBuiltinRules(requested.join(",") || void 0).map((rule) => disabled.has(rule.name) ? { ...rule, enabled: false } : rule);
   const custom = loadCustomDatasecRules(repoRoot);
   return custom.length > 0 ? [...base, ...custom] : base;
 }
@@ -891,6 +1072,31 @@ function runDataSecCli(args, raw, env = process.env) {
   const cmd = args[0];
   const root = env.CRAFT_DATASEC_DIR ?? join3(homedir(), ".craft-datasec");
   const mode = resolveMode(env);
+  if (cmd === "rules" || cmd === "doctor" || cmd === "check" || cmd === "explain" || cmd === "protect" || cmd === "audit") {
+    const rules = resolveActiveRules(process.cwd(), env);
+    if (cmd === "protect" && args[1] === "--") return protectCommand(args.slice(2), rules);
+    const local = args.length > 1 && (cmd === "check" || cmd === "protect");
+    if (local) {
+      try {
+        raw = localText(args, BINARY_EXT);
+      } catch {
+        return { exitCode: 2, stderr: "Cannot inspect input safely. Use a bounded local text file or staged text.\n" };
+      }
+    }
+    const scan = new Sanitizer(rules, () => "[REDACTED]", () => false);
+    const safe = scan.text(cmd === "doctor" ? "password=synthetic" : raw);
+    const result = cmd === "protect" ? safe : JSON.stringify({
+      ...cmd === "audit" ? { at: (/* @__PURE__ */ new Date()).toISOString(), target: "stdin", result: scan.count ? "detected" : "clear" } : {},
+      rules: enabledRuleNames(rules),
+      count: scan.count,
+      categories: [...scan.names],
+      paused: readPauseState(root).paused,
+      hostEnforcement: "unknown",
+      shellBlockConfigured: env.CRAFT_DATASEC_BLOCK_SHELL === "1",
+      failureOutput: "unverified"
+    });
+    return { exitCode: cmd === "doctor" && !scan.count || local && cmd === "check" && scan.count ? 1 : 0, stdout: result + "\n" };
+  }
   if (cmd === "status" || cmd === "pause" || cmd === "resume") {
     const repoIdx = args.indexOf("--root");
     const repoRoot = repoIdx >= 0 ? args[repoIdx + 1] : process.cwd();
@@ -919,9 +1125,9 @@ function runDataSecCli(args, raw, env = process.env) {
   const pauseState = readPauseState(root);
   if (host === "antigravity") {
     if (!event || !ANTIGRAVITY_EVENTS.includes(event)) {
-      return { exitCode: 2, stderr: "craft-datasec: expected antigravity <PreToolUse|Stop>\n" };
+      return { exitCode: 2, stderr: "craft-datasec: expected antigravity <PreToolUse|PreInvocation|PostToolUse|Stop>\n" };
     }
-    if (pauseState.paused && event === "PreToolUse") {
+    if (pauseState.paused && event !== "Stop") {
       return { exitCode: 0, stdout: "{}\n" };
     }
     try {
@@ -929,7 +1135,7 @@ function runDataSecCli(args, raw, env = process.env) {
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid payload");
       const repoRoot = typeof parsed.cwd === "string" ? parsed.cwd : Array.isArray(parsed.workspacePaths) && typeof parsed.workspacePaths[0] === "string" ? parsed.workspacePaths[0] : void 0;
       const rules = resolveActiveRules(repoRoot, env);
-      const out = handleAntigravityEvent(event, parsed, root, rules, mode);
+      const out = handleAntigravityEvent(event, parsed, root, rules, mode, env);
       const decision = out.decision === "deny" ? "denied" : out.decision === "ask" ? "asked" : "ok";
       recordTrace({
         plugin: "craft-datasec",
@@ -943,20 +1149,20 @@ function runDataSecCli(args, raw, env = process.env) {
       return { exitCode: 0, stdout: `${JSON.stringify(out)}
 ` };
     } catch {
-      const fallback = event === "PreToolUse" ? { decision: "deny", reason: FAILURE } : {};
+      const fallback = event !== "Stop" ? { decision: "deny", reason: FAILURE } : {};
       recordTrace({
         plugin: "craft-datasec",
         cmd: event,
         host: "antigravity",
         outcome: "error",
         durationMs: performance.now() - started,
-        metrics: { mode, decision: event === "PreToolUse" ? "deny" : "allow" }
+        metrics: { mode, decision: event !== "Stop" ? "deny" : "allow" }
       }, { env });
       return { exitCode: 0, stdout: `${JSON.stringify(fallback)}
 ` };
     }
   }
-  if (host !== "claude" && host !== "codex" || !event || !CLAUDE_CODEX_EVENTS.includes(event)) {
+  if (host !== "claude" && host !== "codex" || !event || !(host === "claude" && event === "PostToolUseFailure") && !CLAUDE_CODEX_EVENTS.includes(event)) {
     return {
       exitCode: 2,
       stderr: "craft-datasec: expected <claude|codex|antigravity> <PreToolUse|PostToolUse|UserPromptSubmit|SessionEnd|Stop> or <status|pause|resume>\n"
@@ -972,17 +1178,24 @@ function runDataSecCli(args, raw, env = process.env) {
     if (input === null || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid event");
     const effectiveMode = event === "SessionEnd" ? "silent" : mode;
     const repoRoot = typeof input.cwd === "string" ? String(input.cwd) : void 0;
-    const output = handleHook(host, event, input, root, resolveActiveRules(repoRoot, env), effectiveMode);
+    const output = handleHook(host, event, input, root, resolveActiveRules(repoRoot, env), effectiveMode, env);
     const hso = output.hookSpecificOutput;
-    const perm = typeof hso?.permissionDecision === "string" ? hso.permissionDecision : typeof output.decision === "string" ? output.decision : "";
-    const outcome = perm === "deny" || perm === "block" ? "denied" : perm === "ask" ? "asked" : "ok";
+    let perm = typeof output.decision === "string" ? output.decision : "";
+    if (typeof hso?.permissionDecision === "string") perm = hso.permissionDecision;
+    if (output.continue === false) perm = "block";
+    const stopRequested = event === "PostToolUseFailure" && output.continue === false;
+    let outcome = "ok";
+    if (stopRequested) outcome = "fail";
+    else if (perm === "deny" || perm === "block") outcome = "denied";
+    else if (perm === "ask") outcome = "asked";
     recordTrace({
       plugin: "craft-datasec",
       cmd: event,
       host,
       outcome,
+      repoRoot: process.cwd(),
       durationMs: performance.now() - started,
-      metrics: { mode: effectiveMode, decision: perm || (hso?.updatedToolOutput !== void 0 ? "redacted" : "allow") }
+      metrics: { mode: effectiveMode, decision: stopRequested ? "stop_requested" : perm || (hso?.updatedToolOutput !== void 0 ? "redacted" : "allow") }
     }, { env });
     return { exitCode: 0, stdout: `${JSON.stringify(output)}
 ` };
@@ -1007,33 +1220,42 @@ function readStdinBounded(deadlineMs = 2e3) {
       return;
     }
     const chunks = [];
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
+    let size = 0;
+    const finish = (value) => {
       clearTimeout(timer);
       process.stdin.removeListener("data", onData);
       process.stdin.removeListener("end", onEnd);
-      settle(Buffer.concat(chunks).toString("utf8"));
+      process.stdin.removeListener("error", abort);
+      process.stdin.pause();
+      settle(value);
     };
+    const abort = () => finish(null);
     const onData = (chunk) => {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      size += chunk.length;
+      if (size > 8 * 1024 * 1024) return abort();
+      chunks.push(chunk);
     };
-    const onEnd = () => finish();
-    const timer = setTimeout(finish, deadlineMs);
-    timer.unref?.();
+    const onEnd = () => {
+      try {
+        finish(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+      } catch {
+        abort();
+      }
+    };
+    const timer = setTimeout(abort, deadlineMs);
     process.stdin.on("data", onData);
     process.stdin.once("end", onEnd);
-    process.stdin.once("error", onEnd);
+    process.stdin.once("error", abort);
     process.stdin.resume?.();
   });
 }
-var invokedDirectly = Boolean(process.argv[1]) && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+var invokedDirectly = Boolean(process.argv[1]) && resolve3(process.argv[1]) === resolve3(fileURLToPath(import.meta.url));
 if (invokedDirectly) {
   const configured = Number(process.env.CRAFT_DATASEC_STDIN_DEADLINE_MS);
   const deadline = Number.isFinite(configured) && configured >= 0 && configured <= 1e4 ? configured : 2e3;
-  const raw = await readStdinBounded(deadline);
-  const res = runDataSecCli(process.argv.slice(2), raw, process.env);
+  const raw = process.argv[2] === "protect" && process.argv[3] === "--" ? "" : await readStdinBounded(deadline);
+  const hook = ["claude", "codex", "antigravity"].includes(process.argv[2]);
+  const res = raw === null && !hook ? { exitCode: 2, stderr: "craft-datasec: incomplete or invalid input withheld.\n" } : runDataSecCli(process.argv.slice(2), raw ?? "{", process.env);
   if (res.stderr) process.stderr.write(res.stderr);
   if (res.stdout) process.stdout.write(res.stdout);
   process.exitCode = res.exitCode;

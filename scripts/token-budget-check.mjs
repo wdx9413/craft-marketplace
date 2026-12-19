@@ -82,7 +82,7 @@ export function checkMarketplaceTokenBudget(pluginsRoot, options = {}) {
 
 const invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
-  const root = process.argv[2] ? path.resolve(process.argv[2]) : path.join(process.cwd(), "plugins");
+  const root = process.argv[2] && process.argv[2] !== '--all' ? path.resolve(process.argv[2]) : path.join(process.cwd(), 'plugins');
   const report = checkMarketplaceTokenBudget(root, process.argv.includes("--all") ? {plugins:[...CORE_PLUGINS,"craft-datasec","craft-usage","craft-slim"]} : {});
   for (const item of report.breakdown) {
     console.log(`${item.name}: skills=${item.skillCount} chars=${item.frontmatterChars} est_tokens=${item.estimatedTokens} mcp=${item.hasMcp}`);

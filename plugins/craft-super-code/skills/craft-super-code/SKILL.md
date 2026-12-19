@@ -56,3 +56,5 @@ These are separate invocations. Set MODE to manual or auto. Replace example file
 - **L2** (3-8 files or new independent API): <=15-line plan -> edit -> `craft-verify.mjs`.
 - **L3** (>8 files or core state/concurrency/schema): concise design + rollback -> stepped edit -> `craft-verify.mjs --anti-gaming` -> mandatory `craft-review.mjs`.
 - **Dynamic Escalation**: if `craft-cb.mjs impact` reports >5 callers, escalate one tier and reassess the plan gate.
+
+检查插件健康时运行 node ../../bin/craft-doctor.mjs all。配置检查不能证明宿主实际执行。设置 SC_TASK_ID 后从工作区运行同一命令查看任务联动摘要。外部统计仅用于参考，不能批准操作或替代验证。

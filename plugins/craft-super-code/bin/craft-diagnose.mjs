@@ -12,11 +12,18 @@ var DEFAULT_RULES = [
   { name: "email", pattern: EMAIL, flags: "i" },
   { name: "ipv4", pattern: String.raw`(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)(?![\d.])`, enabled: false },
   { name: "bank", pattern: String.raw`(?<!\d)(?:62|4|5[1-5])\d{14,17}(?!\d)`, enabled: false },
-  { name: "api_key", pattern: String.raw`\b(?:api[_-]?(?:key|secret)|access[_-]?token|secret[_-]?key|authorization)\b["']?\s*[:=]\s*["']?(?:Bearer\s+)?([A-Z0-9_./+=~-]{8,})`, flags: "i", group: 1, enabled: false },
-  { name: "password", pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: "i", group: 1, enabled: false },
-  { name: "jwt", pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`, enabled: false },
-  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----`, enabled: false },
-  { name: "chinese_name", pattern: String.raw`姓名["'\s:：]+([\p{Script=Han}]{2,4})`, flags: "u", group: 1, enabled: false }
+  { name: "api_key", pattern: String.raw`\b(?:api[_-]?(?:key|secret)|(?:access[_-]?)?token|secret[_-]?key|authorization)\b["']?\s*[:=]\s*["']?(?:Bearer\s+)?([A-Z0-9_./+=~-]{8,})`, flags: "i", group: 1 },
+  { name: "password", pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: "i", group: 1 },
+  { name: "provider_key", pattern: String.raw`\b(?:sk-[\w-]{24,}|gh[pousr]_[\w]{30,}|AKIA[A-Z0-9]{16})\b` },
+  { name: "jwt", pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}` },
+  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
+  { name: "chinese_name", pattern: String.raw`姓名["'\s:：]+([\p{Script=Han}]{2,4})`, flags: "u", group: 1, enabled: false },
+  { name: "service_400", pattern: String.raw`(?<!\d)400[ -]?\d{3}[ -]?\d{4}(?!\d)`, enabled: false },
+  { name: "landline", pattern: String.raw`(?<!\d)0(?:10|2\d|[3-9]\d{2})[ -]?\d{7,8}(?!\d)`, enabled: false },
+  { name: "license_plate", pattern: String.raw`[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-Z][A-HJ-NP-Z0-9]{5,6}`, flags: "u", enabled: false },
+  { name: "us_ssn", pattern: String.raw`(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)`, enabled: false },
+  { name: "iban", pattern: String.raw`\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b`, enabled: false },
+  { name: "cn_address", pattern: String.raw`(?:[\p{Script=Han}]{2,6}(?:省|市|自治区))[\p{Script=Han}0-9]{2,20}(?:区|县|市)[\p{Script=Han}0-9A-Za-z-]{2,30}(?:路|街|道|巷|弄|号|栋|楼|室)`, flags: "u", enabled: false }
 ];
 function enabledBuiltinRules(names) {
   if (names === void 0)
@@ -44,7 +51,14 @@ var Sanitizer = class {
     this.token = token;
     this.isProtected = isProtected;
     this.bypass = bypass;
-    this.rules = rules.filter((rule) => rule.enabled !== false).map((rule) => {
+    const active = rules.filter((rule) => rule.enabled !== false);
+    for (const rule of DEFAULT_RULES) {
+      if ((rule.name === "password" || rule.name === "api_key") && active.some((item) => item.name === rule.name)) {
+        const prefix = rule.pattern.split(String.raw`\s*[:=]`)[0];
+        active.push({ ...rule, pattern: prefix + String.raw`\s*[:=]\s*(["'])((?:\\.|(?!\1)[^\\\r\n])+)\1`, group: 2 });
+      }
+    }
+    this.rules = active.map((rule) => {
       const group = rule.group ?? 0;
       if (!/^[a-z][a-z0-9_]{0,31}$/.test(rule.name) || !rule.pattern || !Number.isInteger(group) || group < 0)
         throw new Error("Invalid rule");
@@ -89,6 +103,20 @@ var Sanitizer = class {
     }
     return result + text.slice(end);
   }
+  field(key, value, depth) {
+    if (typeof value === "string" && /^(?:password|passwd|pwd|api[_-]?(?:key|secret)|(?:access[_-]?)?token|secret[_-]?key|authorization)$/i.test(key)) {
+      const name = /^(?:password|passwd|pwd)$/i.test(key) ? "password" : "api_key";
+      if (value && this.rules.some((rule) => rule.name === name)) {
+        if (this.bypass?.(name, value))
+          return value;
+        this.count++;
+        this.names.add(name);
+        this.values.push({ name, value });
+        return this.token(name, value);
+      }
+    }
+    return this.value(value, depth);
+  }
   value(value, depth = 0) {
     if (depth > 64)
       throw new Error("Result nesting exceeds text redaction limit");
@@ -101,14 +129,14 @@ var Sanitizer = class {
     if (Array.isArray(value))
       return value.map((item) => this.value(item, depth + 1));
     if (value !== null && typeof value === "object")
-      return Object.fromEntries(Object.entries(value).map(([key, item]) => [this.text(key), this.value(item, depth + 1)]));
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [this.text(key), this.field(key, item, depth + 1)]));
     return value;
   }
 };
 
 // craft-super-code/scripts/craft-diagnose.mjs
-import fs5 from "node:fs";
-import path5 from "node:path";
+import fs6 from "node:fs";
+import path6 from "node:path";
 import { randomUUID } from "node:crypto";
 
 // ../craft-common/craft-common-base/dist/craft-config.js
@@ -439,15 +467,21 @@ function readTaskState(root, options = {}) {
 }
 
 // craft-super-code/scripts/lib/tool-cli.mjs
-import fs4 from "node:fs";
-import path4 from "node:path";
+import fs5 from "node:fs";
+import path5 from "node:path";
 import { parseArgs } from "node:util";
 import { execFileSync } from "node:child_process";
 
-// ../craft-common/craft-common-base/dist/trace.js
+// ../craft-common/craft-common-base/dist/task-signals.js
+import { createHash as createHash3 } from "node:crypto";
 import fs3 from "node:fs";
-import os from "node:os";
 import path3 from "node:path";
+
+// ../craft-common/craft-common-base/dist/trace.js
+import { createHash as createHash4 } from "node:crypto";
+import fs4 from "node:fs";
+import os from "node:os";
+import path4 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
 function detectTraceHost(env = process.env) {
@@ -465,9 +499,9 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path3.join(os.homedir(), ".craft-traces");
-  const primaryDir = path3.resolve(rawPrimary.startsWith("~/") ? path3.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
-  const fallbackDir = options.repoRoot ? path3.join(path3.resolve(options.repoRoot), ".craft", "tmp") : null;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path4.join(os.homedir(), ".craft-traces");
+  const primaryDir = path4.resolve(rawPrimary.startsWith("~/") ? path4.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path4.join(path4.resolve(options.repoRoot), ".craft", "tmp") : null;
   return { primaryDir, fallbackDir };
 }
 function formatDayUtc(date) {
@@ -477,13 +511,13 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
   let removed = 0;
   try {
-    for (const name of fs3.readdirSync(dir)) {
+    for (const name of fs4.readdirSync(dir)) {
       const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
       if (!m)
         continue;
       const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
-        fs3.rmSync(path3.join(dir, name), { force: true });
+        fs4.rmSync(path4.join(dir, name), { force: true });
         removed += 1;
       }
     }
@@ -494,10 +528,10 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
 }
 function appendJsonl(dir, filename, line, retentionDays, nowMs) {
   try {
-    fs3.mkdirSync(dir, { recursive: true, mode: 448 });
-    const target = path3.join(dir, filename);
-    const isNewFile = !fs3.existsSync(target);
-    fs3.appendFileSync(target, `${line}
+    fs4.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path4.join(dir, filename);
+    const isNewFile = !fs4.existsSync(target);
+    fs4.appendFileSync(target, `${line}
 `, { encoding: "utf8", mode: 384 });
     if (isNewFile)
       pruneOldTraces(dir, retentionDays, nowMs);
@@ -519,10 +553,10 @@ function recordTrace(input, options = {}) {
     plugin: input.plugin,
     cmd: input.cmd,
     host: input.host ?? detectTraceHost(env),
-    repo: repoRoot ? path3.basename(path3.resolve(repoRoot)) : "(unknown)",
+    repo: repoRoot ? path4.basename(path4.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: input.metrics ?? {}
+    metrics: repoRoot && env.SC_TASK_ID && !input.metrics?.task_hash ? { ...input.metrics, task_hash: createHash4("sha256").update(JSON.stringify([path4.resolve(repoRoot), env.SC_TASK_ID])).digest("hex").slice(0, 24) } : input.metrics ?? {}
   };
   const day = formatDayUtc(now);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -553,7 +587,7 @@ function runTool(name, strings, flags, handler) {
     for (const key of ["root", "task-id", ...strings]) options[key] = { type: "string" };
     for (const key of ["json", "help", ...flags]) options[key] = { type: "boolean" };
     const { values, positionals } = parseArgs({ options, allowPositionals: true });
-    root = fs4.realpathSync(values.root || root);
+    root = fs5.realpathSync(values.root || root);
     const git = (...args) => execFileSync("git", args, {
       cwd: root,
       encoding: "utf8",
@@ -579,13 +613,13 @@ function runTool(name, strings, flags, handler) {
   });
 }
 function safePath(root, file) {
-  const full = path4.resolve(root, file);
-  const rel = path4.relative(root, full);
-  requireInput(rel && !rel.startsWith("..") && !path4.isAbsolute(rel) && !rel.split(path4.sep).includes(".git"), "unsafe path");
+  const full = path5.resolve(root, file);
+  const rel = path5.relative(root, full);
+  requireInput(rel && !rel.startsWith("..") && !path5.isAbsolute(rel) && !rel.split(path5.sep).includes(".git"), "unsafe path");
   let cursor = root;
-  for (const part of rel.split(path4.sep)) {
-    cursor = path4.join(cursor, part);
-    requireInput(!fs4.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink(), "symlink not allowed");
+  for (const part of rel.split(path5.sep)) {
+    cursor = path5.join(cursor, part);
+    requireInput(!fs5.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink(), "symlink not allowed");
   }
   return full;
 }
@@ -624,8 +658,8 @@ function analyze(root, text) {
   for (const item of events) {
     const frames = [];
     for (const [name, line] of item.frames) {
-      const rel = path5.relative(root, path5.resolve(root, name));
-      if (rel.startsWith("..") || rel.includes("node_modules/") || !fs5.existsSync(path5.join(root, rel))) continue;
+      const rel = path6.relative(root, path6.resolve(root, name));
+      if (rel.startsWith("..") || rel.includes("node_modules/") || !fs6.existsSync(path6.join(root, rel))) continue;
       frames.push({ file: rel, line: Number(line) });
     }
     const errorSig = item.type + (frames.length ? ":" + frames[0].file : "");
@@ -646,9 +680,9 @@ function environment(root) {
   }
   const lsp = {};
   for (const [lang, spec] of Object.entries(loadCraftConfig(root).codebase.lsp ?? {})) {
-    lsp[lang] = process.env.PATH.split(path5.delimiter).some((dir2) => {
+    lsp[lang] = process.env.PATH.split(path6.delimiter).some((dir2) => {
       try {
-        fs5.accessSync(path5.resolve(dir2, spec.command), fs5.constants.X_OK);
+        fs6.accessSync(path6.resolve(dir2, spec.command), fs6.constants.X_OK);
         return true;
       } catch {
         return false;
@@ -657,8 +691,8 @@ function environment(root) {
   }
   const dir = safePath(root, ".craft/tmp");
   let tmpBytes = 0;
-  if (fs5.existsSync(dir)) for (const d of fs5.readdirSync(dir, { recursive: true, withFileTypes: true })) {
-    if (d.isFile()) tmpBytes += fs5.statSync(path5.join(d.parentPath, d.name)).size;
+  if (fs6.existsSync(dir)) for (const d of fs6.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (d.isFile()) tmpBytes += fs6.statSync(path6.join(d.parentPath, d.name)).size;
   }
   return {
     node: process.version,
@@ -676,20 +710,20 @@ runTool("diagnose", ["log", "text", "id", "evidence", "error"], [], ({ root, arg
   const taskId = opts["task-id"] || readTaskState(root).taskId;
   const dir = taskId && safePath(root, getTaskDir(root, taskId));
   if (cmd === "analyze") {
-    if (opts.log) return analyze(root, fs5.readFileSync(path5.resolve(root, opts.log), "utf8"));
-    const input = process.stdin.isTTY ? "" : fs5.readFileSync(0, "utf8");
+    if (opts.log) return analyze(root, fs6.readFileSync(path6.resolve(root, opts.log), "utf8"));
+    const input = process.stdin.isTTY ? "" : fs6.readFileSync(0, "utf8");
     if (input.trim()) return analyze(root, input);
-    const logs = dir && fs5.existsSync(dir) ? fs5.readdirSync(dir).filter((f) => /^verify-.*\.log$/.test(f)).sort() : [];
+    const logs = dir && fs6.existsSync(dir) ? fs6.readdirSync(dir).filter((f) => /^verify-.*\.log$/.test(f)).sort() : [];
     requireInput(logs.length, "no task log, supply --log or stdin");
-    return analyze(root, fs5.readFileSync(safePath(dir, logs.at(-1)), "utf8"));
+    return analyze(root, fs6.readFileSync(safePath(dir, logs.at(-1)), "utf8"));
   }
   requireInput(cmd === "hypothesis" && dir && /^[\w-][\w.-]*$/.test(taskId), "hypothesis requires task");
   const file = safePath(dir, "diagnose-ledger.json");
-  fs5.mkdirSync(dir, { recursive: true, mode: 448 });
+  fs6.mkdirSync(dir, { recursive: true, mode: 448 });
   const lock = file + ".lock";
-  fs5.mkdirSync(lock);
+  fs6.mkdirSync(lock);
   try {
-    const hypotheses = fs5.existsSync(file) ? JSON.parse(fs5.readFileSync(file, "utf8")).hypotheses : [];
+    const hypotheses = fs6.existsSync(file) ? JSON.parse(fs6.readFileSync(file, "utf8")).hypotheses : [];
     if (action === "list") return { hypotheses };
     if (action === "add") {
       requireInput(opts.text?.trim(), "--text required");
@@ -702,10 +736,10 @@ runTool("diagnose", ["log", "text", "id", "evidence", "error"], [], ({ root, arg
       row.evidence = scrub.text(opts.evidence);
     }
     const tmp = file + "." + randomUUID();
-    fs5.writeFileSync(tmp, JSON.stringify({ hypotheses }), { mode: 384, flag: "wx" });
-    fs5.renameSync(tmp, file);
+    fs6.writeFileSync(tmp, JSON.stringify({ hypotheses }), { mode: 384, flag: "wx" });
+    fs6.renameSync(tmp, file);
     return { hypotheses };
   } finally {
-    fs5.rmdirSync(lock);
+    fs6.rmdirSync(lock);
   }
 });
