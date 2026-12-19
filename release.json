@@ -1,10 +1,10 @@
 {
   "marketplace": "craft-marketplace",
-  "version": "0.34.0",
+  "version": "0.35.0",
   "source_repository": "https://github.com/wdx9413/craft-capability.git",
-  "source_commit": "08051d78631442dac81e017df06a4ff904504630",
+  "source_commit": "64695b0fdaddbbef5d63f0a5d159c6708424f26c",
   "source_state": "committed",
-  "source_note": "v0.34.0 payloads were synchronized from a clean checkout of 08051d78631442dac81e017df06a4ff904504630; Git-visible source snapshot sha256:a3dce165c81058c8922c62536953c1def684035d3f33da9d9864daf4a308e9ca. source_commit identifies HEAD, not dirty source contents; this snapshot does not attest the build process.",
+  "source_note": "v0.35.0 payloads were synchronized from a clean checkout of 64695b0fdaddbbef5d63f0a5d159c6708424f26c; Git-visible source snapshot sha256:d5539a59ffdb25e7a7323cc248f3c21b6a2a6df7e506c54d368ce40f8fb61fbd. source_commit identifies HEAD, not dirty source contents; this snapshot does not attest the build process.",
   "components": [
     "craft-codebase",
     "craft-context",
@@ -22,7 +22,7 @@
     "craft-usage"
   ],
   "claude_marketplace": ".claude-plugin/marketplace.json",
-  "source_tree_digest": "sha256:a3dce165c81058c8922c62536953c1def684035d3f33da9d9864daf4a308e9ca",
+  "source_tree_digest": "sha256:d5539a59ffdb25e7a7323cc248f3c21b6a2a6df7e506c54d368ce40f8fb61fbd",
   "component_source_commits": {
     "craft-context": "55a142cbe0fc7060f8c7219ca9f9c6a7d39f7b77",
     "craft-datasec": "26b50e729c734069b6b542aeb9a39ea4b376e54b",
@@ -33,14 +33,16 @@
     {
       "name": "craft-capability",
       "repository": "https://github.com/wdx9413/craft-capability.git",
-      "commit": "08051d78631442dac81e017df06a4ff904504630",
+      "commit": "64695b0fdaddbbef5d63f0a5d159c6708424f26c",
       "state": "committed",
-      "snapshot": "sha256:a3dce165c81058c8922c62536953c1def684035d3f33da9d9864daf4a308e9ca"
+      "snapshot": "sha256:d5539a59ffdb25e7a7323cc248f3c21b6a2a6df7e506c54d368ce40f8fb61fbd"
     },
     {
       "name": "craft-common",
       "repository": "https://github.com/wdx9413/craft-common.git",
-      "commit": "782f3c33674ba2e1d3077a8761b6a6967760696d"
+      "commit": "8ac13180b877a4521b7a35fd0cb8eea96471a6f3",
+      "state": "committed",
+      "snapshot": "sha256:09a905601490a2078365d225ce010fd6aec594e9a12f9a73aa4b4f5ad74acbac"
     }
   ],
   "registry_lock_sha256": "8548f41eb110b73d83286fe08c50a37d1bcf9f93caf56530d2152f8a53c7390d",
@@ -18050,28 +18052,28 @@
   "delivery_mode": "tri-host-cli-plugins",
   "cli_plugins": {
     "craft-codebase": {
-      "files": 5,
-      "payload_digest": "57d5bc2bee462884dad71c0f762a4d5127d1824b415febc9e41761c63c93b770"
+      "files": 6,
+      "payload_digest": "6e60f353ff9759eb6a68498e2da78ab49d233c91a93d35154bb57fe754b611f5"
     },
     "craft-context": {
-      "files": 9,
-      "payload_digest": "9d4a4529f2cb665b2319009d2b6aefb4d4690a7fc08d93fb51c340fafd2243b0"
+      "files": 10,
+      "payload_digest": "90b2c18819e93cad79c0352ea56707e60b70536ed389f2986eeaed6e0ed13785"
     },
     "craft-datasec": {
-      "files": 8,
-      "payload_digest": "d84dd79fd8cd9c354dd34ef189009663450cbf38675ef57bec4021459a4bf9f4"
+      "files": 9,
+      "payload_digest": "f204fe65f0a0f0d8cb02fafee9647d4ce97d50b2e53429a09df577bcc50e7fc6"
     },
     "craft-slim": {
-      "files": 9,
-      "payload_digest": "825a8a066408a6e1f29cb11b9e98d83c285a59ba9f99b89da0f5f03ab7727cc5"
+      "files": 10,
+      "payload_digest": "214552dcf084b691640d2bd99d5bf3f3817d82829ba96391f439f10d7d0d8f87"
     },
     "craft-super-code": {
-      "files": 38,
-      "payload_digest": "42590bc65a3e11e6621e507e52c4def5f99a800cad3106975f27d16f2228ac0d"
+      "files": 40,
+      "payload_digest": "ae8410090d07d72def0ae3db68b2f751c4247f5f2c5b8aa39320b090bfec4ef8"
     },
     "craft-usage": {
-      "files": 5,
-      "payload_digest": "86648245fbe6440865e41410ef070bf163c22325c600bd6ed015e669880a8ac4"
+      "files": 6,
+      "payload_digest": "c90e8be6441513b68dbef0eb0f1f63e4d3c7dbacdce6810254d35cf7cd23b0b9"
     }
   }
 }

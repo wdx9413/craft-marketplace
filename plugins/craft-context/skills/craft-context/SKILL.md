@@ -8,7 +8,8 @@ description: Cross-session local memory, knowledge, experience, repo/device note
 Invoke the bundled CLI directly from this plugin's root (`<plugin_root>` is two directories above this `SKILL.md`, i.e. `../../bin/craft-ctx.mjs`; on Claude Code `${CLAUDE_PLUGIN_ROOT}/bin/craft-ctx.mjs`; on Codex `${PLUGIN_ROOT}/bin/craft-ctx.mjs`):
 
 ```bash
-node "<plugin_root>/bin/craft-ctx.mjs" <search|show|upsert|note|use|feedback|check|maintain|distill|promote|history|revoke|forget|audit-docs|validate-scout|migrate> ...
+node "<plugin_root>/bin/craft-ctx.mjs" <search|show|upsert|note|use|feedback|check|maintain|distill|promote|history|revoke|forget|audit-docs|validate-scout|migrate|backup|restore|rebind|workflow> ...
+node "<plugin_root>/bin/craft-ctx.mjs" explain ID [QUERY] [--task ID] [--path FILE]
 ```
 
 ## Commands
@@ -18,3 +19,5 @@ node "<plugin_root>/bin/craft-ctx.mjs" <search|show|upsert|note|use|feedback|che
 - After verified troubleshooting: `upsert --member <memory|knowledge|experience|notes> --kind <fact|rule|decision|term|preference|procedure> --scope <global|team|local> --scope-tag <tag> --tags <a,b> --summary <...> --conclusion <...> --boundary <...> --verify <...> [--path <file>] [--scenario KEY] [--always-top] --verified` (when `SIMILAR` includes an `active` or `stale` note, re-run with `--action update|supersede --target <id>`).
 - Device/dir/file notes: `note --subject <device|directory|file> --path <p> --scope <global|team|local> --summary <...> --conclusion <...> --boundary <...> --verify <...> --verified`.
 - Self-evolution & governance: `feedback --from-verify [--ids <a,b>]` / `feedback --from-session --outcome <hit|fail>`; `distill` (3-layer Raw->Fact->Knowledge confidence grading without auto-writing); `audit-docs [--root DIR] [--json]` (6-dimension AGENTS.md/CLAUDE.md quality score); `validate-scout --input '<json>' [--root DIR]` (anti-injection strict contract for external PR/commit scouts); `maintain [--stale-days 180] [--apply]` (auto-detects deleted Git branches, removed worktrees, changed target files, and unused stale notes); `check`; `migrate --from ~/.craft_data --scope global`.
+
+检查插件健康时运行 node ../../bin/craft-doctor.mjs all。配置检查不能证明宿主实际执行。设置 SC_TASK_ID 后从工作区运行同一命令查看任务联动摘要。外部统计仅用于参考，不能批准操作或替代验证。

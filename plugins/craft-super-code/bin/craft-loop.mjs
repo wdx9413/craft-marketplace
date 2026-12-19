@@ -1,15 +1,21 @@
 #!/usr/bin/env node
 
 // craft-super-code/scripts/craft-loop.mjs
-import { createHash } from "node:crypto";
-import fs2 from "node:fs";
-import path2 from "node:path";
+import { createHash as createHash3 } from "node:crypto";
+import fs3 from "node:fs";
+import path3 from "node:path";
 import { fileURLToPath } from "node:url";
 
-// ../craft-common/craft-common-base/dist/trace.js
+// ../craft-common/craft-common-base/dist/task-signals.js
+import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+
+// ../craft-common/craft-common-base/dist/trace.js
+import { createHash as createHash2 } from "node:crypto";
+import fs2 from "node:fs";
+import os from "node:os";
+import path2 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
 function detectTraceHost(env = process.env) {
@@ -27,9 +33,9 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path.join(os.homedir(), ".craft-traces");
-  const primaryDir = path.resolve(rawPrimary.startsWith("~/") ? path.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
-  const fallbackDir = options.repoRoot ? path.join(path.resolve(options.repoRoot), ".craft", "tmp") : null;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path2.join(os.homedir(), ".craft-traces");
+  const primaryDir = path2.resolve(rawPrimary.startsWith("~/") ? path2.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path2.join(path2.resolve(options.repoRoot), ".craft", "tmp") : null;
   return { primaryDir, fallbackDir };
 }
 function formatDayUtc(date) {
@@ -39,13 +45,13 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
   let removed = 0;
   try {
-    for (const name of fs.readdirSync(dir)) {
+    for (const name of fs2.readdirSync(dir)) {
       const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
       if (!m)
         continue;
       const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
-        fs.rmSync(path.join(dir, name), { force: true });
+        fs2.rmSync(path2.join(dir, name), { force: true });
         removed += 1;
       }
     }
@@ -56,10 +62,10 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
 }
 function appendJsonl(dir, filename, line, retentionDays, nowMs) {
   try {
-    fs.mkdirSync(dir, { recursive: true, mode: 448 });
-    const target = path.join(dir, filename);
-    const isNewFile = !fs.existsSync(target);
-    fs.appendFileSync(target, `${line}
+    fs2.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path2.join(dir, filename);
+    const isNewFile = !fs2.existsSync(target);
+    fs2.appendFileSync(target, `${line}
 `, { encoding: "utf8", mode: 384 });
     if (isNewFile)
       pruneOldTraces(dir, retentionDays, nowMs);
@@ -81,10 +87,10 @@ function recordTrace(input, options = {}) {
     plugin: input.plugin,
     cmd: input.cmd,
     host: input.host ?? detectTraceHost(env),
-    repo: repoRoot ? path.basename(path.resolve(repoRoot)) : "(unknown)",
+    repo: repoRoot ? path2.basename(path2.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: input.metrics ?? {}
+    metrics: repoRoot && env.SC_TASK_ID && !input.metrics?.task_hash ? { ...input.metrics, task_hash: createHash2("sha256").update(JSON.stringify([path2.resolve(repoRoot), env.SC_TASK_ID])).digest("hex").slice(0, 24) } : input.metrics ?? {}
   };
   const day = formatDayUtc(now);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -114,13 +120,13 @@ var LOOP_STATUS = Object.freeze({
 var UsageError = class extends Error {
 };
 function loopStatePath(root) {
-  return path2.join(path2.resolve(root), ".super-code", "loop", "state.json");
+  return path3.join(path3.resolve(root), ".super-code", "loop", "state.json");
 }
 function loopLedgerPath(root) {
-  return path2.join(path2.resolve(root), ".super-code", "loop", "ledger.md");
+  return path3.join(path3.resolve(root), ".super-code", "loop", "ledger.md");
 }
 function loopSummaryPath(root) {
-  return path2.join(path2.resolve(root), ".super-code", "loop", "summary.md");
+  return path3.join(path3.resolve(root), ".super-code", "loop", "summary.md");
 }
 var VALID_CLAIM_STATUS = /* @__PURE__ */ new Set(["PROVED", "REFUTED", "OPEN", "RETRACT"]);
 function appendLedgerClaim(root, { status, text, locator = "", retractId = null }) {
@@ -134,13 +140,13 @@ function appendLedgerClaim(root, { status, text, locator = "", retractId = null 
     throw new UsageError("--retract-id must be a positive integer when --status RETRACT");
   }
   const file = loopLedgerPath(root);
-  fs2.mkdirSync(path2.dirname(file), { recursive: true });
-  const existing = fs2.existsSync(file) ? fs2.readFileSync(file, "utf8").split(/\r?\n/u).filter((l) => /^\d+\.\s/u.test(l)) : [];
+  fs3.mkdirSync(path3.dirname(file), { recursive: true });
+  const existing = fs3.existsSync(file) ? fs3.readFileSync(file, "utf8").split(/\r?\n/u).filter((l) => /^\d+\.\s/u.test(l)) : [];
   const id = existing.length + 1;
   const prefix = normStatus === "RETRACT" ? `${id}. RETRACT ${Number(retractId)}:` : `${id}. ${normStatus}:`;
   const loc = String(locator || "").trim();
   const line = loc ? `${prefix} ${cleanText} \u2014 ${loc}` : `${prefix} ${cleanText}`;
-  fs2.appendFileSync(file, `${line}
+  fs3.appendFileSync(file, `${line}
 `, "utf8");
   return { id, status: normStatus, line, path: file };
 }
@@ -148,13 +154,13 @@ function writeLoopSummary(root, text) {
   const clean = String(text || "").trim();
   if (!clean) throw new UsageError("--text is required for summary");
   const file = loopSummaryPath(root);
-  fs2.mkdirSync(path2.dirname(file), { recursive: true });
-  fs2.writeFileSync(file, `${clean}
+  fs3.mkdirSync(path3.dirname(file), { recursive: true });
+  fs3.writeFileSync(file, `${clean}
 `, "utf8");
   return { path: file, bytes: Buffer.byteLength(clean, "utf8") };
 }
 function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
-  const absDir = path2.resolve(dir);
+  const absDir = path3.resolve(dir);
   const results = [];
   let answered = 0;
   let partial = 0;
@@ -162,11 +168,11 @@ function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
   for (const rawStem of stems) {
     const stem = String(rawStem || "").trim();
     if (!stem) continue;
-    const answerFile = path2.join(absDir, `${stem}.answer.md`);
-    const partialFile = path2.join(absDir, `${stem}.partial.md`);
+    const answerFile = path3.join(absDir, `${stem}.answer.md`);
+    const partialFile = path3.join(absDir, `${stem}.partial.md`);
     const sentinel = `=== END OF ANSWER ${stem} ===`;
-    if (fs2.existsSync(answerFile)) {
-      const content = fs2.readFileSync(answerFile, "utf8");
+    if (fs3.existsSync(answerFile)) {
+      const content = fs3.readFileSync(answerFile, "utf8");
       const trimmedEnd = content.trimEnd();
       const lastLine = trimmedEnd.split(/\r?\n/u).at(-1)?.trim() || "";
       if (lastLine === sentinel) {
@@ -175,24 +181,24 @@ function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
         continue;
       }
       if (trimmedEnd.length > 0) {
-        if (fs2.existsSync(partialFile)) {
-          const prev = fs2.readFileSync(partialFile, "utf8");
+        if (fs3.existsSync(partialFile)) {
+          const prev = fs3.readFileSync(partialFile, "utf8");
           if (content.length >= prev.length) {
-            fs2.renameSync(partialFile, path2.join(absDir, `${stem}.partial.prev.md`));
-            fs2.renameSync(answerFile, partialFile);
+            fs3.renameSync(partialFile, path3.join(absDir, `${stem}.partial.prev.md`));
+            fs3.renameSync(answerFile, partialFile);
           } else {
-            fs2.renameSync(answerFile, path2.join(absDir, `${stem}.partial.prev.md`));
+            fs3.renameSync(answerFile, path3.join(absDir, `${stem}.partial.prev.md`));
           }
         } else {
-          fs2.renameSync(answerFile, partialFile);
+          fs3.renameSync(answerFile, partialFile);
         }
         partial += 1;
         results.push({ stem, status: "partial", file: partialFile });
         continue;
       }
-      fs2.rmSync(answerFile, { force: true });
+      fs3.rmSync(answerFile, { force: true });
     }
-    if (fs2.existsSync(partialFile) && fs2.readFileSync(partialFile, "utf8").trim().length > 0) {
+    if (fs3.existsSync(partialFile) && fs3.readFileSync(partialFile, "utf8").trim().length > 0) {
       partial += 1;
       results.push({ stem, status: "partial", file: partialFile });
     } else {
@@ -206,20 +212,20 @@ function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
 }
 function readLoopState(root) {
   const file = loopStatePath(root);
-  if (!fs2.existsSync(file)) return null;
+  if (!fs3.existsSync(file)) return null;
   try {
-    return JSON.parse(fs2.readFileSync(file, "utf8"));
+    return JSON.parse(fs3.readFileSync(file, "utf8"));
   } catch {
     return null;
   }
 }
 function writeLoopState(root, state) {
   const file = loopStatePath(root);
-  fs2.mkdirSync(path2.dirname(file), { recursive: true });
+  fs3.mkdirSync(path3.dirname(file), { recursive: true });
   const temp = `${file}.${process.pid}.tmp`;
-  fs2.writeFileSync(temp, `${JSON.stringify(state, null, 2)}
+  fs3.writeFileSync(temp, `${JSON.stringify(state, null, 2)}
 `, "utf8");
-  fs2.renameSync(temp, file);
+  fs3.renameSync(temp, file);
 }
 function startLoop(root, { prompt, max = DEFAULT_MAX_ITERATIONS, promise = null, features = [] }) {
   const cleanPrompt = String(prompt).trim();
@@ -229,7 +235,7 @@ function startLoop(root, { prompt, max = DEFAULT_MAX_ITERATIONS, promise = null,
     throw new UsageError(`--max must be an integer between 1 and ${HARD_MAX_ITERATIONS}`);
   }
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const runId = `sha256:${createHash("sha256").update(`${path2.resolve(root)}|${cleanPrompt}|${nowIso}`).digest("hex").slice(0, 16)}`;
+  const runId = `sha256:${createHash3("sha256").update(`${path3.resolve(root)}|${cleanPrompt}|${nowIso}`).digest("hex").slice(0, 16)}`;
   const normalizedFeatures = features.map((text) => String(text).trim()).filter(Boolean).map((title, idx) => ({ id: `F${idx + 1}`, title, done: false }));
   const state = {
     schema: "super-code.loop.v1",
@@ -354,7 +360,7 @@ function main(argv = process.argv.slice(2)) {
     return 0;
   }
   const started = performance.now();
-  const root = path2.resolve(args.root);
+  const root = path3.resolve(args.root);
   try {
     if (args.command === "start") {
       const state = startLoop(root, args);
@@ -432,7 +438,7 @@ function main(argv = process.argv.slice(2)) {
     return 2;
   }
 }
-var invokedDirectly = Boolean(process.argv[1]) && fs2.existsSync(process.argv[1]) && fs2.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) && path2.basename(process.argv[1]) === "craft-loop.mjs";
+var invokedDirectly = Boolean(process.argv[1]) && fs3.existsSync(process.argv[1]) && fs3.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) && path3.basename(process.argv[1]) === "craft-loop.mjs";
 if (invokedDirectly) {
   process.exitCode = main();
 }

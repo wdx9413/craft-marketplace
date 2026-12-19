@@ -1,13 +1,19 @@
 #!/usr/bin/env node
 
 // craft-context/hook.ts
-import path4 from "node:path";
+import path5 from "node:path";
 import { fileURLToPath } from "node:url";
 
-// ../craft-common/craft-common-base/dist/trace.js
+// ../craft-common/craft-common-base/dist/task-signals.js
+import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+
+// ../craft-common/craft-common-base/dist/trace.js
+import { createHash as createHash2 } from "node:crypto";
+import fs2 from "node:fs";
+import os from "node:os";
+import path2 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
 function detectTraceHost(env = process.env) {
@@ -25,9 +31,9 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path.join(os.homedir(), ".craft-traces");
-  const primaryDir = path.resolve(rawPrimary.startsWith("~/") ? path.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
-  const fallbackDir = options.repoRoot ? path.join(path.resolve(options.repoRoot), ".craft", "tmp") : null;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path2.join(os.homedir(), ".craft-traces");
+  const primaryDir = path2.resolve(rawPrimary.startsWith("~/") ? path2.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path2.join(path2.resolve(options.repoRoot), ".craft", "tmp") : null;
   return { primaryDir, fallbackDir };
 }
 function formatDayUtc(date) {
@@ -37,13 +43,13 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
   let removed = 0;
   try {
-    for (const name of fs.readdirSync(dir)) {
+    for (const name of fs2.readdirSync(dir)) {
       const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
       if (!m)
         continue;
       const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
-        fs.rmSync(path.join(dir, name), { force: true });
+        fs2.rmSync(path2.join(dir, name), { force: true });
         removed += 1;
       }
     }
@@ -54,10 +60,10 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
 }
 function appendJsonl(dir, filename, line, retentionDays, nowMs) {
   try {
-    fs.mkdirSync(dir, { recursive: true, mode: 448 });
-    const target = path.join(dir, filename);
-    const isNewFile = !fs.existsSync(target);
-    fs.appendFileSync(target, `${line}
+    fs2.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path2.join(dir, filename);
+    const isNewFile = !fs2.existsSync(target);
+    fs2.appendFileSync(target, `${line}
 `, { encoding: "utf8", mode: 384 });
     if (isNewFile)
       pruneOldTraces(dir, retentionDays, nowMs);
@@ -79,10 +85,10 @@ function recordTrace(input, options = {}) {
     plugin: input.plugin,
     cmd: input.cmd,
     host: input.host ?? detectTraceHost(env),
-    repo: repoRoot ? path.basename(path.resolve(repoRoot)) : "(unknown)",
+    repo: repoRoot ? path2.basename(path2.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: input.metrics ?? {}
+    metrics: repoRoot && env.SC_TASK_ID && !input.metrics?.task_hash ? { ...input.metrics, task_hash: createHash2("sha256").update(JSON.stringify([path2.resolve(repoRoot), env.SC_TASK_ID])).digest("hex").slice(0, 24) } : input.metrics ?? {}
   };
   const day = formatDayUtc(now);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -102,10 +108,10 @@ function recordTrace(input, options = {}) {
 
 // craft-context/context-cli-store.ts
 import { spawnSync } from "node:child_process";
-import { createHash as createHash3 } from "node:crypto";
-import fs3 from "node:fs";
+import { createHash as createHash5 } from "node:crypto";
+import fs4 from "node:fs";
 import os2 from "node:os";
-import path3 from "node:path";
+import path4 from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // ../craft-common/craft-common-base/dist/scope-policy.js
@@ -492,10 +498,10 @@ function checkConceptConsistency(records) {
 }
 
 // ../craft-common/craft-common-ontology/dist/value-gate.js
-import { createHash } from "node:crypto";
+import { createHash as createHash3 } from "node:crypto";
 
 // ../craft-common/craft-common-ontology/dist/evolution.js
-import { createHash as createHash2 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 
 // ../craft-common/craft-common-ontology/dist/redlines.js
 var STATIC_CODE_PATTERNS = [
@@ -589,11 +595,18 @@ var DEFAULT_RULES = [
   { name: "email", pattern: EMAIL, flags: "i" },
   { name: "ipv4", pattern: String.raw`(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)(?![\d.])`, enabled: false },
   { name: "bank", pattern: String.raw`(?<!\d)(?:62|4|5[1-5])\d{14,17}(?!\d)`, enabled: false },
-  { name: "api_key", pattern: String.raw`\b(?:api[_-]?(?:key|secret)|access[_-]?token|secret[_-]?key|authorization)\b["']?\s*[:=]\s*["']?(?:Bearer\s+)?([A-Z0-9_./+=~-]{8,})`, flags: "i", group: 1, enabled: false },
-  { name: "password", pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: "i", group: 1, enabled: false },
-  { name: "jwt", pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`, enabled: false },
-  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----`, enabled: false },
-  { name: "chinese_name", pattern: String.raw`姓名["'\s:：]+([\p{Script=Han}]{2,4})`, flags: "u", group: 1, enabled: false }
+  { name: "api_key", pattern: String.raw`\b(?:api[_-]?(?:key|secret)|(?:access[_-]?)?token|secret[_-]?key|authorization)\b["']?\s*[:=]\s*["']?(?:Bearer\s+)?([A-Z0-9_./+=~-]{8,})`, flags: "i", group: 1 },
+  { name: "password", pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: "i", group: 1 },
+  { name: "provider_key", pattern: String.raw`\b(?:sk-[\w-]{24,}|gh[pousr]_[\w]{30,}|AKIA[A-Z0-9]{16})\b` },
+  { name: "jwt", pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}` },
+  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
+  { name: "chinese_name", pattern: String.raw`姓名["'\s:：]+([\p{Script=Han}]{2,4})`, flags: "u", group: 1, enabled: false },
+  { name: "service_400", pattern: String.raw`(?<!\d)400[ -]?\d{3}[ -]?\d{4}(?!\d)`, enabled: false },
+  { name: "landline", pattern: String.raw`(?<!\d)0(?:10|2\d|[3-9]\d{2})[ -]?\d{7,8}(?!\d)`, enabled: false },
+  { name: "license_plate", pattern: String.raw`[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-Z][A-HJ-NP-Z0-9]{5,6}`, flags: "u", enabled: false },
+  { name: "us_ssn", pattern: String.raw`(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)`, enabled: false },
+  { name: "iban", pattern: String.raw`\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b`, enabled: false },
+  { name: "cn_address", pattern: String.raw`(?:[\p{Script=Han}]{2,6}(?:省|市|自治区))[\p{Script=Han}0-9]{2,20}(?:区|县|市)[\p{Script=Han}0-9A-Za-z-]{2,30}(?:路|街|道|巷|弄|号|栋|楼|室)`, flags: "u", enabled: false }
 ];
 function enabledBuiltinRules(names) {
   if (names === void 0)
@@ -621,7 +634,14 @@ var Sanitizer = class {
     this.token = token;
     this.isProtected = isProtected;
     this.bypass = bypass;
-    this.rules = rules.filter((rule) => rule.enabled !== false).map((rule) => {
+    const active = rules.filter((rule) => rule.enabled !== false);
+    for (const rule of DEFAULT_RULES) {
+      if ((rule.name === "password" || rule.name === "api_key") && active.some((item) => item.name === rule.name)) {
+        const prefix = rule.pattern.split(String.raw`\s*[:=]`)[0];
+        active.push({ ...rule, pattern: prefix + String.raw`\s*[:=]\s*(["'])((?:\\.|(?!\1)[^\\\r\n])+)\1`, group: 2 });
+      }
+    }
+    this.rules = active.map((rule) => {
       const group = rule.group ?? 0;
       if (!/^[a-z][a-z0-9_]{0,31}$/.test(rule.name) || !rule.pattern || !Number.isInteger(group) || group < 0)
         throw new Error("Invalid rule");
@@ -666,6 +686,20 @@ var Sanitizer = class {
     }
     return result + text2.slice(end);
   }
+  field(key, value, depth) {
+    if (typeof value === "string" && /^(?:password|passwd|pwd|api[_-]?(?:key|secret)|(?:access[_-]?)?token|secret[_-]?key|authorization)$/i.test(key)) {
+      const name = /^(?:password|passwd|pwd)$/i.test(key) ? "password" : "api_key";
+      if (value && this.rules.some((rule) => rule.name === name)) {
+        if (this.bypass?.(name, value))
+          return value;
+        this.count++;
+        this.names.add(name);
+        this.values.push({ name, value });
+        return this.token(name, value);
+      }
+    }
+    return this.value(value, depth);
+  }
   value(value, depth = 0) {
     if (depth > 64)
       throw new Error("Result nesting exceeds text redaction limit");
@@ -678,14 +712,14 @@ var Sanitizer = class {
     if (Array.isArray(value))
       return value.map((item) => this.value(item, depth + 1));
     if (value !== null && typeof value === "object")
-      return Object.fromEntries(Object.entries(value).map(([key, item]) => [this.text(key), this.value(item, depth + 1)]));
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [this.text(key), this.field(key, item, depth + 1)]));
     return value;
   }
 };
 
 // craft-context/context-governance.ts
-import fs2 from "node:fs";
-import path2 from "node:path";
+import fs3 from "node:fs";
+import path3 from "node:path";
 function assessDistillCandidate(input) {
   if (input.source === "verify_draft" && input.hasCommandEvidence !== false) {
     return {
@@ -771,21 +805,33 @@ function sanitizeNoteText(text2) {
   const sanitizer = new Sanitizer(DATASEC_RULES, (name) => `[REDACTED_${name.toUpperCase()}]`);
   return sanitizer.text(text2);
 }
+function sourceDigest(root, target) {
+  try {
+    const base = fs4.realpathSync(root);
+    const file = fs4.realpathSync(path4.resolve(base, target));
+    if (!file.startsWith(base + path4.sep)) return void 0;
+    const stat = fs4.statSync(file);
+    if (!stat.isFile() || stat.size > 2e6) return void 0;
+    return createHash5("sha256").update(fs4.readFileSync(file)).digest("hex");
+  } catch {
+    return void 0;
+  }
+}
 function hashNormalizedText(text2) {
-  return createHash3("sha256").update(text2.trim().toLowerCase().replace(/\s+/gu, " ")).digest("hex");
+  return createHash5("sha256").update(text2.trim().toLowerCase().replace(/\s+/gu, " ")).digest("hex");
 }
 function makeShortId(prefix, seed) {
-  return `${prefix}_${createHash3("sha256").update(seed).digest("hex").slice(0, 12)}`;
+  return `${prefix}_${createHash5("sha256").update(seed).digest("hex").slice(0, 12)}`;
 }
 function atomicWriteFileSync(filePath, content) {
-  const dir = path3.dirname(filePath);
-  fs3.mkdirSync(dir, { recursive: true });
-  const tmpPath = path3.join(dir, `.${path3.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`);
-  fs3.writeFileSync(tmpPath, content, "utf8");
-  fs3.renameSync(tmpPath, filePath);
+  const dir = path4.dirname(filePath);
+  fs4.mkdirSync(dir, { recursive: true });
+  const tmpPath = path4.join(dir, `.${path4.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`);
+  fs4.writeFileSync(tmpPath, content, "utf8");
+  fs4.renameSync(tmpPath, filePath);
 }
 function computeRepoIdentity(repoRoot) {
-  const resolved = path3.resolve(repoRoot);
+  const resolved = path4.resolve(repoRoot);
   const res = spawnSync("git", ["rev-parse", "--git-common-dir"], {
     cwd: resolved,
     encoding: "utf8",
@@ -793,14 +839,14 @@ function computeRepoIdentity(repoRoot) {
     windowsHide: true
   });
   let identityPath = resolved;
-  let repoName = path3.basename(resolved);
+  let repoName = path4.basename(resolved);
   if (res.status === 0 && res.stdout.trim()) {
-    const commonDir = path3.resolve(resolved, res.stdout.trim());
+    const commonDir = path4.resolve(resolved, res.stdout.trim());
     identityPath = commonDir;
-    repoName = path3.basename(commonDir) === ".git" ? path3.basename(path3.dirname(commonDir)) : path3.basename(commonDir);
+    repoName = path4.basename(commonDir) === ".git" ? path4.basename(path4.dirname(commonDir)) : path4.basename(commonDir);
   }
   try {
-    identityPath = fs3.realpathSync(identityPath);
+    identityPath = fs4.realpathSync(identityPath);
   } catch {
   }
   const repoId = makeShortId("repo", identityPath);
@@ -1020,17 +1066,17 @@ var CraftContextStore = class {
   maxItems;
   synonymsEnabledDefault;
   constructor(repoRoot, options = {}) {
-    this.repoRoot = path3.resolve(repoRoot);
+    this.repoRoot = path4.resolve(repoRoot);
     for (const sub of [".craft", ".craft/context", ".craft/tmp", ".craft/tmp/tasks"]) {
-      if (fs3.lstatSync(path3.join(this.repoRoot, sub), { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Context directory symlink rejected");
+      if (fs4.lstatSync(path4.join(this.repoRoot, sub), { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Context directory symlink rejected");
     }
     const identity = computeRepoIdentity(this.repoRoot);
     this.repoId = identity.repoId;
-    if (identity.gitCommonDir) this.sharedTasks = path3.join(identity.gitCommonDir, "craft", "worktrees.json");
+    if (identity.gitCommonDir) this.sharedTasks = path4.join(identity.gitCommonDir, "craft", "worktrees.json");
     this.defaultRepoScope = identity.defaultRepoScope;
     const cfg = loadCraftConfig(this.repoRoot).context;
-    const rawGlobal = options.globalDir ?? process.env.CRAFT_CTX_GLOBAL_DIR ?? cfg.globalDir ?? path3.join(os2.homedir(), ".craft-context");
-    this.globalDir = path3.resolve(rawGlobal.startsWith("~/") ? path3.join(os2.homedir(), rawGlobal.slice(2)) : rawGlobal);
+    const rawGlobal = options.globalDir ?? process.env.CRAFT_CTX_GLOBAL_DIR ?? cfg.globalDir ?? path4.join(os2.homedir(), ".craft-context");
+    this.globalDir = path4.resolve(rawGlobal.startsWith("~/") ? path4.join(os2.homedir(), rawGlobal.slice(2)) : rawGlobal);
     this.staleFailThreshold = Math.max(1, options.staleFailThreshold ?? cfg.staleFailThreshold ?? 2);
     this.maxItems = Math.max(1, Math.min(3, options.maxItems ?? cfg.maxItems ?? 3));
     const envNoSyn = process.env.CRAFT_CTX_NO_SYNONYMS === "1" || process.env.CRAFT_CTX_NO_SYNONYMS === "true";
@@ -1038,19 +1084,19 @@ var CraftContextStore = class {
   }
   tierDir(tier) {
     if (tier === "global") return this.globalDir;
-    return path3.join(this.repoRoot, ".craft", "context", tier);
+    return path4.join(this.repoRoot, ".craft", "context", tier);
   }
   // Serialize CLI writers across the entire read/modify/write, including global entries.
   withWriter(work) {
     const locks = [];
     try {
-      for (const dir of /* @__PURE__ */ new Set([path3.join(this.repoRoot, ".craft", "tmp"), this.globalDir])) {
-        if (dir === this.globalDir && !fs3.existsSync(dir)) continue;
-        fs3.mkdirSync(dir, { recursive: true, mode: 448 });
-        const lock = path3.join(dir, ".context-writer.lock");
+      for (const dir of /* @__PURE__ */ new Set([path4.join(this.repoRoot, ".craft", "tmp"), this.globalDir])) {
+        if (dir === this.globalDir && !fs4.existsSync(dir)) continue;
+        fs4.mkdirSync(dir, { recursive: true, mode: 448 });
+        const lock = path4.join(dir, ".context-writer.lock");
         for (let n = 0; ; n++) {
           try {
-            fs3.mkdirSync(lock, { mode: 448 });
+            fs4.mkdirSync(lock, { mode: 448 });
             break;
           } catch (err) {
             if (err.code !== "EEXIST" || n >= 80) throw err;
@@ -1061,32 +1107,166 @@ var CraftContextStore = class {
       }
       return work();
     } finally {
-      for (const lock of locks.reverse()) fs3.rmdirSync(lock);
+      for (const lock of locks.reverse()) fs4.rmdirSync(lock);
     }
   }
   eventsPath() {
-    return path3.join(this.repoRoot, ".craft", "tmp", "context-events.jsonl");
+    return path4.join(this.repoRoot, ".craft", "tmp", "context-events.jsonl");
   }
   sessionReceiptPath(taskId) {
     if (taskId) {
       if (!/^[\w-][\w.-]*$/u.test(taskId)) throw new Error("Invalid task id");
-      const dir = path3.join(this.repoRoot, ".craft", "tmp", "tasks", taskId);
-      if (fs3.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Task symlink rejected");
-      return path3.join(dir, "ctx-session.json");
+      const dir = path4.join(this.repoRoot, ".craft", "tmp", "tasks", taskId);
+      if (fs4.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Task symlink rejected");
+      return path4.join(dir, "ctx-session.json");
     }
-    return path3.join(this.repoRoot, ".craft", "tmp", "ctx-session.json");
+    return path4.join(this.repoRoot, ".craft", "tmp", "ctx-session.json");
   }
   distillStatePath() {
-    return path3.join(this.repoRoot, ".craft", "tmp", "ctx-distill-state.json");
+    return path4.join(this.repoRoot, ".craft", "tmp", "ctx-distill-state.json");
   }
   tombstonesPath(tier) {
-    return path3.join(this.tierDir(tier), "tombstones.json");
+    return path4.join(this.tierDir(tier), "tombstones.json");
+  }
+  exportNotes(file, ids, snapshot = false) {
+    const notes = this.readTierEntries("local");
+    if (!notes.accessible) throw new Error("Unreadable local index");
+    const forgotten = this.readTierTombstones("local");
+    const records = notes.entries.filter((e) => (snapshot || e.status === "active") && !this.isTombstoned(forgotten, e.id, e.summary) && !e.memoryTask && !e.expiresAt && (!ids.length || ids.includes(e.id))).map((e) => ({
+      id: e.id,
+      member: e.member,
+      concept: e.concept,
+      tags: e.tags,
+      summary: e.summary,
+      body: this.readBody(e),
+      ...snapshot ? { entry: e } : {}
+    }));
+    const payload = JSON.stringify({
+      schema: snapshot ? "craft.context.backup.v2" : "craft.context.notes.v1",
+      records,
+      forgotten,
+      ...snapshot ? { origin: this.repoId } : {}
+    });
+    if (sanitizeNoteText(payload) !== payload || payload.includes("[" + TOKEN_PREFIX)) throw new Error("Sensitive archive content");
+    const digest = createHash5("sha256").update(payload).digest("hex");
+    const bytes = JSON.stringify({ digest, payload });
+    if (Buffer.byteLength(bytes) > 8e6) throw new Error("Archive exceeds size limit");
+    fs4.writeFileSync(file, bytes, { flag: "wx", mode: 384 });
+    if (fs4.readFileSync(file, "utf8") !== bytes) throw new Error("Archive readback failed");
+    return { count: records.length, digest };
+  }
+  importNotes(file, apply, trustedDigest) {
+    const stat = fs4.lstatSync(file);
+    if (!stat.isFile() || stat.size > 8e6) throw new Error("Invalid archive file");
+    const { digest, payload } = JSON.parse(fs4.readFileSync(file, "utf8"));
+    if (typeof payload !== "string" || createHash5("sha256").update(payload).digest("hex") !== digest || sanitizeNoteText(payload) !== payload) throw new Error("Archive integrity or sensitivity check failed");
+    const { schema, records, forgotten, origin } = JSON.parse(payload);
+    const snapshot = schema === "craft.context.backup.v2";
+    const exact = trustedDigest !== void 0;
+    if (exact && (!snapshot || origin !== this.repoId || digest !== trustedDigest)) throw new Error("Backup identity mismatch");
+    if (!snapshot && schema !== "craft.context.notes.v1" || !Array.isArray(records) || !Array.isArray(forgotten)) {
+      throw new Error("Unsupported archive");
+    }
+    const tombstones = this.readAllTombstones();
+    const additions = [];
+    const hash = /^[a-f0-9]{64}$/;
+    for (const item of forgotten) {
+      if (!item || typeof item.summaryHash !== "string" || typeof item.forgottenAt !== "string" || typeof item.id !== "string" || !/^[\w.-]{1,128}$/.test(item.id) || !hash.test(item.summaryHash) || item.contentHash !== void 0 && (typeof item.contentHash !== "string" || !hash.test(item.contentHash)) || !["local", "global", "team"].includes(item.scopeTier) || !Number.isFinite(Date.parse(item.forgottenAt))) {
+        throw new Error("Invalid archive tombstone");
+      }
+      if (tombstones.some((t) => t.id === item.id && t.summaryHash === item.summaryHash)) continue;
+      const marker = {
+        id: item.id,
+        summaryHash: item.summaryHash,
+        contentHash: item.contentHash,
+        forgottenAt: item.forgottenAt,
+        scopeTier: item.scopeTier
+      };
+      additions.push(marker);
+      tombstones.push(marker);
+    }
+    const seen = /* @__PURE__ */ new Set();
+    let conflicts = 0;
+    const recovered = [];
+    const drafts = [];
+    for (const row of records) {
+      if (!row || !VALID_MEMBERS.has(row.member) || !isConceptKind(row.concept) || ![row.id, row.summary, row.body].every((v) => typeof v === "string" && v.trim()) || !Array.isArray(row.tags) || !row.tags.every((tag) => typeof tag === "string" && !/[\r\n]/.test(tag))) {
+        throw new Error("Invalid archive record");
+      }
+      if (this.isTombstoned(tombstones, row.id, row.summary, row.body)) continue;
+      const fingerprint = hashNormalizedText(row.summary);
+      if (seen.has(row.id) || seen.has(fingerprint) || this.findEntryAcrossTiers(row.id) || this.findSimilar("local", this.defaultRepoScope, row.tags, row.summary).length) {
+        conflicts++;
+        continue;
+      }
+      seen.add(row.id);
+      seen.add(fingerprint);
+      if (exact) {
+        const entry = row.entry;
+        if (!entry || entry.id !== row.id || entry.summary !== row.summary || entry.member !== row.member) throw new Error("Inconsistent snapshot");
+        const target = this.notePath("local", entry);
+        if (fs4.existsSync(target)) {
+          conflicts++;
+          continue;
+        }
+        recovered.push({ entry, body: row.body });
+        continue;
+      }
+      drafts.push({
+        member: row.member,
+        concept: row.concept,
+        scopeTier: "local",
+        scopeTag: this.defaultRepoScope,
+        tags: row.tags,
+        summary: row.summary,
+        draft: true,
+        verified: false,
+        sections: {
+          conclusion: extractConclusionLine(row.body) || row.summary,
+          boundary: /^触发边界[：:]\s*(.+)$/mu.exec(row.body)?.[1] ?? this.defaultRepoScope,
+          verification: /^验证方式[：:]\s*(.+)$/mu.exec(row.body)?.[1] ?? "\u5F85\u590D\u6838"
+        }
+      });
+    }
+    let imported = 0;
+    let backup;
+    if (apply && (drafts.length || additions.length || recovered.length)) {
+      const snapshots = path4.join(this.tierDir("local"), ".snapshots");
+      if (fs4.lstatSync(snapshots, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe archive directory");
+      fs4.mkdirSync(snapshots, { recursive: true, mode: 448 });
+      backup = path4.join(fs4.mkdtempSync(path4.join(snapshots, "import-")), "notes.json");
+      this.exportNotes(backup, [], true);
+      if (additions.length) this.appendTombstones("local", additions);
+      if (recovered.length) {
+        const current = this.readTierEntries("local").entries;
+        for (const row of recovered) this.writeNoteFile(row.entry, row.body);
+        this.writeTierEntries("local", [...current, ...recovered.map((row) => row.entry)]);
+        for (const row of recovered) {
+          if (this.show(row.entry.id).body !== row.body) throw new Error("Restore readback failed");
+          imported++;
+        }
+      }
+      for (const draft of drafts) {
+        const result = this.upsert(draft);
+        if (result.ok && result.entry && this.show(result.entry.id).entry?.trustState === "draft") imported++;
+      }
+    }
+    return {
+      preview: !apply,
+      total: records.length,
+      exact,
+      candidates: drafts.length + recovered.length,
+      forgotten: additions.length,
+      conflicts,
+      imported,
+      backup
+    };
   }
   readLocalEvents() {
     const p = this.eventsPath();
-    if (!fs3.existsSync(p)) return [];
+    if (!fs4.existsSync(p)) return [];
     const events = [];
-    for (const line of fs3.readFileSync(p, "utf8").split(/\r?\n/u)) {
+    for (const line of fs4.readFileSync(p, "utf8").split(/\r?\n/u)) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       try {
@@ -1101,9 +1281,9 @@ var CraftContextStore = class {
   }
   appendLocalEvent(event) {
     const p = this.eventsPath();
-    if (fs3.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe event log");
-    fs3.mkdirSync(path3.dirname(p), { recursive: true });
-    fs3.appendFileSync(p, `${JSON.stringify(event)}
+    if (fs4.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe event log");
+    fs4.mkdirSync(path4.dirname(p), { recursive: true });
+    fs4.appendFileSync(p, `${JSON.stringify(event)}
 `, "utf8");
   }
   computeLocalImpressionCounts() {
@@ -1119,9 +1299,9 @@ var CraftContextStore = class {
   }
   readTierTombstones(tier) {
     const p = this.tombstonesPath(tier);
-    if (!fs3.existsSync(p)) return [];
+    if (!fs4.existsSync(p)) return [];
     try {
-      const parsed = JSON.parse(fs3.readFileSync(p, "utf8"));
+      const parsed = JSON.parse(fs4.readFileSync(p, "utf8"));
       return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
@@ -1156,18 +1336,18 @@ var CraftContextStore = class {
     );
   }
   rebuildTierIndex(tier) {
-    const notesDir = path3.join(this.tierDir(tier), "notes");
-    if (!fs3.existsSync(notesDir)) return [];
+    const notesDir = path4.join(this.tierDir(tier), "notes");
+    if (!fs4.existsSync(notesDir)) return [];
     const tombstones = this.readAllTombstones();
     const events = this.readLocalEvents();
     const revokedIds = new Set(events.filter((e) => e.type === "revoke" && e.revokedEventId).map((e) => e.revokedEventId));
     const rebuilt = [];
-    const files = fs3.readdirSync(notesDir).filter((f) => f.endsWith(".md")).sort();
+    const files = fs4.readdirSync(notesDir).filter((f) => f.endsWith(".md")).sort();
     for (const fname of files) {
-      if (!fs3.lstatSync(path3.join(notesDir, fname)).isFile()) continue;
-      const raw = fs3.readFileSync(path3.join(notesDir, fname), "utf8");
+      if (!fs4.lstatSync(path4.join(notesDir, fname)).isFile()) continue;
+      const raw = fs4.readFileSync(path4.join(notesDir, fname), "utf8");
       const { meta, body } = parseNoteFrontmatter(raw);
-      const id = meta.id || path3.basename(fname, ".md");
+      const id = meta.id || path4.basename(fname, ".md");
       if (fname !== id + ".md") continue;
       const conclusion = extractConclusionLine(body);
       const summary = meta.summary || conclusion || body.split("\n")[0]?.slice(0, 120) || id;
@@ -1231,6 +1411,9 @@ var CraftContextStore = class {
         consecutiveFails,
         updatedAt: meta.updated_at || (/* @__PURE__ */ new Date()).toISOString(),
         file: `notes/${fname}`,
+        ...meta.memory_task ? { memoryTask: meta.memory_task } : {},
+        ...meta.expires_at ? { expiresAt: meta.expires_at } : {},
+        ...meta.source_digest ? { sourceDigest: meta.source_digest } : {},
         ...meta.target_path ? { targetPath: meta.target_path } : {},
         ...meta.scenario_key ? { scenarioKey: meta.scenario_key } : {},
         ...meta.always_top === "true" ? { alwaysTop: true } : {}
@@ -1240,20 +1423,20 @@ var CraftContextStore = class {
   }
   notePath(tier, entry) {
     if (entry.scopeTier !== tier || !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/u.test(entry.id) || entry.file !== `notes/${entry.id}.md`) throw new Error("Invalid note path or tier");
-    const full = path3.join(this.tierDir(tier), entry.file);
-    if (fs3.lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Note symlink rejected");
+    const full = path4.join(this.tierDir(tier), entry.file);
+    if (fs4.lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Note symlink rejected");
     return full;
   }
   readTierEntries(tier) {
     const dir = this.tierDir(tier);
-    const idxPath = path3.join(dir, "index.yaml");
-    for (const item of [dir, idxPath, path3.join(dir, "notes")]) {
-      if (fs3.lstatSync(item, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe context symlink");
+    const idxPath = path4.join(dir, "index.yaml");
+    for (const item of [dir, idxPath, path4.join(dir, "notes")]) {
+      if (fs4.lstatSync(item, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe context symlink");
     }
     let raw;
     try {
-      if (!fs3.existsSync(idxPath)) return { entries: [], accessible: true };
-      raw = fs3.readFileSync(idxPath, "utf8");
+      if (!fs4.existsSync(idxPath)) return { entries: [], accessible: true };
+      raw = fs4.readFileSync(idxPath, "utf8");
     } catch {
       return { entries: [], accessible: false };
     }
@@ -1263,24 +1446,24 @@ var CraftContextStore = class {
       return { entries: parsed.entries.map(normalizeEntry), accessible: true };
     }
     const ts = Date.now();
-    let backupPath = path3.join(dir, `index.yaml.corrupt-${ts}`);
+    let backupPath = path4.join(dir, `index.yaml.corrupt-${ts}`);
     let seq = 1;
-    while (fs3.existsSync(backupPath)) {
-      backupPath = path3.join(dir, `index.yaml.corrupt-${ts}-${seq++}`);
+    while (fs4.existsSync(backupPath)) {
+      backupPath = path4.join(dir, `index.yaml.corrupt-${ts}-${seq++}`);
     }
-    fs3.copyFileSync(idxPath, backupPath);
+    fs4.copyFileSync(idxPath, backupPath);
     const rebuilt = this.rebuildTierIndex(tier);
     atomicWriteFileSync(idxPath, serializeIndexYaml(rebuilt));
     return { entries: rebuilt, accessible: true, recovered: true };
   }
   writeTierEntries(tier, entries) {
     const dir = this.tierDir(tier);
-    atomicWriteFileSync(path3.join(dir, "index.yaml"), serializeIndexYaml(entries));
+    atomicWriteFileSync(path4.join(dir, "index.yaml"), serializeIndexYaml(entries));
   }
   readBody(entry) {
     const full = this.notePath(entry.scopeTier, entry);
-    if (!fs3.existsSync(full)) return entry.summary;
-    const raw = fs3.readFileSync(full, "utf8");
+    if (!fs4.existsSync(full)) return entry.summary;
+    const raw = fs4.readFileSync(full, "utf8");
     const parts = raw.split(/^---$/mu);
     return (parts.length >= 3 ? parts.slice(2).join("---") : raw).trim();
   }
@@ -1300,6 +1483,9 @@ var CraftContextStore = class {
       `trust_state: ${norm.trustState}`,
       `verified: ${norm.verified}`,
       ...norm.sourceSummary ? [`source_summary: ${norm.sourceSummary}`] : [],
+      ...norm.memoryTask ? [`memory_task: ${norm.memoryTask}`] : [],
+      ...norm.expiresAt ? [`expires_at: ${norm.expiresAt}`] : [],
+      ...norm.sourceDigest ? [`source_digest: ${norm.sourceDigest}`] : [],
       ...norm.targetPath ? [`target_path: ${norm.targetPath}`] : [],
       ...norm.scenarioKey ? [`scenario_key: ${norm.scenarioKey}`] : [],
       ...norm.alwaysTop ? ["always_top: true"] : [],
@@ -1323,11 +1509,13 @@ var CraftContextStore = class {
   }
   loadAllActive(options = {}) {
     const all = [];
+    const tombstones = this.readAllTombstones();
     let globalAccessible = true;
     for (const tier of ["team", "local", "global"]) {
       const loaded = this.readTierEntries(tier);
       if (tier === "global" && !loaded.accessible) globalAccessible = false;
       for (const entry of loaded.entries) {
+        if (this.isTombstoned(tombstones, entry.id, entry.summary)) continue;
         const ts = entry.trustState ?? "active";
         if (entry.status === "superseded" || ts === "superseded" || ts === "forgotten") continue;
         if (!options.includeStale && (entry.status === "stale" || ts === "stale" || ts === "paused")) continue;
@@ -1348,6 +1536,7 @@ var CraftContextStore = class {
     this.appendLocalEvent({
       eventId: makeShortId("evt", `display|${recallId}|${Math.random()}`),
       type: "display",
+      ...input.sessionId ? { sessionId: input.sessionId } : {},
       at: nowIso,
       recallId,
       ...input.taskId ? { taskId: input.taskId } : {},
@@ -1377,19 +1566,20 @@ var CraftContextStore = class {
   search(query, options = {}) {
     const limit = Math.max(1, Math.min(3, options.limit ?? this.maxItems));
     const nowMs = options.nowMs ?? Date.now();
-    if (options.taskId) this.feedbackFromVerify(new Date(nowMs).toISOString(), void 0, { taskId: options.taskId });
+    if (options.taskId && !options.previewOnly) this.feedbackFromVerify(new Date(nowMs).toISOString(), void 0, { taskId: options.taskId });
     const synonymsEnabled = options.noSynonyms === true ? false : this.synonymsEnabledDefault;
-    const currentPathNorm = (options.currentPath ? path3.relative(this.repoRoot, path3.resolve(this.repoRoot, options.currentPath)) : "").replace(/\\/gu, "/").replace(/^\.\//u, "");
+    const currentPathNorm = (options.currentPath ? path4.relative(this.repoRoot, path4.resolve(this.repoRoot, options.currentPath)) : "").replace(/\\/gu, "/").replace(/^\.\//u, "");
     const activeScopeTags = /* @__PURE__ */ new Set([
       this.defaultRepoScope,
-      `repo/${path3.basename(this.repoRoot).toLowerCase()}`,
+      `repo/${path4.basename(this.repoRoot).toLowerCase()}`,
       `device/${process.platform}`,
       ...(options.scopeTags ?? []).map((t) => t.toLowerCase())
     ]);
-    const { entries, globalAccessible } = this.loadAllActive({
+    const { entries: active, globalAccessible } = this.loadAllActive({
       includeStale: options.includeStale === true,
       includeDrafts: options.includeDrafts === true
     });
+    const entries = active.filter((entry) => (!entry.memoryTask || entry.memoryTask === options.taskId) && (!entry.expiresAt || Date.parse(entry.expiresAt) > nowMs));
     if (entries.length === 0) {
       return {
         items: [],
@@ -1423,8 +1613,18 @@ var CraftContextStore = class {
     const querySymbols = extractQuerySymbols(query);
     const errorKeyLower = (options.errorKey ?? "").trim().toLowerCase();
     const localImpressions = this.computeLocalImpressionCounts();
+    const visibility = /* @__PURE__ */ new Map();
+    const workflowStates = /* @__PURE__ */ new Map();
+    for (const event of this.readLocalEvents()) {
+      if (event.type === "visibility" && event.visibility) visibility.set(event.entryId + "@" + event.revision, event.visibility);
+      if (event.entryId && event.revision && (event.type === "workflow" || ["misleading", "fail"].includes(event.outcome ?? ""))) {
+        workflowStates.set(event.entryId + "@" + event.revision, event.workflowState === "enabled");
+      }
+    }
     const scored = [];
     for (const entry of entries) {
+      const preference = visibility.get(entry.id + "@" + entry.revision);
+      if (preference === "archive" || preference === "hide" && !options.previewOnly) continue;
       const scopeTagLower = entry.scopeTag.toLowerCase();
       const isProjectScoped = /^(?:project|repo)\//u.test(scopeTagLower);
       const foreignByRepoId = Boolean(isProjectScoped && entry.repoId && entry.repoId !== this.repoId);
@@ -1461,13 +1661,22 @@ var CraftContextStore = class {
       const trustBonus = entry.trustState === "trial" ? 1.5 : entry.verified ? 2.5 : 0.5;
       const scopePenalty = isForeignProjectScope ? 0.25 : 1;
       const errorWeight = entry.member === "experience" ? 14 : 10;
-      const base = alwaysTopBoost * 15 + errorMatch * errorWeight + scopeExact * 12 + notePathMatch * 10 + scenarioMatch * 8 + symbolMatch * 6 + textScore * 3 + synScore * 1.2 + tagHits * 2 + trustBonus;
+      const workflow = workflowStates.get(entry.id + "@" + entry.revision);
+      if (workflow) hitReason.push("workflow");
+      const base = (workflow ? 3 : 0) + alwaysTopBoost * 15 + errorMatch * errorWeight + scopeExact * 12 + notePathMatch * 10 + scenarioMatch * 8 + symbolMatch * 6 + textScore * 3 + synScore * 1.2 + tagHits * 2 + trustBonus;
       const effectiveImpressions = (entry.impressionCount ?? 0) + (localImpressions.get(entry.id) ?? 0);
       const finalScore = Number((base * scopePenalty * freshnessFactor(entry.updatedAt, nowMs) * feedbackFactor(entry, effectiveImpressions)).toFixed(4));
       scored.push({ entry, body, score: finalScore, hitReason });
     }
-    scored.sort((a, b) => b.score - a.score || a.entry.id.localeCompare(b.entry.id));
-    const selected = scored.slice(0, limit);
+    const pinned = (entry) => Number(visibility.get(entry.id + "@" + entry.revision) === "pin");
+    scored.sort((a, b) => pinned(b.entry) - pinned(a.entry) || b.score - a.score || a.entry.id.localeCompare(b.entry.id));
+    const selected = [];
+    for (const candidate of scored.slice(0, limit * 3)) {
+      const { entry } = candidate;
+      if (entry.sourceDigest && entry.targetPath && ["knowledge", "notes"].includes(entry.member) && sourceDigest(this.repoRoot, entry.targetPath) !== entry.sourceDigest) continue;
+      selected.push(candidate);
+      if (selected.length === limit) break;
+    }
     let recallId;
     if (selected.length > 0 && options.recordRecall !== false) {
       const nowIso = new Date(nowMs).toISOString();
@@ -1503,6 +1712,32 @@ var CraftContextStore = class {
     };
   }
   /** Pure read of an entry's metadata and full markdown body (never records adoption or impressions). */
+  explain(id, query, options = {}) {
+    const history = this.history(id);
+    const entry = history.entry;
+    if (!entry) throw new Error("Unknown entry");
+    const selected = this.search(query, { ...options, recordRecall: false, previewOnly: true }).items.find((row) => row.entry.id === id);
+    const reasons = [];
+    if (!selected) {
+      if (entry.memoryTask && entry.memoryTask !== options.taskId) reasons.push("different-task");
+      if (entry.expiresAt && Date.parse(entry.expiresAt) <= (options.nowMs ?? Date.now())) reasons.push("expired");
+      if (entry.sourceDigest && entry.targetPath && sourceDigest(this.repoRoot, entry.targetPath) !== entry.sourceDigest) {
+        reasons.push("source-changed-or-unavailable");
+      }
+      if (!this.loadAllActive(options).entries.some((row) => row.id === id)) reasons.push("inactive-or-excluded");
+      if (!reasons.length) reasons.push("outside-query-scope-or-rank");
+    }
+    return {
+      id,
+      revision: entry.revision,
+      state: entry.trustState,
+      selected: Boolean(selected),
+      score: selected?.score ?? null,
+      reasons: selected?.hitReason ?? reasons,
+      uses: history.uses.filter((event) => event.revision === entry.revision).length,
+      feedback: history.feedbacks.filter((event) => event.revision === entry.revision).length
+    };
+  }
   show(id) {
     const found = this.findEntryAcrossTiers(id);
     if (!found) {
@@ -1515,6 +1750,142 @@ var CraftContextStore = class {
       message: `SHOW | ${found.entry.id}@r${found.entry.revision ?? 1} [${found.entry.scopeTier}:${found.entry.scopeTag}] ${found.entry.trustState}`
     };
   }
+  rebind(id, target, apply, expected) {
+    const found = this.findEntryAcrossTiers(id);
+    if (!found || found.tier !== "local" || found.entry.member !== "notes" || !found.entry.sourceDigest || !target || path4.isAbsolute(target) || target.split(/[\\/]/).includes("..") || /[\r\n]/.test(target)) {
+      throw new Error("Expected an indexed local file note and repository-relative path");
+    }
+    const entry = found.entry;
+    const matches = sourceDigest(this.repoRoot, target) === entry.sourceDigest;
+    const revision = entry.revision;
+    if (apply) {
+      if (!matches || expected !== revision) throw new Error("File content or note revision changed");
+      const next = { ...entry, targetPath: target, revision: revision + 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+      const body = this.readBody(entry);
+      this.writeNoteFile(next, body);
+      found.entries[found.index] = next;
+      this.writeTierEntries("local", found.entries);
+      const saved = this.show(id).entry;
+      if (saved?.targetPath !== target) throw new Error("Rebind readback failed");
+    }
+    return { id, revision, previous: entry.targetPath, target, matches, applied: apply };
+  }
+  workflow(id, action, raw, apply) {
+    const { entry, body } = this.show(id);
+    if (!entry || entry.member !== "experience" || entry.status !== "active" || entry.trustState !== "active") {
+      throw new Error("Active experience required");
+    }
+    const events = this.readLocalEvents();
+    const revoked = new Set(events.map((event) => event.revokedEventId));
+    const revision = entry.revision ?? 1;
+    const current = events.filter((event) => event.entryId === entry.id && event.revision === revision && !revoked.has(event.eventId));
+    const uses = new Map(current.filter((e) => e.type === "use" && e.useId).map((e) => [e.useId, e.taskId]));
+    const tasks = /* @__PURE__ */ new Set();
+    const evidence = /* @__PURE__ */ new Set();
+    for (const event of current) {
+      if (event.type !== "feedback" || event.outcome !== "hit" || !event.taskId || !event.evidenceId || !event.useId || uses.get(event.useId) !== event.taskId || tasks.has(event.taskId) || evidence.has(event.evidenceId)) continue;
+      tasks.add(event.taskId);
+      evidence.add(event.evidenceId);
+    }
+    const candidate = tasks.size >= 3 && !current.some((e) => e.outcome === "misleading" || e.outcome === "fail");
+    const draft = candidate ? "# " + entry.summary + "\n\n" + body : null;
+    const fingerprint = createHash5("sha256").update(JSON.stringify([id, revision, draft])).digest("hex");
+    const history = current.filter((event) => event.type === "workflow" && event.sourceSummary === fingerprint);
+    let state = history.at(-1)?.workflowState;
+    if (action !== "status") {
+      if (!apply || !candidate) throw new Error("Workflow change requires an eligible revision and --apply");
+      let comparison;
+      let taskId;
+      let evidenceId;
+      if (action === "evaluate") {
+        const pair = JSON.parse(raw);
+        const { baseline, trial } = pair;
+        if (pair.fingerprint !== fingerprint || typeof pair.task !== "string" || !/^[\w.-]{1,128}$/.test(pair.task) || current.some((e) => e.taskId === pair.task) || ![baseline, trial].every((item) => typeof item?.evidence === "string" && /^[\w.-]{1,128}$/.test(item.evidence) && !evidence.has(item.evidence) && typeof item.pass === "boolean") || baseline.evidence === trial.evidence) throw new Error("Expected independent paired holdout evidence");
+        comparison = { pass: baseline.pass, evidence: baseline.evidence };
+        taskId = pair.task;
+        evidenceId = trial.evidence;
+        state = trial.pass ? "passed" : "failed";
+      } else if (action === "enable" && state === "passed") state = "enabled";
+      else if (action === "disable" && state === "enabled") state = "disabled";
+      else throw new Error("Invalid workflow transition");
+      this.appendLocalEvent({
+        type: "workflow",
+        eventId: makeShortId("wf", fingerprint + history.length),
+        entryId: id,
+        at: (/* @__PURE__ */ new Date()).toISOString(),
+        revision,
+        sourceSummary: fingerprint,
+        taskId,
+        evidenceId,
+        baseline: comparison,
+        workflowState: state
+      });
+    }
+    return { candidate, independentTasks: tasks.size, fingerprint, enabled: state === "enabled", state, draft };
+  }
+  noteSuggestions(id) {
+    const notes = this.loadAllActive().entries.filter((row) => row.member === "notes" && row.scopeTier === "local");
+    const note = notes.find((row) => row.id === id);
+    if (!note) throw new Error("Expected active local note");
+    const related = notes.filter((row) => row.id !== id && row.scopeTag === note.scopeTag && (row.targetPath === note.targetPath || row.tags.some((tag) => note.tags.includes(tag)))).slice(0, 10).map((row) => row.id);
+    const paths = [];
+    let truncated = false;
+    if (note.targetPath && note.sourceDigest && sourceDigest(this.repoRoot, note.targetPath) !== note.sourceDigest) {
+      const git = spawnSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+        cwd: this.repoRoot,
+        timeout: 3e3,
+        maxBuffer: 1024 * 1024,
+        encoding: "utf8"
+      });
+      if (git.status !== 0) return { related, paths, truncated: true };
+      const files = git.stdout.split("\0").filter((name) => name && !name.startsWith(".") && !name.includes("/.") && path4.extname(name) === path4.extname(note.targetPath));
+      truncated = files.length > 64;
+      for (const file of files.slice(0, 64)) {
+        if (sourceDigest(this.repoRoot, file) === note.sourceDigest && sanitizeNoteText(file) === file) paths.push(file);
+      }
+    }
+    return { related, paths, truncated };
+  }
+  visibility(id, action, apply, expected) {
+    const found = this.findEntryAcrossTiers(id);
+    if (!found || !["pin", "hide", "archive", "normal"].includes(action) || apply && (!expected || found.entry.revision !== expected)) throw new Error("Check action, entry and revision");
+    const revision = found.entry.revision;
+    const state = () => this.readLocalEvents().findLast((event) => event.type === "visibility" && event.entryId === id && event.revision === revision)?.visibility ?? "normal";
+    const before = state();
+    if (apply && before !== action) {
+      const at = (/* @__PURE__ */ new Date()).toISOString();
+      this.appendLocalEvent({
+        eventId: makeShortId("vis", JSON.stringify([id, revision, at, action])),
+        type: "visibility",
+        entryId: id,
+        revision,
+        at,
+        visibility: action
+      });
+    }
+    return { before, current: state(), requested: action, revision, apply };
+  }
+  /** Resolve a brief's opaque use reference locally without exporting note content. */
+  resolveUse(task, ref) {
+    const unavailable = { status: "unavailable" };
+    const file = this.eventsPath();
+    const stat = fs4.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.size > 8 * 1024 * 1024) return unavailable;
+    const matches = this.readLocalEvents().filter((e) => e.type === "use" && e.taskId === task && typeof e.useId === "string" && createHash5("sha256").update(JSON.stringify(e.useId)).digest("hex") === ref);
+    const [event] = matches;
+    if (matches.length !== 1 || !event?.entryId || !event.actionId || !Number.isSafeInteger(event.revision) || event.revision < 1 || !(Date.parse(event.at) <= Date.now())) return unavailable;
+    const entries = this.loadAllActive().entries.filter((e) => e.id === event.entryId);
+    const [entry] = entries;
+    if (entries.length !== 1 || !entry || entry.memoryTask && entry.memoryTask !== task || entry.expiresAt && !(Date.parse(entry.expiresAt) > Date.now())) return unavailable;
+    const current = entry.revision;
+    if (current === void 0 || !Number.isSafeInteger(current) || current < event.revision) return unavailable;
+    const versions = { adoptedRevision: event.revision, currentRevision: current };
+    if (current !== event.revision) return { status: "revision-changed", ...versions };
+    if (entry.sourceDigest && entry.targetPath && sourceDigest(this.repoRoot, entry.targetPath) !== entry.sourceDigest) {
+      return { status: "source-changed-or-unavailable", ...versions };
+    }
+    return { status: "current", ...versions };
+  }
   /** Record explicit adoption of a specific entry revision within a task & action. */
   use(input) {
     const found = this.findEntryAcrossTiers(input.id);
@@ -1522,6 +1893,9 @@ var CraftContextStore = class {
       return { ok: false, message: `note not found: ${input.id}` };
     }
     const nowIso = input.nowIso ?? (/* @__PURE__ */ new Date()).toISOString();
+    if (found.entry.memoryTask && found.entry.memoryTask !== input.taskId || found.entry.expiresAt && !(Date.parse(found.entry.expiresAt) > Date.now())) {
+      return { ok: false, message: "Temporary note outside task or lifetime" };
+    }
     const revision = input.revision ?? found.entry.revision ?? 1;
     if (revision !== (found.entry.revision ?? 1)) return { ok: false, message: "Entry revision changed" };
     const useId = makeShortId("use", `${input.taskId}|${input.id}|${revision}|${input.actionId}|${nowIso}|${Math.random()}`);
@@ -1584,6 +1958,14 @@ var CraftContextStore = class {
     if (input.draft === true && input.scopeTier === "team") {
       return { ok: false, status: "rejected", message: "draft observations can only be saved to local/global scope, not team" };
     }
+    const temporary = ["memory", "notes"].includes(input.member) && (input.expiresAt !== void 0 || /这次|暂时|本次|仅本轮/.test(input.summary + input.sections.boundary));
+    if (temporary && (input.scopeTier !== "local" || !input.taskId || !/^[\w.-]{1,128}$/.test(input.taskId) || input.expiresAt !== void 0 && !(Date.parse(input.expiresAt) > Date.now()))) {
+      return { ok: false, status: "rejected", message: "Temporary preferences require local --task and a valid future expiry" };
+    }
+    const binding = temporary ? {
+      memoryTask: input.taskId,
+      expiresAt: new Date(input.expiresAt ?? Date.now() + 864e5).toISOString()
+    } : {};
     const isDraft = input.draft === true || input.trustState === "draft";
     const summaryClean = sanitizeNoteText(input.summary).trim().replace(/\s+/gu, " ").slice(0, 120);
     const sanitizedSections = {
@@ -1626,7 +2008,7 @@ var CraftContextStore = class {
       summary: sanitizeNoteText(input.sections.verification || "verified"),
       recordedAt: nowIso
     } : void 0;
-    const shouldStampRepoId = input.scopeTag.toLowerCase() === this.defaultRepoScope || input.scopeTag.toLowerCase() === `repo/${path3.basename(this.repoRoot).toLowerCase()}`;
+    const shouldStampRepoId = input.scopeTag.toLowerCase() === this.defaultRepoScope || input.scopeTag.toLowerCase() === `repo/${path4.basename(this.repoRoot).toLowerCase()}`;
     if (action === "update") {
       const idx = tierEntries.findIndex((e) => e.id === input.targetId);
       if (idx === -1) return { ok: false, status: "rejected", message: `target note not found: ${input.targetId ?? "(none)"}` };
@@ -1658,6 +2040,7 @@ var CraftContextStore = class {
       const nextTrust = isDraft ? "draft" : input.trustState ?? "active";
       const updated = normalizeEntry({
         ...old,
+        ...binding,
         revision: nextRev,
         ...old.repoId ? { repoId: old.repoId } : shouldStampRepoId ? { repoId: this.repoId } : {},
         member: input.member,
@@ -1677,6 +2060,7 @@ var CraftContextStore = class {
         ...input.subjectType !== void 0 ? { subjectType: input.subjectType } : {},
         ...input.targetPath !== void 0 ? { targetPath: normTargetPath2 } : {},
         ...sourceHead2 ? { sourceHead: sourceHead2 } : {},
+        ...normTargetPath2 ? { sourceDigest: sourceDigest(this.repoRoot, normTargetPath2) } : {},
         ...input.branchRef !== void 0 ? { branchRef: input.branchRef.trim() || void 0 } : {},
         ...input.worktreePath !== void 0 ? { worktreePath: input.worktreePath.trim() || void 0 } : {},
         ...input.scenarioKey !== void 0 ? { scenarioKey: input.scenarioKey } : {},
@@ -1722,7 +2106,7 @@ var CraftContextStore = class {
         };
       }
     }
-    const id = `${input.member.slice(0, 3)}_${createHash3("sha256").update(`${input.scopeTag}|${summaryClean}|${nowIso}|${Math.random()}`).digest("hex").slice(0, 10)}`;
+    const id = `${input.member.slice(0, 3)}_${createHash5("sha256").update(`${input.scopeTag}|${summaryClean}|${nowIso}|${Math.random()}`).digest("hex").slice(0, 10)}`;
     const file = `notes/${id}.md`;
     const normTargetPath = input.targetPath ? input.targetPath.replace(/\\/gu, "/").replace(/^\.\//u, "") : void 0;
     const sourceHead = normTargetPath ? readGitHeadShort(this.repoRoot) : void 0;
@@ -1743,6 +2127,7 @@ var CraftContextStore = class {
       concept: input.concept,
       scopeTier: input.scopeTier,
       scopeTag: input.scopeTag,
+      ...binding,
       tags: [...new Set(input.tags.map((t) => t.trim()).filter(Boolean))],
       summary: summaryClean,
       verified: isDraft ? false : input.verified,
@@ -1761,6 +2146,7 @@ var CraftContextStore = class {
       ...input.subjectType ? { subjectType: input.subjectType } : {},
       ...normTargetPath ? { targetPath: normTargetPath } : {},
       ...sourceHead ? { sourceHead } : {},
+      ...normTargetPath ? { sourceDigest: sourceDigest(this.repoRoot, normTargetPath) } : {},
       ...input.branchRef?.trim() ? { branchRef: input.branchRef.trim() } : {},
       ...input.worktreePath?.trim() ? { worktreePath: input.worktreePath.trim() } : {},
       ...input.scenarioKey ? { scenarioKey: input.scenarioKey } : {},
@@ -1821,12 +2207,12 @@ var CraftContextStore = class {
    */
   feedbackFromSession(outcome, nowIso = (/* @__PURE__ */ new Date()).toISOString(), onlyIds, options = {}) {
     const receiptPath = this.sessionReceiptPath(options.taskId);
-    if (!fs3.existsSync(receiptPath)) {
+    if (!fs4.existsSync(receiptPath)) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | no active ctx-session.json receipt" };
     }
     let receipt;
     try {
-      receipt = JSON.parse(fs3.readFileSync(receiptPath, "utf8"));
+      receipt = JSON.parse(fs4.readFileSync(receiptPath, "utf8"));
     } catch {
       return { ok: false, skipped: true, results: [], message: "FEEDBACK | malformed ctx-session.json receipt" };
     }
@@ -1872,9 +2258,9 @@ var CraftContextStore = class {
   }
   /** Remove consumed recovery drafts from `.craft/tmp/ctx-drafts.jsonl` once captured into a verified note. */
   consumeMatchingDrafts(entry, body) {
-    const draftsPath = path3.join(this.repoRoot, ".craft", "tmp", "ctx-drafts.jsonl");
-    if (!fs3.existsSync(draftsPath)) return 0;
-    const rawLines = fs3.readFileSync(draftsPath, "utf8").split(/\r?\n/u).filter((l) => l.trim());
+    const draftsPath = path4.join(this.repoRoot, ".craft", "tmp", "ctx-drafts.jsonl");
+    if (!fs4.existsSync(draftsPath)) return 0;
+    const rawLines = fs4.readFileSync(draftsPath, "utf8").split(/\r?\n/u).filter((l) => l.trim());
     if (rawLines.length === 0) return 0;
     const entrySummaryLower = entry.summary.toLowerCase();
     const entryBodyLower = body.toLowerCase();
@@ -1903,8 +2289,8 @@ var CraftContextStore = class {
       else kept.push(line);
     }
     if (removed > 0) {
-      if (kept.length === 0) fs3.rmSync(draftsPath, { force: true });
-      else fs3.writeFileSync(draftsPath, `${kept.join("\n")}
+      if (kept.length === 0) fs4.rmSync(draftsPath, { force: true });
+      else fs4.writeFileSync(draftsPath, `${kept.join("\n")}
 `, "utf8");
     }
     return removed;
@@ -1916,15 +2302,15 @@ var CraftContextStore = class {
    * Warns and skips cleanly when receipt is stale, unrelated, or lacks binding.
    */
   feedbackFromVerify(nowIso = (/* @__PURE__ */ new Date()).toISOString(), onlyIds, options = {}) {
-    const tmp = path3.join(this.repoRoot, ".craft", "tmp");
-    const taskFile = options.taskId && /^[\w-][\w.-]*$/u.test(options.taskId) ? path3.join(tmp, "tasks", options.taskId, "verify-last.json") : void 0;
-    const verifyPath = taskFile && fs3.existsSync(taskFile) ? taskFile : path3.join(tmp, "verify-last.json");
-    if (!fs3.existsSync(verifyPath)) {
+    const tmp = path4.join(this.repoRoot, ".craft", "tmp");
+    const taskFile = options.taskId && /^[\w-][\w.-]*$/u.test(options.taskId) ? path4.join(tmp, "tasks", options.taskId, "verify-last.json") : void 0;
+    const verifyPath = taskFile && fs4.existsSync(taskFile) ? taskFile : path4.join(tmp, "verify-last.json");
+    if (!fs4.existsSync(verifyPath)) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | no verify-last.json outcome found" };
     }
     let verifyData;
     try {
-      verifyData = JSON.parse(fs3.readFileSync(verifyPath, "utf8"));
+      verifyData = JSON.parse(fs4.readFileSync(verifyPath, "utf8"));
     } catch {
       return { ok: false, skipped: true, results: [], message: "FEEDBACK | malformed verify-last.json" };
     }
@@ -1952,9 +2338,9 @@ var CraftContextStore = class {
     }
     const receiptPath = this.sessionReceiptPath(options.taskId);
     let receipt = null;
-    if (fs3.existsSync(receiptPath)) {
+    if (fs4.existsSync(receiptPath)) {
       try {
-        receipt = JSON.parse(fs3.readFileSync(receiptPath, "utf8"));
+        receipt = JSON.parse(fs4.readFileSync(receiptPath, "utf8"));
       } catch {
         receipt = null;
       }
@@ -2016,7 +2402,7 @@ var CraftContextStore = class {
       });
       return { id, ok: res.ok, demoted: res.demoted, paused: res.paused, skipped: res.skipped, message: res.message };
     });
-    if (receipt && receipt.taskId === effectiveTaskId && fs3.existsSync(receiptPath)) {
+    if (receipt && receipt.taskId === effectiveTaskId && fs4.existsSync(receiptPath)) {
       const settledIds = { ...receipt.settledIds ?? {} };
       for (const r of results) {
         if (r.ok && !r.skipped) {
@@ -2385,7 +2771,7 @@ var CraftContextStore = class {
         this.appendTombstones("local", [tombstone]);
       }
       const notePath = this.notePath(info.tier, info.entry);
-      if (fs3.existsSync(notePath)) fs3.rmSync(notePath, { force: true });
+      if (fs4.existsSync(notePath)) fs4.rmSync(notePath, { force: true });
       const set = byTier.get(info.tier) ?? /* @__PURE__ */ new Set();
       set.add(aid);
       byTier.set(info.tier, set);
@@ -2394,12 +2780,12 @@ var CraftContextStore = class {
       const remaining = this.readTierEntries(tier).entries.filter((e) => !idSet.has(e.id));
       this.writeTierEntries(tier, remaining);
     }
-    const taskDir = path3.join(this.repoRoot, ".craft", "tmp", "tasks");
-    const taskReceipts = fs3.existsSync(taskDir) ? fs3.readdirSync(taskDir, { withFileTypes: true }).filter((d) => d.isDirectory() && /^[\w-][\w.-]*$/u.test(d.name)).map((d) => this.sessionReceiptPath(d.name)) : [];
+    const taskDir = path4.join(this.repoRoot, ".craft", "tmp", "tasks");
+    const taskReceipts = fs4.existsSync(taskDir) ? fs4.readdirSync(taskDir, { withFileTypes: true }).filter((d) => d.isDirectory() && /^[\w-][\w.-]*$/u.test(d.name)).map((d) => this.sessionReceiptPath(d.name)) : [];
     for (const receiptPath of [this.sessionReceiptPath(), ...taskReceipts]) {
-      if (!fs3.existsSync(receiptPath)) continue;
+      if (!fs4.existsSync(receiptPath)) continue;
       try {
-        const receipt = JSON.parse(fs3.readFileSync(receiptPath, "utf8"));
+        const receipt = JSON.parse(fs4.readFileSync(receiptPath, "utf8"));
         const filteredIds = Array.isArray(receipt.injectedIds) ? receipt.injectedIds.filter((v) => typeof v === "string" && !visited.has(v)) : [];
         const filteredEntries = (receipt.entries ?? []).filter((e) => !visited.has(e.id));
         atomicWriteFileSync(receiptPath, `${JSON.stringify({ ...receipt, injectedIds: filteredIds, entries: filteredEntries }, null, 2)}
@@ -2434,13 +2820,13 @@ var CraftContextStore = class {
    * stores into `craft-ctx` `index.yaml` + Markdown, respecting forget tombstones.
    */
   migrateFromLegacy(legacyDataDir, targetTier = "global", dryRun = false) {
-    const rootDir = path3.resolve(legacyDataDir);
+    const rootDir = path4.resolve(legacyDataDir);
     const dbCandidates = [
-      path3.join(rootDir, "db", "craft.db"),
-      path3.join(rootDir, "memory", "memory.db"),
-      path3.join(rootDir, "knowledge", "knowledge.db"),
-      path3.join(rootDir, "experience", "experience.db")
-    ].filter((p) => fs3.existsSync(p));
+      path4.join(rootDir, "db", "craft.db"),
+      path4.join(rootDir, "memory", "memory.db"),
+      path4.join(rootDir, "knowledge", "knowledge.db"),
+      path4.join(rootDir, "experience", "experience.db")
+    ].filter((p) => fs4.existsSync(p));
     const kindMap = {
       memory_ledger: { member: "memory", concept: "preference" },
       knowledge_claim: { member: "knowledge", concept: "rule" },
@@ -2449,27 +2835,27 @@ var CraftContextStore = class {
       craft_notes_location: { member: "notes", concept: "fact" }
     };
     const tierDir = this.tierDir(targetTier);
-    const idxPath = path3.join(tierDir, "index.yaml");
-    const snapshots = path3.join(tierDir, ".snapshots");
-    for (const location of [tierDir, idxPath, snapshots, path3.join(tierDir, "notes")]) {
-      if (fs3.lstatSync(location, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe migration target");
+    const idxPath = path4.join(tierDir, "index.yaml");
+    const snapshots = path4.join(tierDir, ".snapshots");
+    for (const location of [tierDir, idxPath, snapshots, path4.join(tierDir, "notes")]) {
+      if (fs4.lstatSync(location, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe migration target");
     }
-    const original = fs3.existsSync(idxPath) ? fs3.readFileSync(idxPath, "utf8") : serializeIndexYaml([]);
+    const original = fs4.existsSync(idxPath) ? fs4.readFileSync(idxPath, "utf8") : serializeIndexYaml([]);
     const parsed = parseIndexYamlStrict(original);
     if (!parsed.ok) throw new Error("Repair target index before migration");
     const existing = parsed.entries.map(normalizeEntry);
     for (const entry of existing) this.notePath(targetTier, entry);
     let snapshotPath = null;
     if (!dryRun) {
-      fs3.mkdirSync(snapshots, { recursive: true, mode: 448 });
-      snapshotPath = path3.join(fs3.mkdtempSync(path3.join(snapshots, "pre-migrate-")), "index.yaml");
-      fs3.writeFileSync(snapshotPath, original, { flag: "wx", mode: 384 });
+      fs4.mkdirSync(snapshots, { recursive: true, mode: 448 });
+      snapshotPath = path4.join(fs4.mkdtempSync(path4.join(snapshots, "pre-migrate-")), "index.yaml");
+      fs4.writeFileSync(snapshotPath, original, { flag: "wx", mode: 384 });
     }
     const pending = [];
     const boundedSource = (source) => {
-      const real = fs3.realpathSync(path3.resolve(rootDir, source));
-      const relative = path3.relative(fs3.realpathSync(rootDir), real);
-      if (relative.startsWith("..") || path3.isAbsolute(relative) || !fs3.statSync(real).isFile()) {
+      const real = fs4.realpathSync(path4.resolve(rootDir, source));
+      const relative = path4.relative(fs4.realpathSync(rootDir), real);
+      if (relative.startsWith("..") || path4.isAbsolute(relative) || !fs4.statSync(real).isFile()) {
         throw new Error("Legacy source outside data directory");
       }
       return real;
@@ -2512,8 +2898,8 @@ var CraftContextStore = class {
           let rawText = String(payload.statement ?? payload.content ?? payload.note ?? payload.summary ?? payload.title ?? "").trim();
           if (!rawText && payload.content_ref && typeof payload.content_ref === "object") {
             const refPath = payload.content_ref.path;
-            if (typeof refPath === "string" && fs3.existsSync(path3.resolve(rootDir, refPath))) {
-              rawText = fs3.readFileSync(boundedSource(refPath), "utf8").replace(/^---[\s\S]*?---/u, "").trim();
+            if (typeof refPath === "string" && fs4.existsSync(path4.resolve(rootDir, refPath))) {
+              rawText = fs4.readFileSync(boundedSource(refPath), "utf8").replace(/^---[\s\S]*?---/u, "").trim();
             }
           }
           if (!rawText) {
@@ -2529,7 +2915,7 @@ var CraftContextStore = class {
             skipped += 1;
             continue;
           }
-          const migratedId = `mig_${createHash3("sha256").update(dedupKey).digest("hex").slice(0, 10)}`;
+          const migratedId = `mig_${createHash5("sha256").update(dedupKey).digest("hex").slice(0, 10)}`;
           if (seenIds.has(migratedId) || this.isTombstoned(tombstones, migratedId, sanitized.slice(0, 120), sanitized)) {
             skipped += 1;
             continue;
@@ -2560,7 +2946,7 @@ var CraftContextStore = class {
           const body = `\u505A\u6CD5\u7ED3\u8BBA\uFF1A${sanitized}
 \u89E6\u53D1\u8FB9\u754C\uFF1A\u81EA\u5386\u53F2 ${row.kind} (${row.id}) \u8FC1\u79FB
 \u9A8C\u8BC1\u65B9\u5F0F\uFF1A\u5386\u53F2\u5DF2\u786E\u8BA4\u8BB0\u5F55`;
-          if (fs3.existsSync(this.notePath(targetTier, entry))) throw new Error("Would overwrite a note");
+          if (fs4.existsSync(this.notePath(targetTier, entry))) throw new Error("Would overwrite a note");
           pending.push({ entry, body: body.slice(0, 300) });
           existing.push(entry);
           seenIds.add(migratedId);
@@ -2576,7 +2962,7 @@ var CraftContextStore = class {
       id: entry.id,
       member: entry.member,
       scope: entry.scopeTag,
-      sha256: createHash3("sha256").update(body).digest("hex")
+      sha256: createHash5("sha256").update(body).digest("hex")
     }));
     if (!dryRun && !failed && imported > 0) {
       const created = [];
@@ -2588,7 +2974,7 @@ var CraftContextStore = class {
         }
         this.writeTierEntries(targetTier, existing);
       } catch (error) {
-        for (const file of created) fs3.rmSync(file, { force: true });
+        for (const file of created) fs4.rmSync(file, { force: true });
         throw error;
       }
     }
@@ -2596,10 +2982,10 @@ var CraftContextStore = class {
   }
   /** Read pending troubleshooting experience drafts captured by `craft-verify` after FAIL -> PASS recovery. */
   readPendingDrafts() {
-    const draftsPath = path3.join(this.repoRoot, ".craft", "tmp", "ctx-drafts.jsonl");
-    if (!fs3.existsSync(draftsPath)) return [];
+    const draftsPath = path4.join(this.repoRoot, ".craft", "tmp", "ctx-drafts.jsonl");
+    if (!fs4.existsSync(draftsPath)) return [];
     const drafts = [];
-    for (const line of fs3.readFileSync(draftsPath, "utf8").split(/\r?\n/u)) {
+    for (const line of fs4.readFileSync(draftsPath, "utf8").split(/\r?\n/u)) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       try {
@@ -2634,7 +3020,7 @@ var CraftContextStore = class {
     const autoReconciledFeedback = apply && process.env.SC_TASK_ID ? this.feedbackFromVerify(nowIso, void 0, { taskId: process.env.SC_TASK_ID }).results.length : 0;
     const consistency = this.checkConsistency();
     const gitRepo = isGitRepository(this.repoRoot);
-    const currentRepoScope = `repo/${path3.basename(this.repoRoot).toLowerCase()}`;
+    const currentRepoScope = `repo/${path4.basename(this.repoRoot).toLowerCase()}`;
     const staleCandidates = [];
     const demotedIds = [];
     const localImpressions = this.computeLocalImpressionCounts();
@@ -2658,11 +3044,11 @@ var CraftContextStore = class {
         }
         seenSummaryKeys.add(summaryKey);
         if (!candidate && tier !== "global" && entry.targetPath) {
-          const absTarget = path3.resolve(this.repoRoot, entry.targetPath);
-          const relCheck = path3.relative(this.repoRoot, absTarget);
-          const insideRepo = relCheck !== "" && !relCheck.startsWith("..") && !path3.isAbsolute(relCheck);
+          const absTarget = path4.resolve(this.repoRoot, entry.targetPath);
+          const relCheck = path4.relative(this.repoRoot, absTarget);
+          const insideRepo = relCheck !== "" && !relCheck.startsWith("..") && !path4.isAbsolute(relCheck);
           if (insideRepo) {
-            if (!fs3.existsSync(absTarget)) {
+            if (!fs4.existsSync(absTarget)) {
               candidate = { id: entry.id, scopeTier: tier, reason: "target_missing", detail: `target path removed: ${entry.targetPath}` };
             } else if (entry.sourceHead && hasGitPathChanged(this.repoRoot, entry.sourceHead, entry.targetPath)) {
               candidate = { id: entry.id, scopeTier: tier, reason: "code_changed", detail: `${entry.targetPath} changed since ${entry.sourceHead}` };
@@ -2676,8 +3062,8 @@ var CraftContextStore = class {
           }
         }
         if (!candidate && belongsToCurrentRepo && entry.worktreePath) {
-          const absWt = path3.isAbsolute(entry.worktreePath) ? entry.worktreePath : path3.resolve(this.repoRoot, entry.worktreePath);
-          if (!fs3.existsSync(absWt)) {
+          const absWt = path4.isAbsolute(entry.worktreePath) ? entry.worktreePath : path4.resolve(this.repoRoot, entry.worktreePath);
+          if (!fs4.existsSync(absWt)) {
             candidate = { id: entry.id, scopeTier: tier, reason: "worktree_missing", detail: `worktree removed: ${entry.worktreePath}` };
           }
         }
@@ -2717,11 +3103,11 @@ var CraftContextStore = class {
   }
   readDistillState() {
     const p = this.distillStatePath();
-    if (!fs3.existsSync(p)) {
+    if (!fs4.existsSync(p)) {
       return { seenFingerprints: {}, rejectedIds: [], promotedIds: {}, candidates: {} };
     }
     try {
-      const parsed = JSON.parse(fs3.readFileSync(p, "utf8"));
+      const parsed = JSON.parse(fs4.readFileSync(p, "utf8"));
       return {
         seenFingerprints: parsed.seenFingerprints ?? {},
         rejectedIds: Array.isArray(parsed.rejectedIds) ? parsed.rejectedIds : [],
@@ -2788,11 +3174,11 @@ var CraftContextStore = class {
    */
   archivedDecisions(selectedTask) {
     const file = this.sharedTasks;
-    if (!file || !fs3.existsSync(file)) return [];
+    if (!file || !fs4.existsSync(file)) return [];
     try {
-      const stat = fs3.lstatSync(file);
-      if (!stat.isFile() || stat.size > 8 * 1024 * 1024 || fs3.realpathSync(file) !== file) return [];
-      const data = JSON.parse(fs3.readFileSync(file, "utf8"));
+      const stat = fs4.lstatSync(file);
+      if (!stat.isFile() || stat.size > 8 * 1024 * 1024 || fs4.realpathSync(file) !== file) return [];
+      const data = JSON.parse(fs4.readFileSync(file, "utf8"));
       if (data?.version !== 1 || !Array.isArray(data.tasks)) return [];
       return data.tasks.flatMap((task) => {
         if (typeof task.taskId !== "string" || !/^task-[a-f0-9-]+$/u.test(task.taskId) || !task.archivedAt || !task.mergedInto || !Array.isArray(task.decisions) || selectedTask && selectedTask !== task.taskId && selectedTask !== task.gateId) return [];
@@ -2804,17 +3190,17 @@ var CraftContextStore = class {
     }
   }
   capturePending(taskId) {
-    const dir = path3.join(this.repoRoot, ".craft", "tmp");
-    const ledger = taskId ? path3.join(path3.dirname(this.sessionReceiptPath(taskId)), "diagnose-ledger.json") : path3.join(dir, "diagnose-ledger.json");
+    const dir = path4.join(this.repoRoot, ".craft", "tmp");
+    const ledger = taskId ? path4.join(path4.dirname(this.sessionReceiptPath(taskId)), "diagnose-ledger.json") : path4.join(dir, "diagnose-ledger.json");
     const inputs = [
       ...this.sharedTasks ? [this.sharedTasks] : [],
       ledger,
-      path3.join(dir, "ctx-drafts.jsonl"),
-      path3.join(dir, "ctx-corrections.jsonl"),
-      path3.join(this.repoRoot, ".scratch", "super-code-handoff", "handoff.md")
+      path4.join(dir, "ctx-drafts.jsonl"),
+      path4.join(dir, "ctx-corrections.jsonl"),
+      path4.join(this.repoRoot, ".scratch", "super-code-handoff", "handoff.md")
     ];
-    const stamp = fs3.statSync(this.distillStatePath(), { throwIfNoEntry: false })?.mtimeMs ?? 0;
-    const files = inputs.map((f) => fs3.lstatSync(f, { throwIfNoEntry: false })).filter((f) => f !== void 0);
+    const stamp = fs4.statSync(this.distillStatePath(), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+    const files = inputs.map((f) => fs4.lstatSync(f, { throwIfNoEntry: false })).filter((f) => f !== void 0);
     if (!files.some((f) => f.mtimeMs > stamp) || files.some((f) => !f.isFile() || f.size > 256 * 1024)) return;
     this.withWriter(() => this.distill(void 0, taskId));
   }
@@ -2902,10 +3288,10 @@ var CraftContextStore = class {
         fp
       );
     }
-    const handoffPath = path3.join(this.repoRoot, ".scratch", "super-code-handoff", "handoff.md");
+    const handoffPath = path4.join(this.repoRoot, ".scratch", "super-code-handoff", "handoff.md");
     const handoffs = this.archivedDecisions(selectedTask);
     const archiveIds = new Set(handoffs.map((h) => h.taskId));
-    if (fs3.existsSync(handoffPath)) handoffs.push({ raw: fs3.readFileSync(handoffPath, "utf8") });
+    if (fs4.existsSync(handoffPath)) handoffs.push({ raw: fs4.readFileSync(handoffPath, "utf8") });
     for (const { raw, taskId: archiveTask } of handoffs) {
       const sectionRe = /^##\s+(?:Decided|Decisions)\s*\r?\n([\s\S]*?)(?=\r?\n##\s+|$)/gimu;
       let match;
@@ -2950,10 +3336,10 @@ var CraftContextStore = class {
       }
     }
     if (selectedTask && !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/u.test(selectedTask)) throw new Error("Invalid task");
-    const ledgerPath = path3.join(this.repoRoot, ".craft", "tmp", ...selectedTask ? ["tasks", selectedTask] : [], "diagnose-ledger.json");
-    if (fs3.existsSync(ledgerPath)) {
+    const ledgerPath = path4.join(this.repoRoot, ".craft", "tmp", ...selectedTask ? ["tasks", selectedTask] : [], "diagnose-ledger.json");
+    if (fs4.existsSync(ledgerPath)) {
       try {
-        const parsed = JSON.parse(fs3.readFileSync(ledgerPath, "utf8"));
+        const parsed = JSON.parse(fs4.readFileSync(ledgerPath, "utf8"));
         const list = Array.isArray(parsed) ? parsed : parsed && typeof parsed === "object" && Array.isArray(parsed.hypotheses) ? parsed.hypotheses : [];
         for (const rawItem of list) {
           if (!rawItem || typeof rawItem !== "object") continue;
@@ -3002,9 +3388,9 @@ var CraftContextStore = class {
       } catch {
       }
     }
-    const correctionsPath = path3.join(this.repoRoot, ".craft", "tmp", "ctx-corrections.jsonl");
-    if (fs3.existsSync(correctionsPath)) {
-      for (const line of fs3.readFileSync(correctionsPath, "utf8").split(/\r?\n/u)) {
+    const correctionsPath = path4.join(this.repoRoot, ".craft", "tmp", "ctx-corrections.jsonl");
+    if (fs4.existsSync(correctionsPath)) {
+      for (const line of fs4.readFileSync(correctionsPath, "utf8").split(/\r?\n/u)) {
         const trimmed = line.trim();
         if (!trimmed) continue;
         try {
@@ -3315,14 +3701,19 @@ function formatSearchResults(res) {
 
 // craft-context/hook.ts
 var MAX_INJECT_CHARS = 1200;
-function extractDisplayedItems(items, truncatedText) {
-  const displayed = [];
-  for (const item of items) {
-    if (truncatedText.includes(item.entry.id)) {
-      displayed.push({ id: item.entry.id, revision: item.entry.revision ?? 1 });
-    }
+function fitRecall(store, res, sessionId, budget, visible) {
+  const seen = new Set(sessionId ? store.readLocalEvents().filter((event) => event.type === "display" && event.sessionId === sessionId).flatMap((event) => (event.entries ?? []).map((row) => row.id + "@" + row.revision)) : []);
+  const items = [];
+  let text2 = "";
+  for (const item of res.items) {
+    if (seen.has(item.entry.id + "@" + (item.entry.revision ?? 1))) continue;
+    if (item.body && visible.some((value) => typeof value === "string" && value.includes(item.body))) continue;
+    const next = formatSearchResults({ ...res, items: [...items, item] });
+    if (next.length > budget) continue;
+    items.push(item);
+    text2 = next;
   }
-  return displayed;
+  return { text: text2, displayed: items.map(({ entry }) => ({ id: entry.id, revision: entry.revision ?? 1 })) };
 }
 function handleContextHookPayload(payload, globalDir, hostHint, maxInjectChars = MAX_INJECT_CHARS) {
   const isAntigravity = hostHint === "antigravity" || payload.hookEventName === "PreInvocation";
@@ -3341,15 +3732,16 @@ function handleContextHookPayload(payload, globalDir, hostHint, maxInjectChars =
       store2.capturePending(taskId2);
     } catch {
     }
-    const res2 = store2.search(prompt2, { currentPath: cwd2, limit: 3, recordRecall: false });
+    const res2 = store2.search(prompt2, { currentPath: cwd2, limit: 3, recordRecall: false, taskId: taskId2 });
     const fullText2 = res2.items.length > 0 ? formatSearchResults(res2) : "";
-    const text3 = fullText2.slice(0, maxInjectChars);
-    const displayed2 = res2.items.length > 0 ? extractDisplayedItems(res2.items, text3) : [];
+    const sessionId2 = String(payload.session_id ?? payload.conversationId ?? "");
+    const { text: text3, displayed: displayed2 } = fitRecall(store2, res2, sessionId2, maxInjectChars, [payload.nativeMemory, payload.projectRules]);
     if (displayed2.length > 0) {
       store2.recordDisplayEvent({
         query: prompt2,
         items: displayed2,
         taskId: taskId2,
+        sessionId: sessionId2,
         host: "antigravity",
         truncated: fullText2.length > maxInjectChars
       });
@@ -3393,15 +3785,16 @@ ${text3}`
     store.capturePending(taskId);
   } catch {
   }
-  const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false });
+  const res = store.search(prompt, { currentPath: cwd, limit: 3, recordRecall: false, taskId });
   const fullText = res.items.length > 0 ? formatSearchResults(res) : "";
-  const text2 = fullText.slice(0, maxInjectChars);
-  const displayed = res.items.length > 0 ? extractDisplayedItems(res.items, text2) : [];
+  const sessionId = String(payload.session_id ?? payload.conversationId ?? "");
+  const { text: text2, displayed } = fitRecall(store, res, sessionId, maxInjectChars, [payload.nativeMemory, payload.projectRules]);
   if (displayed.length > 0) {
     store.recordDisplayEvent({
       query: prompt,
       items: displayed,
       taskId,
+      sessionId,
       host: hostHint ?? "claude-codex",
       truncated: fullText.length > maxInjectChars
     });
@@ -3445,7 +3838,7 @@ async function main() {
     process.stdout.write("{}\n");
   }
 }
-var invokedDirectly = Boolean(process.argv[1]) && path4.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+var invokedDirectly = Boolean(process.argv[1]) && path5.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   await main();
 }

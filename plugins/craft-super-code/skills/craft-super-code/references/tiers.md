@@ -17,6 +17,8 @@
 4. Mandatory isolated diff review: `node "<plugin_root>/bin/craft-review.mjs" --req "<3-5 sentence requirement>"`. Fix any of the 8 high-risk defect categories (including Security & Database/RDS/DBProxy) until LGTM.
 
 ## 3-Strike Circuit Breaker
+For partial task usage after verification, run node "<plugin_root>/bin/craft-delivery.mjs" measure --task-id ID --host HOST --usage FILE on a local transcript containing explicit task IDs.
+
 If `craft-verify.mjs` exits with code 3 (same error hash 3 times), STOP editing and output:
 1. Summary of the 3 attempted fixes
 2. Root-cause hypothesis

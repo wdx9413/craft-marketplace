@@ -4,7 +4,7 @@
  * into `craft-marketplace/plugins/`, enforcing:
  *   1) Tri-host parallel manifests (.claude-plugin, .codex-plugin, .antigravity-plugin)
  *   2) Zero test / eval / design-doc payload leakage
- *   3) Hard always-loaded token budget <= 2000 tokens across the 3 core plugins
+ *   3) Hard always-loaded token budget <= 2000 tokens across all selected plugins
  */
 import { createHash } from "node:crypto";
 import { sourceProvenance } from "./source-provenance.mjs";
@@ -73,7 +73,7 @@ export function syncFromCapability(sourcePluginsRoot, marketplaceRoot, options =
     return { ok: false, errors, synced, budget: null };
   }
 
-  const budget = checkMarketplaceTokenBudget(sourcePluginsRoot);
+  const budget = checkMarketplaceTokenBudget(sourcePluginsRoot, { plugins: components });
   if (!budget.ok) return {ok:false,errors:["token budget exceeded or missing core plugins"],synced,budget};
   const destPluginsRoot = path.join(marketplaceRoot, "plugins");
   if (apply) {
@@ -123,12 +123,15 @@ export function syncFromCapability(sourcePluginsRoot, marketplaceRoot, options =
         }
         fs.writeFileSync(file,JSON.stringify(manifest,null,2)+"\n");
       }
+      const common = path.resolve(cap, '../craft-common');
+      const shared = fs.existsSync(path.join(common, '.git')) ? sourceProvenance(common, releaseVersion) : null;
       const buildInputs = Array.isArray(existing.build_inputs)
         ? existing.build_inputs.map((entry) => {
             if (entry?.name === "craft-capability" && provenance) return { ...entry, commit:provenance.source_commit, state:provenance.source_state, snapshot:provenance.source_tree_digest };
             if (entry?.name === "craft-capability" && options.capabilityCommit) {
               return { ...entry, commit: options.capabilityCommit };
             }
+          if (entry?.name === 'craft-common' && shared) return { ...entry, commit: shared.source_commit, state: shared.source_state, snapshot: shared.source_tree_digest };
             if (entry?.name === "craft-common" && options.commonCommit) {
               return { ...entry, commit: options.commonCommit };
             }

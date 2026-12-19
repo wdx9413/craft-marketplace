@@ -1,21 +1,27 @@
 #!/usr/bin/env node
 
 // craft-super-code/scripts/craft-contract.mjs
-import fs3 from "node:fs";
-import path3 from "node:path";
+import fs4 from "node:fs";
+import path4 from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 // craft-super-code/scripts/lib/tool-cli.mjs
-import fs2 from "node:fs";
-import path2 from "node:path";
+import fs3 from "node:fs";
+import path3 from "node:path";
 import { parseArgs } from "node:util";
 import { execFileSync } from "node:child_process";
 
-// ../craft-common/craft-common-base/dist/trace.js
+// ../craft-common/craft-common-base/dist/task-signals.js
+import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+
+// ../craft-common/craft-common-base/dist/trace.js
+import { createHash as createHash2 } from "node:crypto";
+import fs2 from "node:fs";
+import os from "node:os";
+import path2 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
 function detectTraceHost(env = process.env) {
@@ -33,9 +39,9 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path.join(os.homedir(), ".craft-traces");
-  const primaryDir = path.resolve(rawPrimary.startsWith("~/") ? path.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
-  const fallbackDir = options.repoRoot ? path.join(path.resolve(options.repoRoot), ".craft", "tmp") : null;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path2.join(os.homedir(), ".craft-traces");
+  const primaryDir = path2.resolve(rawPrimary.startsWith("~/") ? path2.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path2.join(path2.resolve(options.repoRoot), ".craft", "tmp") : null;
   return { primaryDir, fallbackDir };
 }
 function formatDayUtc(date) {
@@ -45,13 +51,13 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
   let removed = 0;
   try {
-    for (const name of fs.readdirSync(dir)) {
+    for (const name of fs2.readdirSync(dir)) {
       const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
       if (!m)
         continue;
       const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
-        fs.rmSync(path.join(dir, name), { force: true });
+        fs2.rmSync(path2.join(dir, name), { force: true });
         removed += 1;
       }
     }
@@ -62,10 +68,10 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
 }
 function appendJsonl(dir, filename, line, retentionDays, nowMs) {
   try {
-    fs.mkdirSync(dir, { recursive: true, mode: 448 });
-    const target = path.join(dir, filename);
-    const isNewFile = !fs.existsSync(target);
-    fs.appendFileSync(target, `${line}
+    fs2.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path2.join(dir, filename);
+    const isNewFile = !fs2.existsSync(target);
+    fs2.appendFileSync(target, `${line}
 `, { encoding: "utf8", mode: 384 });
     if (isNewFile)
       pruneOldTraces(dir, retentionDays, nowMs);
@@ -87,10 +93,10 @@ function recordTrace(input, options = {}) {
     plugin: input.plugin,
     cmd: input.cmd,
     host: input.host ?? detectTraceHost(env),
-    repo: repoRoot ? path.basename(path.resolve(repoRoot)) : "(unknown)",
+    repo: repoRoot ? path2.basename(path2.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: input.metrics ?? {}
+    metrics: repoRoot && env.SC_TASK_ID && !input.metrics?.task_hash ? { ...input.metrics, task_hash: createHash2("sha256").update(JSON.stringify([path2.resolve(repoRoot), env.SC_TASK_ID])).digest("hex").slice(0, 24) } : input.metrics ?? {}
   };
   const day = formatDayUtc(now);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -121,7 +127,7 @@ function runTool(name, strings, flags, handler) {
     for (const key of ["root", "task-id", ...strings]) options[key] = { type: "string" };
     for (const key of ["json", "help", ...flags]) options[key] = { type: "boolean" };
     const { values, positionals } = parseArgs({ options, allowPositionals: true });
-    root = fs2.realpathSync(values.root || root);
+    root = fs3.realpathSync(values.root || root);
     const git = (...args) => execFileSync("git", args, {
       cwd: root,
       encoding: "utf8",
@@ -147,13 +153,13 @@ function runTool(name, strings, flags, handler) {
   });
 }
 function safePath(root, file) {
-  const full = path2.resolve(root, file);
-  const rel = path2.relative(root, full);
-  requireInput(rel && !rel.startsWith("..") && !path2.isAbsolute(rel) && !rel.split(path2.sep).includes(".git"), "unsafe path");
+  const full = path3.resolve(root, file);
+  const rel = path3.relative(root, full);
+  requireInput(rel && !rel.startsWith("..") && !path3.isAbsolute(rel) && !rel.split(path3.sep).includes(".git"), "unsafe path");
   let cursor = root;
-  for (const part of rel.split(path2.sep)) {
-    cursor = path2.join(cursor, part);
-    requireInput(!fs2.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink(), "symlink not allowed");
+  for (const part of rel.split(path3.sep)) {
+    cursor = path3.join(cursor, part);
+    requireInput(!fs3.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink(), "symlink not allowed");
   }
   return full;
 }
@@ -176,7 +182,7 @@ runTool("contract", ["base"], ["strict", "allow-commands"], ({ root, opts, git, 
     const full = safePath(root, file);
     if (!git("ls-tree", base, "--", file)) continue;
     const old = signatures(git("show", base + ":" + file));
-    const next = signatures(fs3.existsSync(full) ? fs3.readFileSync(full, "utf8") : "");
+    const next = signatures(fs4.existsSync(full) ? fs4.readFileSync(full, "utf8") : "");
     for (const [name, prev] of old) {
       const item = next.get(name);
       if (!item || item.kind !== prev.kind || item.required > prev.required)
@@ -188,17 +194,17 @@ runTool("contract", ["base"], ["strict", "allow-commands"], ({ root, opts, git, 
     if (name === "ddl-check") args.push("--base", base);
     if (name === "contract-check") {
       const file = safePath(root, ".super-code/contract.json");
-      if (!fs3.existsSync(file)) {
+      if (!fs4.existsSync(file)) {
         checks.push({ name, status: "not_applicable" });
         continue;
       }
-      if (!opts["allow-commands"] && JSON.parse(fs3.readFileSync(file, "utf8")).requires?.some((r2) => r2.command)) {
+      if (!opts["allow-commands"] && JSON.parse(fs4.readFileSync(file, "utf8")).requires?.some((r2) => r2.command)) {
         checks.push({ name, status: "unverified", reason: "command execution requires --allow-commands" });
         continue;
       }
     }
-    const tool = path3.join(path3.dirname(fileURLToPath(import.meta.url)), name + ".mjs");
-    if (!fs3.existsSync(tool)) throw new Error("missing checker: " + name);
+    const tool = path4.join(path4.dirname(fileURLToPath(import.meta.url)), name + ".mjs");
+    if (!fs4.existsSync(tool)) throw new Error("missing checker: " + name);
     const r = spawnSync(process.execPath, [tool, ...args], { cwd: root, encoding: "utf8", timeout: 9e4 });
     const status = r.status === 0 ? "pass" : r.status === 1 ? "fail" : "unverified";
     checks.push({ name, status, detail: (r.stdout || r.stderr || r.error?.message || "").slice(0, 2e3) });

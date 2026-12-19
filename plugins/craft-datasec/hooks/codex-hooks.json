@@ -1,5 +1,16 @@
 {
   "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/bin/hook.mjs\" codex UserPromptSubmit",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "*",
@@ -30,7 +41,7 @@
           {
             "type": "command",
             "command": "node \"${PLUGIN_ROOT}/bin/hook.mjs\" codex SessionEnd",
-            "timeout": 15
+            "timeout": 3
           }
         ]
       }

@@ -9,6 +9,7 @@ Invoke directly from this plugin's root (`../../bin/craft-usage.mjs`):
 
 ```bash
 node "<plugin_root>/bin/craft-usage.mjs" [summary] [--days 7] [--host all|claude|codex|antigravity] [--with-git] [--root .] [--html usage-report.html] [--json]
+node "<plugin_root>/bin/craft-usage.mjs" task TASK_ID [--host all|claude|codex|antigravity] [--json]
 node "<plugin_root>/bin/craft-usage.mjs" trace [--days 7] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--json]
 node "<plugin_root>/bin/craft-usage.mjs" audit <session.jsonl|--latest> [--html session-audit.html] [--json]
 ```
@@ -16,3 +17,5 @@ node "<plugin_root>/bin/craft-usage.mjs" audit <session.jsonl|--latest> [--html 
 - `audit` surfaces `cacheBreaks`, `topPrompts` (% of session tokens), `subagentTypes` (>1M tok/call alerts), and compaction warnings.
 - `--with-git` cross-references local `git log` (zero network) for SHA-deduplicated `commitsWithOurWork` and distinguishes `?` (git error) from `–` (honest zero).
 - `--html` writes a self-contained single-file HTML report with embedded JSON & CSV export.
+
+检查插件健康时运行 node ../../bin/craft-doctor.mjs all。配置检查不能证明宿主实际执行。设置 SC_TASK_ID 后从工作区运行同一命令查看任务联动摘要。外部统计仅用于参考，不能批准操作或替代验证。

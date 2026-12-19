@@ -25,7 +25,14 @@ const included = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: 
   // A sync can remove a tracked payload; do not fail the release zip because
   // the index still names a file that is no longer on disk.
   .filter((path) => existsSync(join(root, path)));
-const extra = ["catalog/host-priority.json", "catalog/recommended-plugins.json",
+// Include newly generated entry points before the release is staged.
+for (const name of release.components) {
+  for (const file of ['craft-doctor.mjs', 'craft-tools.mjs']) {
+    const rel = `plugins/${name}/bin/${file}`;
+    if (existsSync(join(root, rel))) included.push(rel);
+  }
+}
+const extra = ['docs/v035.md', 'catalog/host-priority.json', 'catalog/recommended-plugins.json',
   "scripts/resolve-plugin-host.mjs", "tests/resolve-plugin-host.test.mjs", "scripts/pack-marketplace.mjs"];
 for (const path of extra) if (existsSync(join(root, path))) included.push(path);
 

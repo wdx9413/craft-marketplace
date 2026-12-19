@@ -670,9 +670,9 @@ function resolveBranchDecision(repoRoot, options = {}) {
 }
 
 // craft-super-code/scripts/craft-git.mjs
-import path8 from "node:path";
-import fs8 from "node:fs";
-import { createHash as createHash4 } from "node:crypto";
+import path9 from "node:path";
+import fs9 from "node:fs";
+import { createHash as createHash6 } from "node:crypto";
 import { execFileSync as execFileSync3, spawnSync as spawnSync4 } from "node:child_process";
 
 // craft-super-code/scripts/lib/task-state.mjs
@@ -1448,15 +1448,21 @@ function evaluateDeliveryEvidence(root, options = {}) {
 }
 
 // craft-super-code/scripts/lib/tool-cli.mjs
-import fs7 from "node:fs";
-import path7 from "node:path";
+import fs8 from "node:fs";
+import path8 from "node:path";
 import { parseArgs } from "node:util";
 import { execFileSync as execFileSync2 } from "node:child_process";
 
-// ../craft-common/craft-common-base/dist/trace.js
+// ../craft-common/craft-common-base/dist/task-signals.js
+import { createHash as createHash4 } from "node:crypto";
 import fs6 from "node:fs";
-import os2 from "node:os";
 import path6 from "node:path";
+
+// ../craft-common/craft-common-base/dist/trace.js
+import { createHash as createHash5 } from "node:crypto";
+import fs7 from "node:fs";
+import os2 from "node:os";
+import path7 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
 function detectTraceHost(env = process.env) {
@@ -1474,9 +1480,9 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path6.join(os2.homedir(), ".craft-traces");
-  const primaryDir = path6.resolve(rawPrimary.startsWith("~/") ? path6.join(os2.homedir(), rawPrimary.slice(2)) : rawPrimary);
-  const fallbackDir = options.repoRoot ? path6.join(path6.resolve(options.repoRoot), ".craft", "tmp") : null;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path7.join(os2.homedir(), ".craft-traces");
+  const primaryDir = path7.resolve(rawPrimary.startsWith("~/") ? path7.join(os2.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path7.join(path7.resolve(options.repoRoot), ".craft", "tmp") : null;
   return { primaryDir, fallbackDir };
 }
 function formatDayUtc(date) {
@@ -1486,13 +1492,13 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
   let removed = 0;
   try {
-    for (const name of fs6.readdirSync(dir)) {
+    for (const name of fs7.readdirSync(dir)) {
       const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
       if (!m)
         continue;
       const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
-        fs6.rmSync(path6.join(dir, name), { force: true });
+        fs7.rmSync(path7.join(dir, name), { force: true });
         removed += 1;
       }
     }
@@ -1503,10 +1509,10 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
 }
 function appendJsonl(dir, filename, line, retentionDays, nowMs) {
   try {
-    fs6.mkdirSync(dir, { recursive: true, mode: 448 });
-    const target = path6.join(dir, filename);
-    const isNewFile = !fs6.existsSync(target);
-    fs6.appendFileSync(target, `${line}
+    fs7.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path7.join(dir, filename);
+    const isNewFile = !fs7.existsSync(target);
+    fs7.appendFileSync(target, `${line}
 `, { encoding: "utf8", mode: 384 });
     if (isNewFile)
       pruneOldTraces(dir, retentionDays, nowMs);
@@ -1528,10 +1534,10 @@ function recordTrace(input, options = {}) {
     plugin: input.plugin,
     cmd: input.cmd,
     host: input.host ?? detectTraceHost(env),
-    repo: repoRoot ? path6.basename(path6.resolve(repoRoot)) : "(unknown)",
+    repo: repoRoot ? path7.basename(path7.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: input.metrics ?? {}
+    metrics: repoRoot && env.SC_TASK_ID && !input.metrics?.task_hash ? { ...input.metrics, task_hash: createHash5("sha256").update(JSON.stringify([path7.resolve(repoRoot), env.SC_TASK_ID])).digest("hex").slice(0, 24) } : input.metrics ?? {}
   };
   const day = formatDayUtc(now2);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -1562,7 +1568,7 @@ function runTool(name, strings, flags, handler) {
     for (const key of ["root", "task-id", ...strings]) options[key] = { type: "string" };
     for (const key of ["json", "help", ...flags]) options[key] = { type: "boolean" };
     const { values, positionals } = parseArgs({ options, allowPositionals: true });
-    root = fs7.realpathSync(values.root || root);
+    root = fs8.realpathSync(values.root || root);
     const git2 = (...args) => execFileSync2("git", args, {
       cwd: root,
       encoding: "utf8",
@@ -1588,13 +1594,13 @@ function runTool(name, strings, flags, handler) {
   });
 }
 function safePath(root, file) {
-  const full = path7.resolve(root, file);
-  const rel = path7.relative(root, full);
-  requireInput(rel && !rel.startsWith("..") && !path7.isAbsolute(rel) && !rel.split(path7.sep).includes(".git"), "unsafe path");
+  const full = path8.resolve(root, file);
+  const rel = path8.relative(root, full);
+  requireInput(rel && !rel.startsWith("..") && !path8.isAbsolute(rel) && !rel.split(path8.sep).includes(".git"), "unsafe path");
   let cursor = root;
-  for (const part of rel.split(path7.sep)) {
-    cursor = path7.join(cursor, part);
-    requireInput(!fs7.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink(), "symlink not allowed");
+  for (const part of rel.split(path8.sep)) {
+    cursor = path8.join(cursor, part);
+    requireInput(!fs8.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink(), "symlink not allowed");
   }
   return full;
 }
@@ -1628,15 +1634,15 @@ runTool("git", ["base", "branch", "type", "files", "limit", "out", "scope", "exp
     const files = [...new Set(opts.files.split(","))];
     for (const file of files) {
       const full = safePath(root, file);
-      requireInput(path8.relative(root, full) === file && !/[\r\n]/.test(file), "non-canonical path");
+      requireInput(path9.relative(root, full) === file && !/[\r\n]/.test(file), "non-canonical path");
       requireInput(!/(^|\/)\.env|\.(pem|key|p12|pfx)$|(^|\/)id_(rsa|ed25519)/i.test(file), "sensitive path");
       requireInput(opts["allow-lockfile"] || !/(?:lock\.(?:json|yaml)|\.lock|go\.sum)$/i.test(file), "lockfile requires authorization");
-      const stat = fs8.statSync(full, { throwIfNoEntry: false });
+      const stat = fs9.statSync(full, { throwIfNoEntry: false });
       requireInput(!stat || stat.isFile() && stat.size <= 2 * 1024 * 1024, "directory or oversized file");
       const changes = git2("--literal-pathspecs", "diff", "--unified=0", "--", file);
       requireInput(!changes.includes("\nBinary files") && (changes.match(/^@@ /gm) ?? []).length <= 1, "review mixed hunks first");
     }
-    const index = path8.resolve(root, git2("rev-parse", "--git-path", "index"));
+    const index = path9.resolve(root, git2("rev-parse", "--git-path", "index"));
     const lock = index + ".lock";
     const candidate = (...args2) => execFileSync3("git", args2, {
       cwd: root,
@@ -1645,7 +1651,7 @@ runTool("git", ["base", "branch", "type", "files", "limit", "out", "scope", "exp
       maxBuffer: 16 * 1024 * 1024,
       env: { ...process.env, GIT_INDEX_FILE: lock }
     });
-    fs8.copyFileSync(index, lock, fs8.constants.COPYFILE_EXCL);
+    fs9.copyFileSync(index, lock, fs9.constants.COPYFILE_EXCL);
     let installed = false;
     try {
       const head = resolveRef("HEAD");
@@ -1654,16 +1660,16 @@ runTool("git", ["base", "branch", "type", "files", "limit", "out", "scope", "exp
       const selected = candidate("diff", "--cached", "--no-renames", "--name-only", "-z", head).split("\0").filter(Boolean);
       requireInput(selected.length === files.length && files.every((file) => selected.includes(file)), "unexpected staged paths");
       const patch = candidate("diff", "--cached", "--no-ext-diff", "--no-textconv", "--full-index", "--binary", head);
-      const digest2 = createHash4("sha256").update(head).update(patch).digest("hex");
+      const digest2 = createHash6("sha256").update(head).update(patch).digest("hex");
       if (opts.preview) return { files, digest: digest2, patch };
       requireInput(opts["expected-digest"] === digest2, "review stage --preview and supply matching --expected-digest");
       const staged = candidate("diff", "--cached", "--stat", head).trimEnd();
       requireInput(resolveRef("HEAD") === head, "HEAD changed");
-      fs8.renameSync(lock, index);
+      fs9.renameSync(lock, index);
       installed = true;
       return { files, digest: digest2, staged };
     } finally {
-      if (!installed) fs8.unlinkSync(lock);
+      if (!installed) fs9.unlinkSync(lock);
     }
   }
   if (cmd === "merge-preview") {
@@ -1707,6 +1713,6 @@ runTool("git", ["base", "branch", "type", "files", "limit", "out", "scope", "exp
     git2("diff", "--stat", fp.baseSha || "HEAD")
   ].join("\n");
   const result = { code: report.ok && taskId ? 0 : 3, taskId, deliveryStatus: taskId ? deliveryStatus : "unbound", checks: summary, digest: fp.digest, text: text2 };
-  if (opts.out) fs8.writeFileSync(safePath(root, opts.out), opts.json ? JSON.stringify(result) : text2, { flag: "wx", mode: 384 });
+  if (opts.out) fs9.writeFileSync(safePath(root, opts.out), opts.json ? JSON.stringify(result) : text2, { flag: "wx", mode: 384 });
   return result;
 });
