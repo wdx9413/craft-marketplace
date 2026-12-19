@@ -1,0 +1,29 @@
+plugins/craft-codebase/bin/craft-cb.mjs
+  s_cfea8ef3796e13::t_e0472b1d3f0082 345,442-446,449-454,457-459,2763-2765
+plugins/craft-context/bin/craft-ctx-hook.mjs
+  s_cfea8ef3796e13::t_1182c9fbbe1228 1832-1833,1840,1842-1848
+plugins/craft-context/bin/craft-ctx.mjs
+  s_cfea8ef3796e13::t_33326805176afa 1978-1979,1986,1988-1994,3992,3999-4000,4004-4005,4049-4050,4129-4130,4133-4134
+plugins/craft-super-code/bin/craft-delivery.mjs
+  s_cfea8ef3796e13::t_ca677fd600451c 1652-1653,1666-1669,1671-1674,1698-1699
+plugins/craft-super-code/skills/craft-super-code/references/tiers.md
+  s_cfea8ef3796e13::t_c66284abff762f 20
+plugins/craft-usage/bin/craft-usage.mjs
+  s_cfea8ef3796e13::t_23b423ff3178db 314-315,328-331,333-336,360-361
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8-2612172125.163",
+  "base_commit_sha": "8e90eccc0c991239270e092fe8d30d9cd40b96e5",
+  "prompts": {},
+  "sessions": {
+    "s_cfea8ef3796e13": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28eb2-9a93-78a0-bd0c-fce86fe03059",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
