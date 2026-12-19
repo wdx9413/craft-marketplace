@@ -26,6 +26,7 @@ test('packaged worktree and context CLIs preserve task evidence across checkout 
   git(root, 'commit', '-qm', 'initial', '--allow-empty');
   const task = cli(root, 'start', '--topic', 'retry audit');
   const wt = task.worktreePath;
+  tool(base, 'session-start', [], { cwd: base, session_id: 'fixture' });
   const session = tool(wt, 'session-start', [], { cwd: wt, session_id: 'fixture' });
   assert.ok(JSON.stringify(session).includes(task.taskId));
   const file = path.join(wt, 'retry.ts');
@@ -35,6 +36,25 @@ test('packaged worktree and context CLIs preserve task evidence across checkout 
   tool(wt, 'stop-gate', [], { cwd: wt, session_id: 'fixture' });
   const checkpoint = cli(root, 'history', '--task', task.taskId).snapshot;
   assert.equal(checkpoint.files, 1);
+  const compact = { hook_event_name: 'PostCompact', session_id: 'fixture' };
+  for (const cwd of [base, wt, root]) tool(cwd, 'context-monitor', [], { ...compact, cwd });
+  const offer = tool(base, 'context-monitor', [], { cwd: base, hook_event_name: 'PostToolUse', session_id: 'fixture' });
+  assert.match(offer.hookSpecificOutput.additionalContext, /换个会话继续/);
+  const ready = tool(wt, 'craft-handoff', ['rollover', '--host', 'codex', '--json', '--data', JSON.stringify({
+    goal: 'Retry audit', next: ['Check the staged change']
+  })]);
+  assert.equal(ready.workspaceRoot, base);
+  assert.equal(ready.activeRoot, wt);
+  assert.match(fs.readFileSync(path.join(base, ready.handoffPath), 'utf8'), /Check the staged change/);
+  assert.equal(ready.repositories.length, 1);
+  assert.ok(ready.prompt.includes(ready.ticket));
+  env.SC_SESSION_ID = 'receiver';
+  tool(base, 'session-start', [], { cwd: base, session_id: 'receiver' });
+  const accepted = tool(base, 'craft-handoff', ['rollover', '--host', 'codex', '--accept', ready.ticket, '--json']);
+  assert.equal(accepted.mode, 'accepted');
+  assert.equal(accepted.repositories[0].taskId, task.taskId);
+  assert.equal(git(wt, 'show', ':retry.ts'), 'staged');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'working');
   git(wt, 'commit', '-qam', 'retry');
   cli(wt, 'release', '--decision', 'Retry only idempotent operations with a bounded interval');
   git(root, 'merge', '--ff-only', task.branch);

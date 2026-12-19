@@ -1,4 +1,6 @@
-# Craft Marketplace 0.33.0
+# Craft Marketplace 0.34.0
+
+Super Code 支持带交接的「换个会话继续」。默认压缩三次后提醒，保留原工作区，新会话核验成功才移交受管租约。原生选项和自动打开取决于宿主支持。
 
 六个插件均可单独安装，宿主按需启动。具体发布来源和每包 SHA-256 摘要见 [release.json](release.json)。dirty 表示载荷来自尚未提交的工作树，不能仅从基线提交复现。
 
