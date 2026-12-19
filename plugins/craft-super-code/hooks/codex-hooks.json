@@ -11,17 +11,6 @@
         ]
       }
     ],
-    "PreModelRequest": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/bin/context-monitor.mjs\"",
-            "timeout": 3
-          }
-        ]
-      }
-    ],
     "PreToolUse": [
       {
         "matcher": "exec|exec_command|shell|Bash|PowerShell",
@@ -40,6 +29,28 @@
             "type": "command",
             "command": "node \"${PLUGIN_ROOT}/bin/write-guard.mjs\" --host codex",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/bin/context-monitor.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/bin/context-monitor.mjs\"",
+            "timeout": 5
           }
         ]
       }
