@@ -315,6 +315,7 @@ function taskHash(root, taskId, group) {
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
+import { randomUUID } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -384,6 +385,7 @@ function recordTrace(input, options = {}) {
   const now = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event = {
+    eventId: randomUUID(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now.toISOString(),
     plugin: input.plugin,
@@ -416,7 +418,7 @@ import { readFile as readFile2 } from "node:fs/promises";
 
 // ../craft-common/craft-common-store-local/dist/store.js
 import { closeSync as closeSync3, constants as constants3, existsSync as existsSync7, fstatSync as fstatSync3, fsyncSync as fsyncSync3, lstatSync as lstatSync6, mkdirSync as mkdirSync7, openSync as openSync3, readFileSync as readFileSync5, readdirSync as readdirSync2, realpathSync as realpathSync2, renameSync as renameSync2, statSync as statSync2, unlinkSync as unlinkSync4, writeFileSync as writeFileSync4 } from "node:fs";
-import { createHash as createHash8, randomUUID as randomUUID4 } from "node:crypto";
+import { createHash as createHash8, randomUUID as randomUUID5 } from "node:crypto";
 import { backup, DatabaseSync as DatabaseSync4 } from "node:sqlite";
 import { performance as performance2 } from "node:perf_hooks";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -427,7 +429,7 @@ import { mkdirSync } from "node:fs";
 import { basename, join as join2 } from "node:path";
 
 // ../craft-common/craft-common-store-local/dist/paths.js
-import { createHash as createHash3, randomUUID } from "node:crypto";
+import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
 import { chmod, mkdir, open, rename, unlink } from "node:fs/promises";
 import { appendFileSync, closeSync, constants, existsSync as existsSync3, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync2, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -449,7 +451,7 @@ async function atomicPrivateJson(path8, value, platform = process.platform) {
   const content = `${JSON.stringify(value, null, 2)}
 `;
   await mkdir(dirname(path8), { recursive: true });
-  const temporary = `${path8}.${process.pid}.${randomUUID()}.tmp`;
+  const temporary = `${path8}.${process.pid}.${randomUUID2()}.tmp`;
   const handle = await open(temporary, "wx", 384);
   try {
     try {
@@ -478,14 +480,14 @@ async function atomicPrivateJson(path8, value, platform = process.platform) {
 }
 
 // ../craft-common/craft-common-store-local/dist/content-store.js
-import { createHash as createHash4, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash4, randomUUID as randomUUID3 } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { existsSync as existsSync4, linkSync as linkSync2, lstatSync as lstatSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync3, readdirSync, renameSync, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname as dirname2, isAbsolute, join as join4, relative, resolve as resolve2, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // ../craft-common/craft-common-store-local/dist/record-files.js
-import { createHash as createHash5, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash5, randomUUID as randomUUID4 } from "node:crypto";
 import { closeSync as closeSync2, constants as constants2, fstatSync as fstatSync2, fsyncSync as fsyncSync2, linkSync as linkSync3, lstatSync as lstatSync3, mkdirSync as mkdirSync4, openSync as openSync2, readFileSync as readFileSync4, readSync, unlinkSync as unlinkSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname3, isAbsolute as isAbsolute2, join as join5, relative as relative2, resolve as resolve3, sep as sep2 } from "node:path";
 var KIND_FIELDS = new Map(Object.entries({

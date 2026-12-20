@@ -20,6 +20,7 @@ function taskHash(root, taskId, group) {
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
+import { randomUUID } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -89,6 +90,7 @@ function recordTrace(input, options = {}) {
   const now = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event = {
+    eventId: randomUUID(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now.toISOString(),
     plugin: input.plugin,
@@ -492,7 +494,7 @@ import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { createHash as createHash3 } from "node:crypto";
 var limit = 1024 * 1024;
-var causes = /* @__PURE__ */ new Set(["timeout", "connection", "permission", "validation", "exception"]);
+var causes = /* @__PURE__ */ new Set(["timeout", "connection", "permission", "validation", "exception", "configuration", "inconsistency", "backlog", "retry", "dependency"]);
 var fingerprint = (text) => createHash3("sha256").update(text).digest("hex").slice(0, 16);
 function decode(data) {
   return isUtf8(data) ? { text: data.toString("utf8") } : { status: "invalid" };
@@ -535,6 +537,7 @@ function sample(root, file, opts, scrub2) {
   const input = read(root, file);
   if (input.status) return { status: input.status };
   const rows = /* @__PURE__ */ new Map();
+  const metadata = ["inputDigest", "configDigest", "dependencyDigest"];
   let duplicates = 0;
   let invalid = 0;
   for (const line of input.text.split("\n")) {
@@ -546,11 +549,13 @@ function sample(root, file, opts, scrub2) {
       invalid++;
       continue;
     }
-    if (typeof row?.id !== "string" || !row.id.trim() || !validRevision(row.revision) || Object.hasOwn(row, "environment") && (typeof row.environment !== "string" || !row.environment.trim()) || !["success", "failure", "unknown"].includes(row.outcome)) {
+    if (typeof row?.id !== "string" || !row.id.trim() || row.durationMs !== void 0 && (!Number.isFinite(row.durationMs) || row.durationMs < 0 || row.durationMs > Number.MAX_SAFE_INTEGER) || !metadata.every((key2) => validRevision(row[key2])) || !validRevision(row.revision) || Object.hasOwn(row, "environment") && (typeof row.environment !== "string" || !row.environment.trim()) || !["success", "failure", "unknown"].includes(row.outcome)) {
       invalid++;
       continue;
     }
     const value = {
+      ...Object.fromEntries(metadata.filter((key2) => row[key2]).map((key2) => [key2, fingerprint(row[key2])])),
+      durationMs: row.durationMs,
       outcome: row.outcome,
       cause: row.outcome === "failure" && causes.has(row.cause) ? row.cause : "unknown",
       environment: row.environment ? fingerprint(row.environment) : null,
@@ -558,7 +563,7 @@ function sample(root, file, opts, scrub2) {
       revision: row.revision ? fingerprint(row.revision) : null,
       location: location(root, row, scrub2)
     };
-    const key = JSON.stringify([value.environment, value.service, row.id]);
+    const key = JSON.stringify([opts.crossEnvironment ? null : value.environment, value.service, row.id]);
     if (rows.has(key)) {
       duplicates++;
       if (JSON.stringify(rows.get(key)) !== JSON.stringify(value)) rows.set(key, { outcome: "unknown", cause: "conflict" });
@@ -573,7 +578,9 @@ function sample(root, file, opts, scrub2) {
   for (const value of rows.values()) {
     outcomes[value.outcome]++;
     revisions.add(value.revision);
-    const key = JSON.stringify(value);
+    const group = { ...value };
+    delete group.durationMs;
+    const key = JSON.stringify(group);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const groups = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 30).map(([key, count]) => ({ ...JSON.parse(key), count }));
@@ -584,7 +591,20 @@ function sample(root, file, opts, scrub2) {
     revision = revisions.has(fingerprint(opts.revision)) ? "match" : "different";
     if (revisions.size > 1) revision = "mixed";
   }
-  return { status, rows, revision, outcomes, total, missing: total - rows.size, duplicates, invalid, groups, omittedGroups: counts.size - groups.length };
+  return {
+    status,
+    rows,
+    revision,
+    outcomes,
+    total,
+    successRate: total ? outcomes.success / total : null,
+    failureRate: total ? outcomes.failure / total : null,
+    missing: total - rows.size,
+    duplicates,
+    invalid,
+    groups,
+    omittedGroups: counts.size - groups.length
+  };
 }
 function local(root, opts) {
   const result = { node: process.version, process: "not-requested", scripts: [] };
@@ -616,24 +636,38 @@ function runtime(root, action, opts, scrub2) {
   requireInput(validRevision(opts.revision) && validRevision(opts["before-revision"]), "Invalid revision");
   if (action === "replay") return replayHealth(opts);
   if (["http", "container", "port"].includes(action)) return probe(action, opts);
-  requireInput(action === "trace" || action === "local" || action === "observe" || action === "compare" && opts.before && opts.log, "Expected local, observe or compare --before FILE --log FILE");
+  requireInput(action === "trace" || action === "local" || action === "observe" || ["compare", "environments"].includes(action) && opts.before && opts.log, "Expected local, observe or compare --before FILE --log FILE");
   try {
     if (action === "trace") {
       const evidence = opts.evidence && read(root, opts.evidence);
       return spans(read(root, opts.log), evidence, opts.logs && read(root, opts.logs));
     }
     if (action === "local") return local(root, opts);
+    const crossEnvironment = action === "environments";
+    opts = { ...opts, crossEnvironment };
     const { rows, ...current } = sample(root, opts.log, opts, scrub2);
     if (!rows) return { ...current, code: 3 };
     if (action === "observe") return current;
     const { rows: previous, ...before } = sample(root, opts.before, { ...opts, revision: opts["before-revision"] }, scrub2);
     if (!previous) return { before, current, code: 3 };
+    const changed = { revision: 0, configDigest: 0, dependencyDigest: 0 };
+    let timed = 0;
+    let durationDelta = 0;
     let paired = 0;
     let recovered = 0;
     let regressed = 0;
     for (const [id, row] of rows) {
       const prior = previous.get(id);
       if (!prior || prior.service !== row.service || prior.outcome === "unknown" || row.outcome === "unknown") continue;
+      if (crossEnvironment && (!row.environment || !prior.environment || row.environment === prior.environment || !row.service || !row.inputDigest)) continue;
+      if (row.inputDigest !== prior.inputDigest) continue;
+      for (const key of Object.keys(changed)) {
+        if (row[key] && prior[key] && row[key] !== prior[key]) changed[key]++;
+      }
+      if (row.durationMs !== void 0 && prior.durationMs !== void 0) {
+        durationDelta += row.durationMs - prior.durationMs;
+        timed++;
+      }
       paired++;
       if (row.outcome !== prior.outcome) {
         if (row.outcome === "success") recovered++;
@@ -641,8 +675,21 @@ function runtime(root, action, opts, scrub2) {
       }
     }
     const comparable = before.status === "observed" && current.status === "observed" && paired === rows.size && paired === previous.size;
-    const verifiedRecovery = comparable && recovered > 0 && !current.outcomes.failure && before.revision === "match" && current.revision === "match" && opts["before-revision"] !== opts.revision && [...rows.values()].every((row) => row.environment && row.service);
-    return { before, current, paired, recovered, regressed, comparable, verifiedRecovery };
+    const verifiedRecovery = !crossEnvironment && comparable && recovered > 0 && !current.outcomes.failure && before.revision === "match" && current.revision === "match" && opts["before-revision"] !== opts.revision && [...rows.values()].every((row) => row.environment && row.service);
+    return {
+      before,
+      current,
+      paired,
+      recovered,
+      regressed,
+      comparable,
+      verifiedRecovery,
+      unpairedBefore: previous.size - paired,
+      unpairedCurrent: rows.size - paired,
+      changed,
+      timed,
+      meanDurationDeltaMs: timed ? durationDelta / timed : null
+    };
   } catch (error) {
     if (error.exitCode) throw error;
     const status = error.code === "EACCES" ? "denied" : "failed";
@@ -802,7 +849,7 @@ var Sanitizer = class {
 // craft-super-code/scripts/craft-diagnose.mjs
 import fs7 from "node:fs";
 import path6 from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomUUID as randomUUID2 } from "node:crypto";
 
 // ../craft-common/craft-common-base/dist/craft-config.js
 import { existsSync, readFileSync } from "node:fs";
@@ -1212,7 +1259,7 @@ function environment(root) {
 }
 runTool("diagnose", ["log", "logs", "pid", "before-port", "before-revision", "port", "path", "container", "timeout-ms", "before", "total", "revision", "text", "id", "evidence", "error"], [], ({ root, args, opts }) => {
   const [cmd, action] = args;
-  if (opts.help) return { text: "craft-diagnose env | runtime local [--pid PID] | runtime observe [--log FILE] [--revision SHA] [--total N] | runtime compare --before FILE --log FILE [--before-revision OLD --revision NEW] | runtime replay --before-port A --before-revision OLD --port B --revision NEW | runtime trace [--log FILE] [--evidence METRICS] [--logs LOGS] | runtime http|port --port N [--path /health] | runtime container --container ID | analyze [--log FILE] | hypothesis add|list|confirm|reject|clear --task-id ID" };
+  if (opts.help) return { text: "craft-diagnose env | runtime local [--pid PID] | runtime observe [--log FILE] [--revision SHA] [--total N] | runtime environments --before FILE --log FILE | runtime compare --before FILE --log FILE [--before-revision OLD --revision NEW] | runtime replay --before-port A --before-revision OLD --port B --revision NEW | runtime trace [--log FILE] [--evidence METRICS] [--logs LOGS] | runtime http|port --port N [--path /health] | runtime container --container ID | analyze [--log FILE] | hypothesis add|list|confirm|reject|clear --task-id ID" };
   if (cmd === "env") return environment(root);
   if (cmd === "runtime") return runtime(root, action, opts, scrub);
   const taskId = opts["task-id"] || readTaskState(root).taskId;
@@ -1235,7 +1282,7 @@ runTool("diagnose", ["log", "logs", "pid", "before-port", "before-revision", "po
     if (action === "list") return { hypotheses };
     if (action === "add") {
       requireInput(opts.text?.trim(), "--text required");
-      hypotheses.push({ taskId, id: randomUUID(), text: scrub.text(opts.text), errorSig: scrub.text(opts.error ?? "diagnose"), status: "open" });
+      hypotheses.push({ taskId, id: randomUUID2(), text: scrub.text(opts.text), errorSig: scrub.text(opts.error ?? "diagnose"), status: "open" });
     } else if (action === "clear") hypotheses.length = 0;
     else {
       const row = hypotheses.find((h) => h.id === opts.id);
@@ -1243,7 +1290,7 @@ runTool("diagnose", ["log", "logs", "pid", "before-port", "before-revision", "po
       row.status = action === "confirm" ? "confirmed" : "rejected";
       row.evidence = scrub.text(opts.evidence);
     }
-    const tmp = file + "." + randomUUID();
+    const tmp = file + "." + randomUUID2();
     fs7.writeFileSync(tmp, JSON.stringify({ hypotheses }), { mode: 384, flag: "wx" });
     fs7.renameSync(tmp, file);
     return { hypotheses };

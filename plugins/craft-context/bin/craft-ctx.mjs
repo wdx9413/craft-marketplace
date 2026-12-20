@@ -15,6 +15,7 @@ function taskHash(root, taskId, group) {
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
+import { randomUUID } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -84,6 +85,7 @@ function recordTrace(input, options = {}) {
   const now = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event = {
+    eventId: randomUUID(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now.toISOString(),
     plugin: input.plugin,
@@ -2667,6 +2669,43 @@ var CraftContextStore = class {
       message: `${action === "supersede" ? "SUPERSEDED" : "CREATED"} | ${created.id}@r1 [${created.trustState}] | ${created.summary}`
     };
   }
+  // Each current-revision task contributes at most one outcome. Failure takes
+  // precedence over a later successful retry so the original cost remains visible.
+  effect(id) {
+    const revision = this.findEntryAcrossTiers(id)?.entry.revision;
+    if (!revision) return;
+    const events = this.readLocalEvents();
+    const revoked = new Set(events.map((e) => e.revokedEventId));
+    const displayed = /* @__PURE__ */ new Set();
+    const uses = /* @__PURE__ */ new Map();
+    const adopted = /* @__PURE__ */ new Set();
+    const successful = /* @__PURE__ */ new Set();
+    const failed = /* @__PURE__ */ new Set();
+    for (const event of events) {
+      const { taskId, useId } = event;
+      if (!taskId || revoked.has(event.eventId)) continue;
+      if (event.entries?.some((ref) => ref.id === id && ref.revision === revision)) displayed.add(taskId);
+      if (event.entryId !== id || event.revision !== revision || !useId) continue;
+      if (event.type === "use" && event.actionId) {
+        uses.set(useId, taskId);
+        adopted.add(taskId);
+      }
+      if (event.type !== "feedback" || uses.get(useId) !== taskId || !event.evidenceId) continue;
+      if (event.outcome === "fail" || event.outcome === "misleading") {
+        failed.add(taskId);
+        successful.delete(taskId);
+      }
+      if (event.outcome === "hit" && !failed.has(taskId)) successful.add(taskId);
+    }
+    return {
+      revision,
+      displayed: displayed.size,
+      adopted: adopted.size,
+      successful: successful.size,
+      failed: failed.size,
+      unknown: adopted.size - successful.size - failed.size
+    };
+  }
   /** Apply feedback bound to a prior `use` event ID. */
   feedbackFromUse(useId, outcome, nowIso = (/* @__PURE__ */ new Date()).toISOString(), options = {}) {
     const useEv = this.readLocalEvents().find((e) => e.type === "use" && e.useId === useId);
@@ -3023,11 +3062,21 @@ var CraftContextStore = class {
     const currentRev = current.revision ?? 1;
     const targetRev = options.revision ?? currentRev;
     const outcome = options.counterExample?.trim() ? "misleading" : reportedOutcome;
+    const taskFailure = outcome === "fail" && Boolean(options.taskId);
+    if (taskFailure && !options.evidenceId?.trim()) {
+      return {
+        ok: true,
+        skipped: true,
+        entry: current,
+        demoted: false,
+        message: "FEEDBACK | provide task failure evidence before scoring"
+      };
+    }
     if (options.evidenceId) {
       const events = this.readLocalEvents();
       const revokedIds = new Set(events.filter((e) => e.type === "revoke" && e.revokedEventId).map((e) => e.revokedEventId));
       const duplicate = events.some(
-        (e) => e.type === "feedback" && !revokedIds.has(e.eventId) && e.entryId === current.id && (e.revision ?? 1) === targetRev && (e.taskId ?? "") === (options.taskId ?? "") && e.evidenceId === options.evidenceId && (outcome !== "misleading" || e.outcome === "misleading")
+        (e) => e.type === "feedback" && !revokedIds.has(e.eventId) && e.entryId === current.id && (e.revision ?? 1) === targetRev && (e.taskId ?? "") === (options.taskId ?? "") && (taskFailure ? e.outcome === "fail" : e.evidenceId === options.evidenceId) && (outcome !== "misleading" || e.outcome === "misleading")
       );
       const repeatedHit = outcome === "hit" && !options.counterExample && current.evidenceRefs?.some((ref) => ref.evidenceId === options.evidenceId || options.taskId && ref.taskId === options.taskId);
       if (duplicate || repeatedHit) {
@@ -4394,7 +4443,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: "Usage: craft-ctx <search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|history|revoke|forget|check|maintain|migrate|migrate-project|learn|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]"
+      output: "Usage: craft-ctx <search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]"
     };
   }
   let root = defaultRoot;
@@ -4828,6 +4877,10 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
         lines.push(`    -> ${c.suggestedCommand}`);
       }
       return { exitCode: 0, output: lines.join("\n") };
+    }
+    if (cmd === "effect") {
+      const result = store.effect(id || positional[0]);
+      return result ? { exitCode: 0, output: JSON.stringify(result) } : { exitCode: 1, output: "Unknown entry" };
     }
     if (cmd === "history") {
       const histId = id || positional[0] || "";

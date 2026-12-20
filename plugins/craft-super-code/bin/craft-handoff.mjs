@@ -872,7 +872,7 @@ function accept(env, ticket, cwd, owner, host) {
 }
 
 // craft-super-code/scripts/craft-handoff.mjs
-import { randomUUID as randomUUID3 } from "node:crypto";
+import { randomUUID as randomUUID4 } from "node:crypto";
 import { spawnSync as spawnSync4 } from "node:child_process";
 import fs11 from "node:fs";
 import path11 from "node:path";
@@ -888,6 +888,7 @@ function taskHash(root, taskId, group) {
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
+import { randomUUID as randomUUID3 } from "node:crypto";
 import fs7 from "node:fs";
 import os2 from "node:os";
 import path7 from "node:path";
@@ -957,6 +958,7 @@ function recordTrace(input, options = {}) {
   const now2 = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event2 = {
+    eventId: randomUUID3(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now2.toISOString(),
     plugin: input.plugin,
@@ -1762,7 +1764,7 @@ async function runRollover(options, deps = {}) {
   for (const name of options.repos || []) roots.push(path11.resolve(root, name));
   const repositories = options.dryRun ? [] : inventory(roots, sourceSession);
   const scope = digest(JSON.stringify([workspaceRoot, activeRoot, taskId, state.taskId, sourceSession])).slice(0, 24);
-  const ticket = randomUUID3();
+  const ticket = randomUUID4();
   const relPath = `.scratch/super-code-handoff/${scope}/${ticket}.md`;
   const promptText = buildRolloverPrompt(relPath, sourceSession) + `
 \u5148\u53EA\u8BFB\u68C0\u67E5\u3002\u4F7F\u7528 craft-rollover \u5728\u539F\u5DE5\u4F5C\u533A\u6267\u884C craft-handoff.mjs rollover --accept ${ticket} --from-session \u65B0\u4F1A\u8BDD\u5B9E\u9645ID --json\u3002\u6210\u529F\u540E\u6309\u8FD4\u56DE\u7684 activeRoot \u548C repositories \u590D\u6838\u5E76\u7EE7\u7EED\uFF0C\u5931\u8D25\u505C\u6B62\u5199\u5165\u3002\u4EA4\u63A5\u4E0D\u589E\u52A0\u6388\u6743\u3002`;

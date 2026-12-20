@@ -20,6 +20,7 @@ function empty() {
     measured: 0,
     billedTasks: 0,
     billedMicros: 0,
+    duplicateRequests: 0,
     requests: /* @__PURE__ */ new Map(),
     legacy: 0,
     disputed: false,
@@ -62,6 +63,7 @@ function summarize(bucket, incomplete) {
 function outcomes(directories) {
   const roots = new Set(directories.map((dir) => fs.realpathSync(dir)));
   const total = empty();
+  let copiedTasks = 0;
   const copies = /* @__PURE__ */ new Set();
   const months = /* @__PURE__ */ new Map();
   let undated = 0;
@@ -95,7 +97,10 @@ function outcomes(directories) {
         const items = billed ? checkedCharges(row.usage.charges, row.usage.matched, micros) : null;
         if (items) {
           const copy = JSON.stringify([entry.name, plan, row]);
-          if (copies.has(copy)) continue;
+          if (copies.has(copy)) {
+            copiedTasks++;
+            continue;
+          }
           copies.add(copy);
         }
         const mode = ["manual", "auto"].includes(row.mode) ? row.mode : "unknown";
@@ -125,6 +130,7 @@ function outcomes(directories) {
                   bucket.requests.set(id, amount);
                   bucket.billedMicros += amount;
                 } else if (known !== amount) bucket.disputed = true;
+                else bucket.duplicateRequests++;
               }
             } else if (row.usage.charges === void 0) {
               bucket.legacy++;
@@ -159,10 +165,25 @@ function outcomes(directories) {
   return {
     advisory: true,
     incomplete,
+    copiedTasks,
+    disputed: total.disputed,
     ...summarize(total, incomplete),
     undated,
     trend: [...months.keys()].sort().map((month) => ({ month, ...summarize(months.get(month), incomplete) })),
     groups: [...groups].map(([cohort, values]) => ({ cohort, ...summarize(values, incomplete) }))
+  };
+}
+function billing(report) {
+  const { tasks, billedTasks, uniqueRequests, duplicateRequests } = report;
+  const { billedMicros, copiedTasks, disputed } = report;
+  const complete = !report.incomplete && tasks > 0 && billedTasks === tasks && uniqueRequests !== null && billedMicros !== null;
+  return {
+    complete,
+    copiedTasks,
+    disputed,
+    uniqueRequests: complete ? uniqueRequests : null,
+    duplicateRequests: complete ? duplicateRequests : null,
+    actualUsd: complete ? billedMicros / 1e6 : null
   };
 }
 
@@ -1346,6 +1367,7 @@ function taskHash(root, taskId, group) {
 }
 function collectSignals(root, taskId, dirs, providers, now, usage, group) {
   const task = taskHash(root, taskId, group);
+  const seen = /* @__PURE__ */ new Map();
   const signals = {};
   const summary = { task_hash: task, advisory: true, windowDays: 7, incomplete: false, signals };
   let config;
@@ -1396,6 +1418,16 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group) {
             const age = now - Date.parse(event.at);
             if (event.schema !== "craft.trace.v1" || m?.task_hash !== task || !(age >= 0 && age <= 7 * day))
               continue;
+            if (typeof event.eventId === "string") {
+              const key = JSON.stringify([event.plugin, event.eventId]);
+              const previous = seen.get(key);
+              if (previous !== void 0) {
+                if (previous !== line)
+                  summary.incomplete = true;
+                continue;
+              }
+              seen.set(key, line);
+            }
             switch (event.plugin) {
               case "craft-context":
                 if (event.cmd === "hook-recall")
@@ -1441,6 +1473,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group) {
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
+import { randomUUID } from "node:crypto";
 import fs5 from "node:fs";
 import os2 from "node:os";
 import path5 from "node:path";
@@ -1521,6 +1554,8 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
   let toolCalls = 0;
   let repeatedInjections = 0;
   let repeatedCalls = 0;
+  let repeatedDelegations = 0;
+  let expansionRequests = 0;
   let repeatedReads = 0;
   let repeatedSearches = 0;
   let repeatedOutputs = 0;
@@ -1542,8 +1577,10 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
       unattributedFailures += calls.get(id)?.matchedFailures ?? 0;
       calls.set(id, calls.has(id) ? null : { fingerprint, agent, matchedFailures: 0 });
     }
+    if (/^(?:exec_command|bash|shell|run_command)$/iu.test(name) && /\bcraft-slim(?:\.mjs)?\s+[^\n]{0,256}--expand\b/u.test(JSON.stringify(input))) expansionRequests++;
     if (name && input && repeated("call", [name, input])) {
       repeatedCalls++;
+      if (agent) repeatedDelegations++;
       if (/^(read|read_file|readfile)$/i.test(name)) repeatedReads++;
       if (/^(grep|search|glob|web_search|search_file)$/i.test(name)) repeatedSearches++;
     }
@@ -1752,6 +1789,8 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
     }
   }
   const recommendations = [];
+  if (repeatedDelegations) recommendations.push(`${repeatedDelegations} repeated delegation requests. Compare the earlier agent evidence before dispatch.`);
+  if (expansionRequests > 1) recommendations.push(`${expansionRequests} Slim expansion requests. Check omitted evidence and widen the initial selection.`);
   if (repeatedFailures) recommendations.push(repeatedFailures + " identical failed retries. Check prerequisites before retrying.");
   if (subagentResults.unused) recommendations.push(subagentResults.unused + " explicitly unused agent results. Review delegation scope.");
   if (repeatedInjections) recommendations.push(repeatedInjections + " repeated context injections. Check duplicate hooks.");
@@ -1790,6 +1829,8 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
     repeatedInjections,
     repeatedCalls,
     repeatedReads,
+    repeatedDelegations,
+    expansionRequests,
     repeatedSearches,
     repeatedOutputs,
     repeatedChars,
@@ -2394,9 +2435,10 @@ function fmtTokens(t) {
   return parts.join(" ");
 }
 async function runCraftUsage(argv, env = process.env) {
-  if (argv[0] === "outcomes") {
+  if (argv[0] === "outcomes" || argv[0] === "billing") {
     try {
-      return { exitCode: 0, output: JSON.stringify(outcomes(argv.length > 1 ? argv.slice(1) : [process.cwd()])) };
+      const report = outcomes(argv.length > 1 ? argv.slice(1) : [process.cwd()]);
+      return { exitCode: 0, output: JSON.stringify(argv[0] === "billing" ? billing(report) : report) };
     } catch {
       return { exitCode: 2, output: "Cannot inspect selected delivery histories" };
     }

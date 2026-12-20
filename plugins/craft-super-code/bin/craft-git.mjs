@@ -1425,6 +1425,7 @@ function taskHash(root, taskId, group) {
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
+import { randomUUID as randomUUID3 } from "node:crypto";
 import fs7 from "node:fs";
 import os2 from "node:os";
 import path7 from "node:path";
@@ -1494,6 +1495,7 @@ function recordTrace(input, options = {}) {
   const now2 = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event2 = {
+    eventId: randomUUID3(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now2.toISOString(),
     plugin: input.plugin,

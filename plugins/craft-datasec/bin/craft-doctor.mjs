@@ -39,6 +39,7 @@ function taskHash(root, taskId, group) {
 }
 function collectSignals(root, taskId, dirs, providers, now, usage, group) {
   const task2 = taskHash(root, taskId, group);
+  const seen = /* @__PURE__ */ new Map();
   const signals = {};
   const summary = { task_hash: task2, advisory: true, windowDays: 7, incomplete: false, signals };
   let config;
@@ -83,6 +84,15 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group) {
             const m = event.metrics;
             const age = now - Date.parse(event.at);
             if (event.schema !== "craft.trace.v1" || m?.task_hash !== task2 || !(age >= 0 && age <= 7 * day)) continue;
+            if (typeof event.eventId === "string") {
+              const key = JSON.stringify([event.plugin, event.eventId]);
+              const previous = seen.get(key);
+              if (previous !== void 0) {
+                if (previous !== line) summary.incomplete = true;
+                continue;
+              }
+              seen.set(key, line);
+            }
             switch (event.plugin) {
               case "craft-context":
                 if (event.cmd === "hook-recall") add("recall", "displayed", m.displayed_count);
@@ -124,6 +134,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group) {
 }
 
 // ../craft-common/craft-common-base/src/trace.ts
+import { randomUUID } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
