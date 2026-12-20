@@ -1492,6 +1492,7 @@ function readTraces(options = {}) {
   const { primaryDir, fallbackDir } = resolveTraceDirs(options);
   const dirs = fallbackDir && fallbackDir !== primaryDir ? [primaryDir, fallbackDir] : [primaryDir];
   const events = [];
+  const seen = /* @__PURE__ */ new Set();
   for (const dir of dirs) {
     let files;
     try {
@@ -1518,6 +1519,12 @@ function readTraces(options = {}) {
             continue;
           if (options.plugin && options.plugin !== "all" && parsed.plugin !== options.plugin)
             continue;
+          if (typeof parsed.eventId === "string") {
+            const key = JSON.stringify([parsed.plugin, parsed.eventId]);
+            if (seen.has(key))
+              continue;
+            seen.add(key);
+          }
           events.push(parsed);
         } catch {
         }
