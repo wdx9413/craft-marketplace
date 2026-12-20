@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
-test('Super Code owns the Doctor command and inspects every released plugin', () => {
+test('all plugins embed the same Doctor with a single registered command', () => {
   const release = JSON.parse(readFileSync('release.json', 'utf8'));
   const roots = release.components.map(name => path.join('plugins', name));
   const owners = roots.filter(root => {
@@ -13,6 +13,10 @@ test('Super Code owns the Doctor command and inspects every released plugin', ()
   });
   assert.deepEqual(owners, [path.join('plugins', 'craft-super-code')]);
   const entry = path.join(owners[0], 'bin/craft-doctor.mjs');
+  const shared = readFileSync(entry);
+  for (const root of roots) {
+    assert.deepEqual(readFileSync(path.join(root, 'bin/craft-doctor.mjs')), shared);
+  }
   for (const host of ['codex', 'claude']) {
     const result = JSON.parse(execFileSync(process.execPath, [entry, host, ...roots], {
       encoding: 'utf8', env: { CRAFT_TRACE: 'off' },
