@@ -588,6 +588,77 @@ var primitives = /* @__PURE__ */ new Map([
   ["Integer", "integer"],
   ["int", "integer"]
 ]);
+function typeRisk(memberType, key, after, removed) {
+  if (removed.has(key)) return "removed";
+  const expected = primitives.get(memberType);
+  const provider = after.get(key);
+  if (!expected || !provider) return "unknown";
+  const compatible = expected === provider.type || expected === "number" && provider.type === "integer";
+  return compatible ? "shape-match" : "type-mismatch";
+}
+function namedBindings(files, fields2, after, removed, limit) {
+  const result = /* @__PURE__ */ new Map();
+  const unresolved = [];
+  if (!fields2.size) return { result, unresolved };
+  const types = /* @__PURE__ */ new Map();
+  for (const file of files) {
+    if (!/^[cm]?tsx?$/u.test(file.language)) continue;
+    const declarations = /^(?:export\s+)?(?:interface\s+(\w+)|type\s+(\w+)\s*=)\s*\{([^{}]*)\}/gmu;
+    let line = 1;
+    let offset = 0;
+    for (const match of file.content.matchAll(declarations)) {
+      const name = match[1] || match[2];
+      if (types.has(name)) {
+        types.set(name, null);
+        continue;
+      }
+      const members = /* @__PURE__ */ new Map();
+      types.set(name, members);
+      const start = match.index + match[0].indexOf("{") + 1;
+      line += file.content.slice(offset, start).split("\n").length - 1;
+      offset = start;
+      for (const [index, row] of match[3].split("\n").entries()) {
+        for (const part of row.split(/[;,]/u)) {
+          const member = /^\s*(["']?)([\w-]+)\1(\??)\s*:\s*(\w+)\s*$/u.exec(part);
+          if (!member) continue;
+          const wire = member[2];
+          members.set(wire, {
+            member: wire,
+            wire,
+            memberType: member[4],
+            optional: Boolean(member[3]),
+            path: file.path,
+            digest: file.digest,
+            line: line + index
+          });
+        }
+      }
+    }
+  }
+  for (const field of fields2) {
+    const [root, ...keys] = field.split(".");
+    let owner = root;
+    let leaf;
+    const sources = [];
+    for (const key of keys) {
+      leaf = types.get(owner)?.get(key);
+      if (!leaf) break;
+      owner = leaf.memberType;
+      sources.push({ path: leaf.path, digest: leaf.digest, line: leaf.line });
+    }
+    if (!leaf) {
+      unresolved.push(field);
+      continue;
+    }
+    const bindings = result.get(leaf.path) ?? [];
+    if (bindings.length <= limit) {
+      const risk = typeRisk(leaf.memberType, field, after, removed);
+      bindings.push({ ...leaf, field, sources, risk });
+    }
+    result.set(leaf.path, bindings);
+  }
+  return { result, unresolved };
+}
 function consumerBindings(entry, affected, after, removed, limit) {
   const bindings = [];
   const go = entry.language === "go";
@@ -621,15 +692,7 @@ function consumerBindings(entry, affected, after, removed, limit) {
     const wire = go ? match[3] : match[4] || match[1];
     if (!affected.has(wire)) continue;
     const memberType = go ? match[2] : match[3];
-    const expected = primitives.get(memberType);
-    const key = `root.${wire}`;
-    const provider = after.get(key);
-    let risk = "unknown";
-    if (removed.has(key)) risk = "removed";
-    else if (expected && provider) {
-      const compatible = expected === provider.type || expected === "number" && provider.type === "integer";
-      risk = compatible ? "shape-match" : "type-mismatch";
-    }
+    const risk = typeRisk(memberType, `root.${wire}`, after, removed);
     const optional = Boolean(go ? match[4] : match[2]);
     bindings.push({ line, member: match[1], wire, memberType, optional, risk });
     if (bindings.length > limit) break;
@@ -975,28 +1038,40 @@ function compareContract(root, file, base, peers, limit = 50) {
     for (const [field, next] of after) {
       if (next.required && !before.has(field)) changes.push({ field, name: next.name, issue: "new-required" });
     }
-    const affected = new Set(changes.map((change) => change.name));
+    const nested = new Set(changes.map((change) => change.field).filter((key) => /^(?!root\.)\w+(?:\.[\w-]+){2,}$/u.test(key)));
+    const affected = new Set(changes.filter((change) => !nested.has(change.field)).map((change) => change.name));
     const removed = new Set(changes.filter((item) => item.issue === "removed").map((item) => item.field));
     const consumers = peers.map((peer) => {
       const files = repositoryFiles(peer);
+      const { result: named, unresolved: missing } = namedBindings(files.files, nested, after, removed, limit);
       const matches = [];
-      let truncated = false;
+      let truncated = missing.length > limit;
       for (const entry of files.files) {
         const names = /* @__PURE__ */ new Set();
         for (const token of entry.content.matchAll(/\w+/g)) if (affected.has(token[0])) names.add(token[0]);
         for (const [, , wire] of entry.content.matchAll(/(["'])(\w+(?:-\w+)+)(?:,omitempty)?\1/gu)) {
           if (affected.has(wire)) names.add(wire);
         }
+        const resolved = named.get(entry.path) ?? [];
+        for (const binding of resolved) names.add(binding.wire);
         if (names.size > limit) truncated = true;
         if (names.size) {
-          const bindings = matches.length < limit ? consumerBindings(entry, affected, after, removed, limit) : [];
+          const bindings = matches.length < limit ? [...resolved, ...consumerBindings(entry, affected, after, removed, limit)] : [];
           if (bindings.length > limit) truncated = true;
           const affectedFields = [...names].slice(0, limit);
           matches.push({ path: entry.path, fields: affectedFields, bindings: bindings.slice(0, limit) });
         }
       }
       const tests = matches.filter((item) => /(?:^|\/)(?:tests?\/|test[-_])|[.-](?:test|spec)\./iu.test(item.path));
-      return { peer: files.root, tests: tests.slice(0, limit).map((item) => item.path), state: files.state, omitted: files.omitted, candidates: matches.slice(0, limit), truncated: truncated || matches.length > limit };
+      return {
+        peer: files.root,
+        tests: tests.slice(0, limit).map((item) => item.path),
+        state: files.state,
+        omitted: files.omitted,
+        unresolvedNamedFields: missing.slice(0, limit),
+        candidates: matches.slice(0, limit),
+        truncated: truncated || matches.length > limit
+      };
     });
     return {
       status: "partial",

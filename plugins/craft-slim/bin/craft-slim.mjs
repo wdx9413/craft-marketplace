@@ -1,5 +1,39 @@
 #!/usr/bin/env node
 
+// craft-datasec/structured.ts
+function opaqueAttachments(payload) {
+  let remaining = 4096;
+  function inspect(value, depth) {
+    if (--remaining < 0 || depth > 24) return true;
+    if (typeof value === "string") return /\bdata:(?:(?:image|audio|video)\/|application\/(?:pdf|octet-stream)|[^,\s]{0,128};base64,)/iu.test(value);
+    if (!value || typeof value !== "object") return false;
+    const envelope = value;
+    if (typeof envelope.type === "string" && /^(?:(?:input|output)_)?(?:image|audio|video|document|file|image_url|base64)$/iu.test(envelope.type) && ["data", "source", "url", "file_id", "file_url", "image_url", "bytes"].some((key) => key in envelope)) return true;
+    const mime = envelope.mimeType ?? envelope.mime_type;
+    if (typeof mime === "string" && /^(?:(?:audio|video|image)\/|application\/(?:pdf|octet-stream))/iu.test(mime) && ["bytes", "data", "blob", "base64"].some((key) => key in envelope)) return true;
+    if ("blob" in envelope && ("mimeType" in envelope || "uri" in envelope)) return true;
+    for (const key of Object.keys(envelope)) {
+      const child = envelope[key];
+      if (/^(?:attachments?|image_url|input_audio|file_data|fileData|inlineData|inline_data)$/iu.test(key) || depth === 0 && ["images", "files"].includes(key)) {
+        if (child != null && (!Array.isArray(child) || child.length)) return true;
+      }
+      if (inspect(child, depth + 1)) return true;
+    }
+    return false;
+  }
+  return payload.tool_name === "view_image" || inspect(payload, 0);
+}
+function inspectStructured(raw, scan) {
+  function decode(text, depth) {
+    if (!/^\s*[[{"]/u.test(text)) return text;
+    if (depth > 4) throw Error("Nested encoding limit");
+    return JSON.parse(text, (_, value) => typeof value === "string" ? decode(value, depth + 1) : value);
+  }
+  const content = decode(raw, 0);
+  if (opaqueAttachments({ content })) throw new Error("Opaque content");
+  scan.value(content);
+}
+
 // craft-datasec/rules.ts
 var TOKEN_PREFIX = `${"CRAFT"}_${"DATASEC"}_`;
 var EMAIL_LOCAL_MAX = 64;
@@ -654,6 +688,44 @@ function persistRawLog(root, fileName, clean, options = {}) {
     rawTruncated
   };
 }
+function safeRecords(input, scan) {
+  if (!/[{[]|data:/iu.test(input)) return input;
+  const lines = input.split("\n");
+  const output = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    let start = line.search(/\{\s*"|\[\s*\{|"\s*[[{]\\/u);
+    if (start < 0 && /\{\s*$/u.test(line)) {
+      let next = i + 1;
+      while (next < lines.length && !lines[next].trim()) next++;
+      if (/^\s*"(?:[^"\\]|\\.)*"\s*:/u.test(lines[next])) start = line.lastIndexOf("{");
+    }
+    if (start < 0) {
+      output.push(opaqueAttachments({ content: line }) ? "[REDACTED]" : line);
+      continue;
+    }
+    let record = line;
+    if (/[[{,:]\s*$/u.test(line)) {
+      let depth = 0;
+      const begin = i;
+      do {
+        const chunk = lines[i].replace(/"(?:\\.|[^"\\])*"/gu, "");
+        depth += chunk.split(/[[{]/u).length - chunk.split(/[\]}]/u).length;
+        if (depth > 0 && i + 1 < lines.length) i++;
+        else break;
+      } while (depth > 0);
+      record = lines.slice(begin, i + 1).join("\n");
+    }
+    const prior = scan.count;
+    try {
+      inspectStructured(record.slice(start).replace(/,\s*$/u, ""), scan);
+      output.push(scan.count === prior && !opaqueAttachments({ content: record }) ? record : "[REDACTED]");
+    } catch {
+      output.push("[REDACTED]");
+    }
+  }
+  return output.join("\n");
+}
 function readSlimLog(root, ref) {
   const name = path3.basename(ref);
   const dir = path3.join(root, ".craft/tmp/slim");
@@ -664,7 +736,7 @@ function readSlimLog(root, ref) {
   const value = fs3.readFileSync(file, "utf8");
   const scan = new Sanitizer(DEFAULT_RULES, () => "");
   scan.text(value);
-  if (scan.count || value.includes("[CRAFT_")) throw new Error("Unsafe log");
+  if (scan.count || value.includes("[CRAFT_") || safeRecords(value, scan) !== value) throw new Error("Unsafe log");
   return value;
 }
 function expandLog(args) {
@@ -702,8 +774,11 @@ function compressOutput(rawText, options = {}) {
   const scan = new Sanitizer(DEFAULT_RULES, () => "[REDACTED]");
   const input = stripAnsi(rawText);
   let clean;
+  let inspected;
   try {
-    clean = scan.text(input);
+    if (input.length > MAX_SCAN_CHARS) throw new Error("Oversized output");
+    inspected = safeRecords(input, scan);
+    clean = scan.text(inspected);
   } catch {
     return { text: "[craft-slim] Output withheld: sensitivity scan failed", compressed: false, rawPath: null };
   }
@@ -719,7 +794,7 @@ function compressOutput(rawText, options = {}) {
     task_hash: createHash2("sha256").update(JSON.stringify([path3.resolve(root), taskId])).digest("hex").slice(0, 24)
   } : {};
   const cacheParents = [".craft", ".craft/tmp", ".craft/tmp/slim"];
-  const saveRaw = options.saveRaw !== false && scan.count === 0 && !clean.includes("[CRAFT_") && cacheParents.every((parent) => !fs3.lstatSync(path3.join(root, parent), { throwIfNoEntry: false })?.isSymbolicLink());
+  const saveRaw = options.saveRaw !== false && inspected === input && scan.count === 0 && !clean.includes("[CRAFT_") && cacheParents.every((parent) => !fs3.lstatSync(path3.join(root, parent), { throwIfNoEntry: false })?.isSymbolicLink());
   const lines = clean.split(/\r?\n/u);
   const intent = (options.env ?? process.env).CRAFT_SLIM_INTENT;
   const hint = (/* @__PURE__ */ new Map([["review", "diff"], ["diagnose", "log"], ["search", "grep"]])).get(intent);

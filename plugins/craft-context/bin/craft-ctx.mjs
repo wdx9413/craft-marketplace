@@ -1829,6 +1829,7 @@ var CraftContextStore = class {
         ...meta.memory_task ? { memoryTask: meta.memory_task } : {},
         ...meta.expires_at ? { expiresAt: meta.expires_at } : {},
         ...meta.worktree_path ? { worktreePath: JSON.parse(meta.worktree_path) } : {},
+        ...meta.relations ? { relations: JSON.parse(meta.relations) } : {},
         ...meta.source_digest ? { sourceDigest: meta.source_digest } : {},
         ...meta.target_path ? { targetPath: meta.target_path } : {},
         ...meta.scenario_key ? { scenarioKey: meta.scenario_key } : {},
@@ -1902,6 +1903,7 @@ var CraftContextStore = class {
       ...norm.memoryTask ? [`memory_task: ${norm.memoryTask}`] : [],
       ...norm.expiresAt ? [`expires_at: ${norm.expiresAt}`] : [],
       ...norm.worktreePath && norm.scopeTier === "local" ? [`worktree_path: ${JSON.stringify(norm.worktreePath)}`] : [],
+      ...norm.relations?.length ? [`relations: ${JSON.stringify(norm.relations)}`] : [],
       ...norm.sourceDigest ? [`source_digest: ${norm.sourceDigest}`] : [],
       ...norm.targetPath ? [`target_path: ${norm.targetPath}`] : [],
       ...norm.scenarioKey ? [`scenario_key: ${norm.scenarioKey}`] : [],
@@ -1924,6 +1926,37 @@ var CraftContextStore = class {
       }
     }
     return null;
+  }
+  /** Cache only during a single operation. A pending node blocks dependency cycles. */
+  sourceCheck(entries) {
+    const sources = new Map(entries.map((entry) => [entry.id, entry]));
+    const checked = /* @__PURE__ */ new Map();
+    const check = (entry, depth = 0) => {
+      if (depth > 64) return entry.id;
+      if (checked.has(entry.id)) return checked.get(entry.id);
+      checked.set(entry.id, entry.id);
+      if (entry.worktreePath && path5.resolve(this.repoRoot, entry.worktreePath) !== this.repoRoot) return entry.id;
+      if (entry.sourceDigest && entry.targetPath && sourceDigest(this.repoRoot, entry.targetPath) !== entry.sourceDigest) return entry.id;
+      for (const relation of entry.relations ?? []) {
+        if (relation.kind !== "derives_from") continue;
+        const source = sources.get(relation.targetId);
+        const issue = !source || relation.sourceRevision !== void 0 && source.revision !== relation.sourceRevision ? relation.targetId : check(source, depth + 1);
+        if (issue) {
+          checked.set(entry.id, issue);
+          return issue;
+        }
+      }
+      checked.set(entry.id, null);
+      return null;
+    };
+    return check;
+  }
+  bindSources(relations) {
+    return relations.map((relation) => {
+      if (relation.kind !== "derives_from") return relation;
+      const source = this.findEntryAcrossTiers(relation.targetId);
+      return { ...relation, sourceRevision: source?.entry.revision };
+    });
   }
   loadAllActive(options = {}) {
     const all = [];
@@ -2093,25 +2126,11 @@ var CraftContextStore = class {
     }
     const pinned = (entry) => Number(visibility.get(entry.id + "@" + entry.revision) === "pin");
     scored.sort((a, b) => pinned(b.entry) - pinned(a.entry) || b.score - a.score || a.entry.id.localeCompare(b.entry.id));
-    const sources = new Map(entries.map((entry) => [entry.id, entry]));
-    const checked = /* @__PURE__ */ new Map();
-    const applicable = (entry, depth = 0) => {
-      if (checked.has(entry.id)) return checked.get(entry.id);
-      if (depth > 64) return false;
-      checked.set(entry.id, false);
-      if (entry.sourceDigest && entry.targetPath && ["knowledge", "notes"].includes(entry.member) && sourceDigest(this.repoRoot, entry.targetPath) !== entry.sourceDigest) return false;
-      for (const relation of entry.relations ?? []) {
-        if (relation.kind !== "derives_from") continue;
-        const source = sources.get(relation.targetId);
-        if (!source || !applicable(source, depth + 1)) return false;
-      }
-      checked.set(entry.id, true);
-      return true;
-    };
+    const blockedBy = this.sourceCheck(entries);
     const selected = [];
     for (const candidate of scored.slice(0, limit * 3)) {
       const { entry } = candidate;
-      if (!applicable(entry)) continue;
+      if (blockedBy(entry)) continue;
       selected.push(candidate);
       if (selected.length === limit) break;
     }
@@ -2156,13 +2175,15 @@ var CraftContextStore = class {
     if (!entry) throw new Error("Unknown entry");
     const selected = this.search(query, { ...options, recordRecall: false, previewOnly: true }).items.find((row) => row.entry.id === id);
     const reasons = [];
+    const active = this.loadAllActive(options).entries;
+    const blockedBy = this.sourceCheck(active)(entry);
     if (!selected) {
       if (entry.memoryTask && entry.memoryTask !== options.taskId) reasons.push("different-task");
       if (entry.expiresAt && Date.parse(entry.expiresAt) <= (options.nowMs ?? Date.now())) reasons.push("expired");
-      if (entry.sourceDigest && entry.targetPath && sourceDigest(this.repoRoot, entry.targetPath) !== entry.sourceDigest) {
+      if (blockedBy) {
         reasons.push("source-changed-or-unavailable");
       }
-      if (!this.loadAllActive(options).entries.some((row) => row.id === id)) reasons.push("inactive-or-excluded");
+      if (!active.some((row) => row.id === id)) reasons.push("inactive-or-excluded");
       if (!reasons.length) reasons.push("outside-query-scope-or-rank");
     }
     return {
@@ -2170,6 +2191,7 @@ var CraftContextStore = class {
       revision: entry.revision,
       state: entry.trustState,
       selected: Boolean(selected),
+      blockedBy,
       score: selected?.score ?? null,
       reasons: selected?.hitReason ?? reasons,
       uses: history.uses.filter((event) => event.revision === entry.revision).length,
@@ -2312,14 +2334,15 @@ var CraftContextStore = class {
     const matches = this.readLocalEvents().filter((e) => e.type === "use" && e.taskId === task && typeof e.useId === "string" && createHash7("sha256").update(JSON.stringify(e.useId)).digest("hex") === ref);
     const [event] = matches;
     if (matches.length !== 1 || !event?.entryId || !event.actionId || !Number.isSafeInteger(event.revision) || event.revision < 1 || !(Date.parse(event.at) <= Date.now())) return unavailable;
-    const entries = this.loadAllActive().entries.filter((e) => e.id === event.entryId);
+    const active = this.loadAllActive().entries;
+    const entries = active.filter((e) => e.id === event.entryId);
     const [entry] = entries;
     if (entries.length !== 1 || !entry || entry.memoryTask && entry.memoryTask !== task || entry.expiresAt && !(Date.parse(entry.expiresAt) > Date.now())) return unavailable;
     const current = entry.revision;
     if (current === void 0 || !Number.isSafeInteger(current) || current < event.revision) return unavailable;
     const versions = { adoptedRevision: event.revision, currentRevision: current };
     if (current !== event.revision) return { status: "revision-changed", ...versions };
-    if (entry.sourceDigest && entry.targetPath && sourceDigest(this.repoRoot, entry.targetPath) !== entry.sourceDigest) {
+    if (this.sourceCheck(active)(entry)) {
       return { status: "source-changed-or-unavailable", ...versions };
     }
     return { status: "current", ...versions };
@@ -2336,6 +2359,10 @@ var CraftContextStore = class {
     }
     const revision = input.revision ?? found.entry.revision ?? 1;
     if (revision !== (found.entry.revision ?? 1)) return { ok: false, message: "Entry revision changed" };
+    const active = this.loadAllActive().entries;
+    if (!active.some((row) => row.id === input.id) || this.sourceCheck(active)(found.entry)) {
+      return { ok: false, message: "Entry or source unavailable. Review the dependency chain with explain." };
+    }
     const useId = makeShortId("use", `${input.taskId}|${input.id}|${revision}|${input.actionId}|${nowIso}|${Math.random()}`);
     this.appendLocalEvent({
       eventId: makeShortId("evt", `use|${useId}`),
@@ -2463,6 +2490,10 @@ var CraftContextStore = class {
       const nextRev = currentRev + 1;
       const normTargetPath2 = input.targetPath !== void 0 ? input.targetPath.replace(/\\/gu, "/").replace(/^\.\//u, "") : old.targetPath;
       const sourceHead2 = normTargetPath2 ? readGitHeadShort(this.repoRoot) : void 0;
+      const digest3 = normTargetPath2 && sourceDigest(this.repoRoot, normTargetPath2);
+      if (old.sourceDigest && !digest3 && normTargetPath2 !== old.targetPath) {
+        return { ok: false, status: "rejected", message: "Source file unavailable. Restore or rebind before review." };
+      }
       const mergedEvidence = newEvidenceRef ? [...(old.evidenceRefs ?? []).filter((e) => e.evidenceId !== newEvidenceRef.evidenceId), newEvidenceRef] : old.evidenceRefs;
       const nextCounterExamples = input.counterExample ? [
         ...old.counterExamples ?? [],
@@ -2498,13 +2529,13 @@ var CraftContextStore = class {
         ...input.subjectType !== void 0 ? { subjectType: input.subjectType } : {},
         ...input.targetPath !== void 0 ? { targetPath: normTargetPath2 } : {},
         ...sourceHead2 ? { sourceHead: sourceHead2 } : {},
-        ...normTargetPath2 ? { sourceDigest: sourceDigest(this.repoRoot, normTargetPath2) } : {},
+        ...digest3 ? { sourceDigest: digest3 } : {},
         ...input.branchRef !== void 0 ? { branchRef: input.branchRef.trim() || void 0 } : {},
         ...input.worktreePath !== void 0 ? {
           worktreePath: input.worktreePath.trim() ? path5.resolve(this.repoRoot, input.worktreePath.trim()) : void 0
         } : {},
         ...input.scenarioKey !== void 0 ? { scenarioKey: input.scenarioKey } : {},
-        ...input.relations !== void 0 ? { relations: input.relations } : {}
+        relations: this.bindSources(input.relations ?? old.relations ?? [])
       });
       tierEntries[idx] = updated;
       this.writeNoteFile(updated, redline.formattedBody);
@@ -2582,7 +2613,10 @@ var CraftContextStore = class {
       consecutiveFails: 0,
       updatedAt: nowIso,
       file,
-      ...action === "supersede" && input.targetId ? { supersedes: input.targetId, relations: [...input.relations ?? [], { kind: "supersedes", targetId: input.targetId }] } : input.relations?.length ? { relations: input.relations } : {},
+      ...action === "supersede" && input.targetId ? {
+        supersedes: input.targetId,
+        relations: [...this.bindSources(input.relations ?? []), { kind: "supersedes", targetId: input.targetId }]
+      } : input.relations?.length ? { relations: this.bindSources(input.relations) } : {},
       ...input.subjectType ? { subjectType: input.subjectType } : {},
       ...normTargetPath ? { targetPath: normTargetPath } : {},
       ...sourceHead ? { sourceHead } : {},
@@ -3581,6 +3615,7 @@ var CraftContextStore = class {
     const consistency = this.checkConsistency();
     const gitRepo = isGitRepository(this.repoRoot);
     const currentRepoScope = `repo/${path5.basename(this.repoRoot).toLowerCase()}`;
+    const blockedBy = this.sourceCheck(this.loadAllActive().entries);
     const staleCandidates = [];
     const demotedIds = [];
     const localImpressions = this.computeLocalImpressionCounts();
@@ -3603,7 +3638,8 @@ var CraftContextStore = class {
           candidate = { id: entry.id, scopeTier: tier, reason: "duplicate_summary", detail: `duplicate summary in ${entry.scopeTag}` };
         }
         seenSummaryKeys.add(summaryKey);
-        if (!candidate && tier !== "global" && entry.targetPath) {
+        const inWorktree = !entry.worktreePath || path5.resolve(this.repoRoot, entry.worktreePath) === this.repoRoot;
+        if (!candidate && inWorktree && tier !== "global" && entry.targetPath) {
           const absTarget = path5.resolve(this.repoRoot, entry.targetPath);
           const relCheck = path5.relative(this.repoRoot, absTarget);
           const insideRepo = relCheck !== "" && !relCheck.startsWith("..") && !path5.isAbsolute(relCheck);
@@ -3614,6 +3650,10 @@ var CraftContextStore = class {
               candidate = { id: entry.id, scopeTier: tier, reason: "code_changed", detail: `${entry.targetPath} changed since ${entry.sourceHead}` };
             }
           }
+        }
+        if (!candidate && tier === "local" && inWorktree) {
+          const source = blockedBy(entry);
+          if (source) candidate = { id: entry.id, scopeTier: tier, reason: "code_changed", detail: `Review source ${source}` };
         }
         const belongsToCurrentRepo = tier !== "global" || entry.scopeTag.toLowerCase() === currentRepoScope;
         if (!candidate && belongsToCurrentRepo && gitRepo && entry.branchRef) {
