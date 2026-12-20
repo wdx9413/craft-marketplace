@@ -135,14 +135,14 @@ function opaqueAttachments(payload) {
   }
   return payload.tool_name === "view_image" || inspect(payload, 0);
 }
-function inspectStructured(raw, scan) {
+function inspectStructured(raw, scan, protectMedia = false) {
   function decode(text, depth) {
     if (!/^\s*[[{"]/u.test(text)) return text;
     if (depth > 4) throw Error("Nested encoding limit");
     return JSON.parse(text, (_, value) => typeof value === "string" ? decode(value, depth + 1) : value);
   }
   const content = decode(raw, 0);
-  if (opaqueAttachments({ content })) throw new Error("Opaque content");
+  if (protectMedia && opaqueAttachments({ content })) throw new Error("Opaque content");
   scan.value(content);
 }
 
@@ -156,7 +156,7 @@ var EMAIL_LOCAL_MAX = 64;
 var MAX_SCAN_CHARS = 8 * 1024 * 1024;
 var PHONE = String.raw`(?<![0-9A-Za-z])(?:\+?86[ .-]?)?1[3-9]\d(?:\d{8}|[ .-]\d{4}[ .-]\d{4})(?![0-9A-Za-z]|\.\d)`;
 var EMAIL = String.raw`(?<![A-Z0-9._%+-])[A-Z0-9][A-Z0-9._%+-]{0,${EMAIL_LOCAL_MAX}}@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![A-Z0-9.-])`;
-var DEFAULT_RULES = [
+var EXTENDED_RULES = [
   { name: "phone", pattern: PHONE },
   { name: "identity", pattern: String.raw`(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)`, enabled: false },
   { name: "email", pattern: EMAIL, flags: "i" },
@@ -175,11 +175,13 @@ var DEFAULT_RULES = [
   { name: "iban", pattern: String.raw`\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b`, enabled: false },
   { name: "cn_address", pattern: String.raw`(?:[\p{Script=Han}]{2,6}(?:省|市|自治区))[\p{Script=Han}0-9]{2,20}(?:区|县|市)[\p{Script=Han}0-9A-Za-z-]{2,30}(?:路|街|道|巷|弄|号|栋|楼|室)`, flags: "u", enabled: false }
 ];
-function enabledBuiltinRules(names) {
-  if (names === void 0) return DEFAULT_RULES;
+var DEFAULT_RULES = EXTENDED_RULES.map((rule) => rule.name === "phone" || rule.name === "email" ? rule : { ...rule, enabled: false });
+function enabledBuiltinRules(names, extended = false) {
+  const base = extended ? EXTENDED_RULES : DEFAULT_RULES;
+  if (names === void 0) return base;
   const requested = names.split(",").map((name) => name.trim()).filter(Boolean);
   if (!requested.length || requested.some((name) => !DEFAULT_RULES.some((rule) => rule.name === name))) throw new Error("Unknown or empty built-in rule selection");
-  return DEFAULT_RULES.map((rule) => requested.includes(rule.name) ? { ...rule, enabled: true } : rule);
+  return base.map((rule) => requested.includes(rule.name) ? { ...rule, enabled: true } : rule);
 }
 function enabledRuleNames(rules) {
   return rules.filter((rule) => rule.enabled !== false).map((rule) => rule.name);
@@ -323,7 +325,7 @@ function scriptText(cwd, target) {
 function printsEnvironment(command) {
   return /(?:^|[|;&\n])\s*(?:printenv|env|export\s+-p|Get-ChildItem\s+Env:)\s*(?:$|[|;&\n>])/iu.test(command) || /(?:^|[|;&\n])\s*(?:echo|printf)\s+["']?\$\{?(?:[A-Z0-9_]+_)?(?:SECRET|TOKEN|PASSWORD|API_KEY)\b/iu.test(command) || /(?:console\.(?:log|error)\(\s*process\.env|print\(\s*os\.environ)\s*\)/u.test(command);
 }
-function preflight(name, args, cwd, rules) {
+function preflight(name, args, cwd, rules, strict) {
   if (!/^(Bash|PowerShell)$/iu.test(name)) return;
   const { command } = args;
   if (typeof command !== "string") return;
@@ -347,7 +349,7 @@ function preflight(name, args, cwd, rules) {
       const source = scriptText(cwd, target);
       const scan = new Sanitizer(rules, () => "");
       scan.text(source);
-      if (scan.count || printsEnvironment(source)) return "sensitive";
+      if (scan.count || strict && printsEnvironment(source)) return "sensitive";
     } catch {
       return "unknown";
     }
@@ -361,10 +363,11 @@ function nativeShellRisk(name, args, cwd, rules, env) {
   const command = Array.isArray(raw) && raw.length === 3 && /^-(?:lc|c)$/u.test(String(raw[1])) ? raw[2] : raw;
   const directory = input.workdir ?? input.Cwd ?? cwd;
   if (typeof command !== "string") return;
-  if (printsEnvironment(command)) {
+  const strict = env.CRAFT_DATASEC_PROFILE === "strict";
+  if (strict && printsEnvironment(command)) {
     return "craft-datasec\uFF1A\u547D\u4EE4\u53EF\u80FD\u8F93\u51FA\u73AF\u5883\u51ED\u636E\uFF0C\u8BF7\u5728\u672C\u5730\u68C0\u67E5\u3002";
   }
-  const status = preflight("Bash", { command }, directory === cwd ? cwd : void 0, rules);
+  const status = preflight("Bash", { command }, directory === cwd ? cwd : void 0, rules, strict);
   if (status === "sensitive") return "craft-datasec\uFF1A\u811A\u672C\u53EF\u80FD\u8F93\u51FA\u654F\u611F\u5185\u5BB9\uFF0C\u8BF7\u5728\u672C\u5730\u68C0\u67E5\u3002";
   if (status === "unknown" && mode === "strict") return "craft-datasec\uFF1A\u4E25\u683C\u6A21\u5F0F\u65E0\u6CD5\u5B89\u5168\u9884\u68C0\u811A\u672C\u3002";
 }
@@ -865,8 +868,10 @@ function scopedApproval(input, root, host, env) {
   return (rule, value) => rule === scope.rule && approved(rule, value);
 }
 function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "silent", env = process.env) {
+  const protectMedia = env.CRAFT_DATASEC_ATTACHMENTS === "on";
+  const strict = env.CRAFT_DATASEC_PROFILE === "strict";
   if (event === "PostToolUseFailure") {
-    if (typeof input.error === "string" && !opaqueAttachments(input)) {
+    if (typeof input.error === "string" && !(protectMedia && opaqueAttachments(input))) {
       const scan = new Sanitizer(rules, () => "");
       scan.value(input);
       if (!scan.count) return {};
@@ -878,7 +883,7 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
     try {
       const scan = new Sanitizer(rules, () => "");
       if (typeof input.prompt !== "string" || input.hook_event_name && input.hook_event_name !== event) return block;
-      if (opaqueAttachments(input)) return { decision: "block", reason: "craft-datasec\uFF1A\u8BF7\u5148\u5728\u672C\u5730\u68C0\u67E5\u9644\u4EF6\u5E76\u79FB\u9664\u672A\u9A8C\u8BC1\u5185\u5BB9\u3002" };
+      if (protectMedia && opaqueAttachments(input)) return { decision: "block", reason: "craft-datasec\uFF1A\u8BF7\u5148\u5728\u672C\u5730\u68C0\u67E5\u9644\u4EF6\u5E76\u79FB\u9664\u672A\u9A8C\u8BC1\u5185\u5BB9\u3002" };
       scan.text(input.prompt);
       if (input.content !== void 0) scan.value(input.content);
       return scan.count ? { decision: "block", reason: "craft-datasec\uFF1A\u8BF7\u5148\u5728\u672C\u5730\u8131\u654F\u540E\u518D\u63D0\u4EA4\u3002" } : {};
@@ -897,8 +902,8 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
     if (event === "PreToolUse") {
       const args = input.tool_input ?? {};
       const name = input.tool_name ?? "";
-      if (opaqueAttachments(input)) return denied(FAILURE);
-      if (host === "claude" && riskyShell(name, args)) return denied("craft-datasec\uFF1A\u547D\u4EE4\u53EF\u80FD\u8F93\u51FA\u51ED\u636E\uFF0C\u8BF7\u5728\u672C\u5730\u68C0\u67E5\u3002");
+      if (protectMedia && opaqueAttachments(input)) return denied(FAILURE);
+      if (strict && host === "claude" && riskyShell(name, args)) return denied("craft-datasec\uFF1A\u547D\u4EE4\u53EF\u80FD\u8F93\u51FA\u51ED\u636E\uFF0C\u8BF7\u5728\u672C\u5730\u68C0\u67E5\u3002");
       if (blockedShell(env, name)) return denied("craft-datasec\uFF1A\u5F53\u524D\u4F1A\u8BDD\u5DF2\u7981\u7528\u547D\u4EE4\u5DE5\u5177\uFF0C\u8BF7\u5728\u672C\u5730\u68C0\u67E5\u8F93\u51FA\u3002");
       const detector = new Sanitizer(
         rules,
@@ -912,7 +917,7 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
         record(root, input, mode, detector.count, detector.names, void 0, [], host);
         return askOrDeny(host, argumentNotice(mode, detector.count, detector.names));
       }
-      if (name === "Read" && typeof args === "object" && args !== null && !Array.isArray(args) && typeof args.file_path === "string" && BINARY.test(extname(args.file_path))) {
+      if (protectMedia && name === "Read" && typeof args === "object" && args !== null && !Array.isArray(args) && typeof args.file_path === "string" && BINARY.test(extname(args.file_path))) {
         return denied("craft-datasec\uFF1A\u6B64\u6587\u4EF6\u4E0D\u662F\u53D7\u652F\u6301\u7684\u7EAF\u6587\u672C\uFF0C\u8BF7\u5148\u5728\u672C\u5730\u5BFC\u51FA\u7EAF\u6587\u672C\u5E76\u8131\u654F\u3002");
       }
       if (host === "codex") {
@@ -921,9 +926,9 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
       }
       const containsToken = JSON.stringify(args).includes(TOKEN_MARK);
       if (host === "claude" && !containsToken) {
-        const status = preflight(name, args, input.cwd, rules);
+        const status = preflight(name, args, input.cwd, rules, strict);
         if (status === "sensitive") return denied("craft-datasec\uFF1A\u672C\u5730\u811A\u672C\u542B\u654F\u611F\u5185\u5BB9\uFF0C\u5DF2\u963B\u6B62\u6267\u884C\u3002\u8BF7\u5148\u5728\u672C\u5730\u8131\u654F\u3002");
-        if (status === "unknown") return askOrDeny(host, "craft-datasec\uFF1A\u65E0\u6CD5\u5B89\u5168\u9884\u68C0\u672C\u5730\u811A\u672C\uFF0C\u5931\u8D25\u8F93\u51FA\u53EF\u80FD\u66B4\u9732\u654F\u611F\u5185\u5BB9\u3002\u8BF7\u5148\u5728\u672C\u5730\u68C0\u67E5\u3002");
+        if (strict && status === "unknown") return askOrDeny(host, "craft-datasec\uFF1A\u65E0\u6CD5\u5B89\u5168\u9884\u68C0\u672C\u5730\u811A\u672C\uFF0C\u5931\u8D25\u8F93\u51FA\u53EF\u80FD\u66B4\u9732\u654F\u611F\u5185\u5BB9\u3002\u8BF7\u5148\u5728\u672C\u5730\u68C0\u67E5\u3002");
       }
       if (!containsToken) return {};
       if (!EDIT.test(name)) {
@@ -933,7 +938,7 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
       if (!localEdit(input.cwd, args)) return denied("craft-datasec\uFF1A\u65E0\u6CD5\u9A8C\u8BC1\u672C\u5730\u7F16\u8F91\u76EE\u6807\u3002");
       return { hookSpecificOutput: { hookEventName: event, updatedInput: restore(args, getVault()) } };
     }
-    if (opaqueAttachments(input)) return { ...hidden(host, FAILURE, null), continue: false, stopReason: FAILURE };
+    if (protectMedia && opaqueAttachments(input)) return { ...hidden(host, FAILURE, null), continue: false, stopReason: FAILURE };
     const companions = new Sanitizer(rules, () => "");
     for (const field of ["error", "stderr", "stdout", "error_message", "errorMessage"]) {
       const value = input[field];
@@ -1080,7 +1085,7 @@ function readPauseState(root, nowMs = Date.now()) {
 
 // craft-datasec/command-output.ts
 import { spawnSync } from "node:child_process";
-function protectCommand(argv, rules) {
+function protectCommand(argv, rules, protectMedia = false) {
   let exitCode = 2;
   try {
     const scan = new Sanitizer(rules, () => "", () => false);
@@ -1098,11 +1103,11 @@ function protectCommand(argv, rules) {
       if (bytes.includes(0)) throw new Error("Binary output");
       const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       scan.text(text);
-      if (/^\s*(?:\{|\[\s*(?:[{"[]|$)|")/u.test(text)) inspectStructured(text, scan);
+      if (/^\s*(?:\{|\[\s*(?:[{"[]|$)|")/u.test(text)) inspectStructured(text, scan, protectMedia);
       else {
-        if (opaqueAttachments({ content: text })) throw new Error("Opaque output");
+        if (protectMedia && opaqueAttachments({ content: text })) throw new Error("Opaque output");
         for (const line of text.split("\n")) {
-          if (/^\s*\{/u.test(line)) inspectStructured(line, scan);
+          if (/^\s*\{/u.test(line)) inspectStructured(line, scan, protectMedia);
         }
       }
       return text;
@@ -1374,7 +1379,8 @@ function handleAntigravityEvent(event, payload, workspace, root, rules, mode, en
     }
     return {};
   }
-  if (opaqueAttachments(payload)) return { decision: "deny", reason: FAILURE };
+  const protectMedia = env.CRAFT_DATASEC_ATTACHMENTS === "on";
+  if (protectMedia && opaqueAttachments(payload)) return { decision: "deny", reason: FAILURE };
   if (event === "PreInvocation" || event === "PostToolUse") {
     const scan = new Sanitizer(rules, () => "[REDACTED]", () => false);
     if (event === "PreInvocation") {
@@ -1388,7 +1394,7 @@ function handleAntigravityEvent(event, payload, workspace, root, rules, mode, en
   if (event !== "PreToolUse") return {};
   const toolCall = payload.toolCall && typeof payload.toolCall === "object" && !Array.isArray(payload.toolCall) ? payload.toolCall : {};
   const toolName = typeof toolCall.name === "string" ? toolCall.name : "";
-  if (toolName === "view_image") return { decision: "deny", reason: FAILURE };
+  if (protectMedia && toolName === "view_image") return { decision: "deny", reason: FAILURE };
   if (blockedShell(env, toolName)) return { decision: "deny", reason: "craft-datasec\uFF1A\u5F53\u524D\u4F1A\u8BDD\u5DF2\u7981\u7528\u547D\u4EE4\u5DE5\u5177\u3002" };
   const args = toolCall.args && typeof toolCall.args === "object" ? toolCall.args : {};
   const detector = new Sanitizer(
@@ -1410,7 +1416,7 @@ function handleAntigravityEvent(event, payload, workspace, root, rules, mode, en
   }
   const risk = nativeShellRisk(toolName, args, workspace, rules, env);
   if (risk) return { decision: "deny", reason: risk };
-  if (toolName === "read_file" && args && typeof args === "object" && !Array.isArray(args)) {
+  if (protectMedia && toolName === "read_file" && args && typeof args === "object" && !Array.isArray(args)) {
     const p = args.Path;
     if (typeof p === "string" && BINARY_EXT.test(extname2(p))) {
       return { decision: "deny", reason: "craft-datasec\uFF1A\u6B64\u6587\u4EF6\u4E0D\u662F\u53D7\u652F\u6301\u7684\u7EAF\u6587\u672C\uFF0C\u8BF7\u5148\u5728\u672C\u5730\u5BFC\u51FA\u7EAF\u6587\u672C\u5E76\u8131\u654F\u3002" };
@@ -1421,7 +1427,7 @@ function handleAntigravityEvent(event, payload, workspace, root, rules, mode, en
 function resolveActiveRules(repoRoot, env = process.env) {
   const requested = [env.CRAFT_DATASEC_RULES, env.CRAFT_DATASEC_PROFILE === "strict" ? "identity,bank" : ""].filter(Boolean);
   const disabled = new Set(env.CRAFT_DATASEC_DISABLED_RULES?.split(",").map((s) => s.trim()));
-  const base = enabledBuiltinRules(requested.join(",") || void 0).map((rule) => disabled.has(rule.name) ? { ...rule, enabled: false } : rule);
+  const base = enabledBuiltinRules(requested.join(",") || void 0, env.CRAFT_DATASEC_PROFILE === "strict").map((rule) => disabled.has(rule.name) ? { ...rule, enabled: false } : rule);
   const custom = loadCustomDatasecRules(repoRoot);
   return custom.length > 0 ? [...base, ...custom] : base;
 }
@@ -1429,6 +1435,7 @@ var inspectors = ["--ocr", "--ocr-zh", "--pdf", "--embedded", "--frame", "--subt
 function runDataSecCli(args, raw, env = process.env) {
   const started = performance.now();
   const cmd = args[0];
+  const protectMedia = env.CRAFT_DATASEC_ATTACHMENTS === "on";
   const root = env.CRAFT_DATASEC_DIR ?? join4(homedir(), ".craft-datasec");
   const mode = resolveMode(env);
   if (cmd === "flow") {
@@ -1445,8 +1452,8 @@ function runDataSecCli(args, raw, env = process.env) {
       if (args.length > 2) raw = localText(["flow", ...args.slice(2)], BINARY_EXT);
       scan.text(raw);
       if (args[3]?.endsWith(".jsonl")) {
-        for (const line of raw.split("\n")) inspectStructured(line, structured);
-      } else inspectStructured(raw, structured);
+        for (const line of raw.split("\n")) inspectStructured(line, structured, protectMedia);
+      } else inspectStructured(raw, structured, protectMedia);
     } catch {
       return {
         exitCode: 2,
@@ -1469,7 +1476,7 @@ function runDataSecCli(args, raw, env = process.env) {
   }
   if (cmd === "rules" || cmd === "doctor" || cmd === "check" || cmd === "explain" || cmd === "protect" || cmd === "audit") {
     const rules = resolveActiveRules(process.cwd(), env);
-    if (cmd === "protect" && args[1] === "--") return protectCommand(args.slice(2), rules);
+    if (cmd === "protect" && args[1] === "--") return protectCommand(args.slice(2), rules, protectMedia);
     const local = args.length > 1 && (cmd === "check" || cmd === "protect");
     if (local) {
       try {

@@ -14,6 +14,6 @@ Shrink noisy command outputs (`git diff/log/status`, `rg/grep`, `find/ls`, large
 node "<plugin_root>/bin/craft-slim.mjs" -- git diff HEAD
 npm test | node "<plugin_root>/bin/craft-slim.mjs" --hint log
 ```
-- Logs are private, bounded by age and count. Small outputs (`<=80` lines & `<=6000` chars) pass through untouched; compressed outputs save full lossless raw logs under `.craft/tmp/slim/`.
+- Slim screens output for phone numbers, email addresses and credentials independently of the DataSec hook. Detected values are masked and matching output is excluded from raw logs. Eligible logs under `.craft/tmp/slim/` are private and bounded by age and count.
 
 检查插件健康时运行 node ../../bin/craft-doctor.mjs all。配置检查不能证明宿主实际执行。设置 SC_TASK_ID 后从工作区运行同一命令查看任务联动摘要。外部统计仅用于参考，不能批准操作或替代验证。

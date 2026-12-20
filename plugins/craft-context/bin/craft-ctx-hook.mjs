@@ -888,7 +888,7 @@ var EMAIL_LOCAL_MAX = 64;
 var MAX_SCAN_CHARS = 8 * 1024 * 1024;
 var PHONE = String.raw`(?<![0-9A-Za-z])(?:\+?86[ .-]?)?1[3-9]\d(?:\d{8}|[ .-]\d{4}[ .-]\d{4})(?![0-9A-Za-z]|\.\d)`;
 var EMAIL = String.raw`(?<![A-Z0-9._%+-])[A-Z0-9][A-Z0-9._%+-]{0,${EMAIL_LOCAL_MAX}}@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![A-Z0-9.-])`;
-var DEFAULT_RULES = [
+var EXTENDED_RULES = [
   { name: "phone", pattern: PHONE },
   { name: "identity", pattern: String.raw`(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)`, enabled: false },
   { name: "email", pattern: EMAIL, flags: "i" },
@@ -907,14 +907,7 @@ var DEFAULT_RULES = [
   { name: "iban", pattern: String.raw`\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b`, enabled: false },
   { name: "cn_address", pattern: String.raw`(?:[\p{Script=Han}]{2,6}(?:省|市|自治区))[\p{Script=Han}0-9]{2,20}(?:区|县|市)[\p{Script=Han}0-9A-Za-z-]{2,30}(?:路|街|道|巷|弄|号|栋|楼|室)`, flags: "u", enabled: false }
 ];
-function enabledBuiltinRules(names) {
-  if (names === void 0)
-    return DEFAULT_RULES;
-  const requested = names.split(",").map((name) => name.trim()).filter(Boolean);
-  if (!requested.length || requested.some((name) => !DEFAULT_RULES.some((rule) => rule.name === name)))
-    throw new Error("Unknown or empty built-in rule selection");
-  return DEFAULT_RULES.map((rule) => requested.includes(rule.name) ? { ...rule, enabled: true } : rule);
-}
+var DEFAULT_RULES = EXTENDED_RULES.map((rule) => rule.name === "phone" || rule.name === "email" ? rule : { ...rule, enabled: false });
 var FULLWIDTH = /[０-９＠]/;
 function fold(text2) {
   return text2.replace(/[０-９＠]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 65248));
@@ -1074,7 +1067,6 @@ var DEFAULT_SCOUT_CATEGORIES = Object.freeze([
 
 // craft-context/context-cli-store.ts
 var VALID_MEMBERS = /* @__PURE__ */ new Set(["memory", "knowledge", "experience", "notes"]);
-var DATASEC_RULES = enabledBuiltinRules("phone,email,api_key,password,jwt,private_key");
 var VERIFY_FRESHNESS_MS = 24 * 60 * 60 * 1e3;
 var ENGINEERING_SYNONYM_GROUPS = {
   auth: ["auth", "authentication", "authorization", "oauth", "jwt", "token", "\u9274\u6743", "\u8BA4\u8BC1", "\u6388\u6743", "\u767B\u5F55\u6001"],
@@ -1116,7 +1108,7 @@ var SYNONYM_TERM_TO_GROUPS = (() => {
   return map;
 })();
 function sanitizeNoteText(text2) {
-  const sanitizer = new Sanitizer(DATASEC_RULES, (name) => `[REDACTED_${name.toUpperCase()}]`);
+  const sanitizer = new Sanitizer(EXTENDED_RULES, (name) => `[REDACTED_${name.toUpperCase()}]`);
   return sanitizer.text(text2);
 }
 function sourceDigest(root, target) {
