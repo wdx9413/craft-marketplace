@@ -10,9 +10,173 @@ import { createHash as createHash8 } from "node:crypto";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+var fields = {
+  recall: ["displayed", "adoptions"],
+  impact: ["callers", "truncated"],
+  compression: ["rawChars", "savedChars", "expansions", "expandedChars"],
+  protection: ["denials", "stopRequests"],
+  verification: ["passes", "failures"],
+  usage: ["matched", "inputTokens", "outputTokens", "reworkInputTokens"]
+};
+var day = 864e5;
+var valid = (value) => Number.isSafeInteger(value) && value >= 0;
+function read(file, limit) {
+  if (!path.isAbsolute(file))
+    throw new Error("Absolute path required");
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.size > limit)
+    throw new Error("Unsupported file");
+  return fs.readFileSync(file, "utf8");
+}
+function replacement(file, role, task, now) {
+  if (file === false)
+    return { source: "disabled" };
+  try {
+    if (typeof file !== "string")
+      throw new Error("Invalid provider");
+    const data = JSON.parse(read(file, 16384));
+    const age = now - Date.parse(data.at);
+    if (data.schema !== "craft.observation.v1" || data.role !== role || data.task_hash !== task || !(age >= 0 && age <= day) || !data.counts || typeof data.counts !== "object")
+      throw new Error("Invalid snapshot");
+    const entries = Object.entries(data.counts);
+    if (!entries.length || entries.some(([key, n]) => !fields[role].includes(key) || !valid(n)))
+      throw new Error("Invalid counts");
+    return { source: "external", counts: Object.fromEntries(entries) };
+  } catch {
+    return { source: "unavailable" };
+  }
+}
 function taskHash(root, taskId, group) {
   const scope2 = group?.trim() ? ["group", group, taskId] : [path.resolve(root), taskId];
   return createHash("sha256").update(JSON.stringify(scope2)).digest("hex").slice(0, 24);
+}
+function collectSignals(root, taskId, dirs, providers, now, usage, group, recentExpansionsOnly = false) {
+  const task = taskHash(root, taskId, group);
+  const seen = /* @__PURE__ */ new Map();
+  const signals = {};
+  const summary = { task_hash: task, advisory: true, windowDays: recentExpansionsOnly ? 1 : 7, incomplete: false, signals };
+  let config;
+  try {
+    config = JSON.parse(providers);
+    if (!config || typeof config !== "object" || Array.isArray(config))
+      throw new Error("Invalid selection");
+  } catch {
+    config = Object.fromEntries(Object.keys(fields).map((key) => [key, null]));
+    summary.incomplete = true;
+  }
+  for (const role of Object.keys(fields)) {
+    if (recentExpansionsOnly && Object.hasOwn(config, role)) {
+      signals[role] = { source: "disabled" };
+      continue;
+    }
+    signals[role] = Object.hasOwn(config, role) ? replacement(config[role], role, task, now) : { source: "unknown" };
+  }
+  if (signals.usage.source === "unknown" && usage && valid(usage.matched) && usage.matched > 0) {
+    const values = {
+      matched: usage.matched,
+      inputTokens: usage.tokens?.input_tokens,
+      outputTokens: usage.tokens?.output_tokens,
+      reworkInputTokens: usage.reworkTokens?.input_tokens
+    };
+    const counts = Object.fromEntries(Object.entries(values).filter(([, n]) => typeof n === "number" && valid(n)));
+    signals.usage = { source: "local", counts };
+  }
+  let unknownExpansionCost = false;
+  function add(role, metric, n) {
+    if (Object.hasOwn(config, role) || !valid(n))
+      return;
+    const counts = signals[role].counts ?? {};
+    const next = (counts[metric] ?? 0) + n;
+    if (!valid(next))
+      throw new Error("Overflow");
+    counts[metric] = next;
+    signals[role] = { source: "trace", counts };
+  }
+  for (const [index, dir] of dirs.entries()) {
+    for (let i = 0; i <= summary.windowDays; i++) {
+      const date = new Date(now - i * day).toISOString().slice(0, 10);
+      const file = path.join(dir, (index ? "trace-" : "events-") + date + ".jsonl");
+      if (!fs.existsSync(file))
+        continue;
+      try {
+        for (const line of read(file, 1048576).split("\n")) {
+          if (!line)
+            continue;
+          try {
+            const event = JSON.parse(line);
+            const m = event.metrics;
+            const age = now - Date.parse(event.at);
+            if (event.schema !== "craft.trace.v1" || m?.task_hash !== task || !(age >= 0 && age <= summary.windowDays * day))
+              continue;
+            if (typeof event.eventId === "string") {
+              const key = JSON.stringify([event.plugin, event.eventId]);
+              const previous = seen.get(key);
+              if (previous !== void 0) {
+                if (previous !== line)
+                  summary.incomplete = true;
+                continue;
+              }
+              seen.set(key, line);
+            }
+            if (recentExpansionsOnly) {
+              if (event.plugin === "craft-context" && event.cmd === "hook-recall" && m.expansion_advice === true) {
+                add("compression", "advised", 1);
+              }
+              if (event.plugin !== "craft-slim" || event.cmd !== "expand" || event.outcome !== "ok" || typeof event.eventId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(event.eventId) || !valid(m.expanded_chars) || m.expanded_chars === 0)
+                continue;
+            }
+            switch (event.plugin) {
+              case "craft-context":
+                if (event.cmd === "hook-recall")
+                  add("recall", "displayed", m.displayed_count);
+                if (event.cmd === "use")
+                  add("recall", "adoptions", Number(m.adopted === true));
+                break;
+              case "craft-codebase":
+                if (event.cmd === "impact") {
+                  add("impact", "callers", m.callers);
+                  add("impact", "truncated", Number(m.truncated === true));
+                }
+                break;
+              case "craft-slim":
+                if (event.cmd === "expand") {
+                  add("compression", "expansions", 1);
+                  if (!Object.hasOwn(config, "compression") && !unknownExpansionCost) {
+                    const counts = signals.compression.counts;
+                    const amount = m.expanded_chars;
+                    if (valid(amount) && valid((counts.expandedChars ?? 0) + amount)) {
+                      add("compression", "expandedChars", amount);
+                    } else {
+                      unknownExpansionCost = true;
+                      summary.incomplete = true;
+                      delete counts.expandedChars;
+                    }
+                  }
+                }
+                add("compression", "rawChars", m.raw_chars);
+                add("compression", "savedChars", m.saved_chars);
+                break;
+              case "craft-datasec":
+                add("protection", "denials", Number(event.outcome === "denied"));
+                add("protection", "stopRequests", Number(m.decision === "stop_requested"));
+                break;
+              case "craft-super-code":
+                if (event.cmd === "verify")
+                  add("verification", event.outcome === "ok" ? "passes" : "failures", 1);
+                break;
+            }
+          } catch {
+            summary.incomplete = true;
+          }
+        }
+      } catch {
+        summary.incomplete = true;
+      }
+    }
+  }
+  if (Object.values(signals).some((signal) => signal.source === "unavailable"))
+    summary.incomplete = true;
+  return summary;
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
@@ -97,20 +261,26 @@ function recordTrace(input, options = {}) {
     outcome: input.outcome,
     metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
   };
-  const day = formatDayUtc(now);
+  const day2 = formatDayUtc(now);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
   const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
   const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
   const line = JSON.stringify(event);
-  const primaryWritten = appendJsonl(primaryDir, `events-${day}.jsonl`, line, retentionDays, now.getTime());
+  const primaryWritten = appendJsonl(primaryDir, `events-${day2}.jsonl`, line, retentionDays, now.getTime());
   if (primaryWritten)
     return { written: true, path: primaryWritten, event };
   if (fallbackDir) {
-    const fallbackWritten = appendJsonl(fallbackDir, `trace-${day}.jsonl`, line, retentionDays, now.getTime());
+    const fallbackWritten = appendJsonl(fallbackDir, `trace-${day2}.jsonl`, line, retentionDays, now.getTime());
     if (fallbackWritten)
       return { written: true, path: fallbackWritten, event };
   }
   return { written: false, path: null, event };
+}
+function taskSignals(root, taskId, options = {}, usage) {
+  const env = options.env ?? process.env;
+  const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot: root });
+  const dirs = String(env.CRAFT_TRACE).trim().toLowerCase() === "off" ? [] : [primaryDir, fallbackDir];
+  return collectSignals(root, taskId, dirs, env.CRAFT_TASK_PROVIDERS ?? "{}", Date.now(), usage, env.CRAFT_TASK_GROUP, options.recentExpansionsOnly);
 }
 
 // craft-context/context-cli-store.ts
@@ -823,8 +993,8 @@ var Sanitizer = class {
         throw new Error("Invalid email rule match");
       if (match.name !== "email" && this.bypass?.(match.name, value))
         continue;
-      const replacement = match.name === "email" ? `${candidate[0]}*@${candidate.slice(candidate.indexOf("@") + 1)}` : this.token(match.name, value);
-      result += text2.slice(end, match.start) + replacement;
+      const replacement2 = match.name === "email" ? `${candidate[0]}*@${candidate.slice(candidate.indexOf("@") + 1)}` : this.token(match.name, value);
+      result += text2.slice(end, match.start) + replacement2;
       end = match.end;
       this.count++;
       this.names.add(match.name);
@@ -1421,7 +1591,7 @@ var CraftContextStore = class {
     const target = this.projectDir;
     if (!target || target === source) throw new Error("Requires a legacy Git project store");
     const files = ["index.yaml"];
-    const read = (file) => {
+    const read2 = (file) => {
       const full = path5.join(source, file);
       if (!fs5.lstatSync(full).isFile()) throw new Error("Unsafe migration file");
       return fs5.readFileSync(full);
@@ -1429,18 +1599,18 @@ var CraftContextStore = class {
     for (const dir of [source, path5.join(source, "notes")]) {
       if (!fs5.lstatSync(dir).isDirectory()) throw new Error("Unsafe migration directory");
     }
-    const parsed = parseIndexYamlStrict(read("index.yaml").toString());
+    const parsed = parseIndexYamlStrict(read2("index.yaml").toString());
     if (!parsed.ok) throw new Error("Repair local index before migration");
     for (const entry of parsed.entries) {
       this.notePath("local", entry);
       files.push(entry.file);
     }
     if (fs5.existsSync(this.tombstonesPath("local"))) {
-      if (!Array.isArray(JSON.parse(read("tombstones.json").toString()))) throw new Error("Invalid tombstones");
+      if (!Array.isArray(JSON.parse(read2("tombstones.json").toString()))) throw new Error("Invalid tombstones");
       files.push("tombstones.json");
     }
     if (fs5.readdirSync(path5.join(source, "notes")).some((file) => !files.includes(`notes/${file}`))) throw Error("Unindexed notes");
-    const snapshot = files.map((file) => ({ file, data: read(file) }));
+    const snapshot = files.map((file) => ({ file, data: read2(file) }));
     if (fs5.existsSync(target)) {
       const index = path5.join(target, "index.yaml");
       const notes = path5.join(target, "notes");
@@ -1451,7 +1621,7 @@ var CraftContextStore = class {
       const additions = [];
       const existing = new Map(current.entries.filter((entry) => !this.isTombstoned(forgotten, entry.id, entry.summary)).map((entry) => [entry.id, entry]));
       for (const entry of parsed.entries) {
-        const data = read(entry.file);
+        const data = read2(entry.file);
         if (this.isTombstoned(forgotten, entry.id, entry.summary, data.toString())) continue;
         const dest = path5.join(target, entry.file);
         const prior = existing.get(entry.id);
@@ -1465,7 +1635,7 @@ var CraftContextStore = class {
       if (apply) {
         for (const entry of additions) {
           const dest = path5.join(target, entry.file);
-          const data = read(entry.file);
+          const data = read2(entry.file);
           if (fs5.existsSync(dest)) continue;
           const stage = fs5.mkdtempSync(path5.join(target, ".copy-"));
           try {
@@ -1491,7 +1661,7 @@ var CraftContextStore = class {
         for (const { file, data } of snapshot) {
           const copy = path5.join(stage, file);
           fs5.writeFileSync(copy, data, { mode: 384 });
-          if (!fs5.readFileSync(copy).equals(data) || !read(file).equals(data)) throw new Error("Migration mismatch");
+          if (!fs5.readFileSync(copy).equals(data) || !read2(file).equals(data)) throw new Error("Migration mismatch");
         }
         fs5.writeFileSync(path5.join(stage, `migrated-${this.worktreeId}`), "");
         fs5.renameSync(stage, target);
@@ -3866,6 +4036,20 @@ var CraftContextStore = class {
       return [];
     }
   }
+  // Mirror Usage's expansion threshold. Never adopt an external suggestion or persist it as knowledge.
+  usageTrial(taskId, forDisplay = false) {
+    if (!taskId || process.env.CRAFT_CTX_AUTO_LEARN === "off" || process.env.CRAFT_CTX_USAGE_ADVICE === "off") return;
+    const report = taskSignals(this.repoRoot, taskId, { recentExpansionsOnly: true });
+    const { counts, source } = report.signals.compression;
+    if (report.incomplete || source !== "trace" || !counts || !(counts.expansions >= 2) || forDisplay && counts.advised) return;
+    return {
+      advisory: true,
+      strategy: "retain_more_context",
+      expansions: counts.expansions,
+      expandedChars: counts.expandedChars,
+      stage: "trial"
+    };
+  }
   reconcile(taskId) {
     const capture = this.capturePending(taskId);
     const { entries } = this.loadAllActive();
@@ -3877,7 +4061,7 @@ var CraftContextStore = class {
       if (issue === entry.id) direct++;
       else if (issue) derived++;
     }
-    return { capture, direct, derived };
+    return { capture, direct, derived, optimization: this.usageTrial(taskId) };
   }
   capturePending(taskId) {
     if (process.env.CRAFT_CTX_AUTO_LEARN === "off") return "disabled";

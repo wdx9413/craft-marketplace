@@ -1119,12 +1119,13 @@ function protectCommand(argv, rules) {
 }
 
 // craft-datasec/ocr.ts
+import { gunzipSync, inflateRawSync } from "node:zlib";
 import child from "node:child_process";
 import fs5 from "node:fs";
 import path4 from "node:path";
 var programs = ["/usr/bin/tesseract", "/opt/homebrew/bin/tesseract", "/usr/local/bin/tesseract"];
 var signature = Buffer.from("89504e470d0a1a0a", "hex");
-function raster(file) {
+function readAttachment(file) {
   const resolved = path4.resolve(file);
   if (!resolved.startsWith(process.cwd() + path4.sep) || fs5.realpathSync(resolved) !== resolved) {
     throw Error("Unsafe path");
@@ -1135,51 +1136,171 @@ function raster(file) {
     const stat = fs5.fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4194304) throw Error("Unsafe file");
     const bytes = Buffer.alloc(stat.size + 1);
-    if (fs5.readSync(fd, bytes) !== stat.size || !bytes.subarray(0, 8).equals(signature) || bytes.readUInt32BE(8) !== 13 || bytes.toString("latin1", 12, 16) !== "IHDR") {
-      throw Error("Invalid header");
-    }
-    const width = bytes.readUInt32BE(16);
-    const height = bytes.readUInt32BE(20);
-    if (!width || !height || width * height > 8e6 || width > 8192 || height > 8192) {
-      throw Error("Unsafe dimensions");
-    }
-    const chunks = [bytes.subarray(0, 33)];
-    let remaining = 4096;
-    for (let i = 33; i + 12 <= stat.size; ) {
-      const type = bytes.toString("latin1", i + 4, i + 8);
-      const end = i + 12 + bytes.readUInt32BE(i);
-      if (type === "acTL" || end > stat.size || --remaining < 0) throw Error("Invalid chunk");
-      if (["PLTE", "IDAT", "IEND"].includes(type)) chunks.push(bytes.subarray(i, end));
-      if (type === "IEND" && end === stat.size) return Buffer.concat(chunks);
-      i = end;
-    }
-    throw Error("Incomplete image");
+    if (fs5.readSync(fd, bytes) !== stat.size) throw Error("Incomplete read");
+    return bytes.subarray(0, stat.size);
   } finally {
     fs5.closeSync(fd);
   }
 }
-function inspectImage(target, file, rules) {
-  const report = (ocr, count = 0, categories = []) => ({
+function raster(bytes) {
+  if (!bytes.subarray(0, 8).equals(signature) || bytes.readUInt32BE(8) !== 13 || bytes.toString("latin1", 12, 16) !== "IHDR") throw Error("Invalid header");
+  const width = bytes.readUInt32BE(16);
+  const height = bytes.readUInt32BE(20);
+  if (!width || !height || width * height > 8e6 || width > 8192 || height > 8192) {
+    throw Error("Unsafe dimensions");
+  }
+  const chunks = [bytes.subarray(0, 33)];
+  let remaining = 4096;
+  for (let i = 33; i + 12 <= bytes.length; ) {
+    const type = bytes.toString("latin1", i + 4, i + 8);
+    const end = i + 12 + bytes.readUInt32BE(i);
+    if (type === "acTL" || end > bytes.length || --remaining < 0) throw Error("Invalid chunk");
+    if (["PLTE", "IDAT", "IEND"].includes(type)) chunks.push(bytes.subarray(i, end));
+    if (type === "IEND" && end === bytes.length) return Buffer.concat(chunks);
+    i = end;
+  }
+  throw Error("Incomplete image");
+}
+function extractMedia(bytes, frame) {
+  const program = ["/usr/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"].find((candidate) => fs5.existsSync(candidate));
+  if (!program) throw Error("No decoder");
+  let format;
+  if (bytes.toString("latin1", 4, 8) === "ftyp") format = "mov";
+  else if (bytes.readUInt32BE(0) === 440786851) format = "matroska";
+  else if (frame && bytes.readUInt16BE(0) === 65496) format = "mjpeg";
+  else throw Error("Unsupported container");
+  const output = frame ? ["-map", "0:v:0", "-frames:v", "1", "-c:v", "png", "-f", "image2pipe"] : ["-map", "0:s:0", "-c:s", "srt", "-f", "srt"];
+  const result = child.spawnSync(program, [
+    "-nostdin",
+    "-v",
+    "error",
+    "-max_alloc",
+    "33554432",
+    "-threads",
+    "1",
+    "-max_pixels",
+    "8000000",
+    "-protocol_whitelist",
+    "pipe",
+    "-f",
+    format,
+    "-i",
+    "pipe:0",
+    "-threads",
+    "1",
+    ...output,
+    "pipe:1"
+  ], {
+    input: bytes,
+    cwd: "/",
+    env: { LC_ALL: "C" },
+    timeout: 5e3,
+    killSignal: "SIGKILL",
+    maxBuffer: frame ? 4194304 : 65536
+  });
+  if (result.status !== 0 || result.error) throw Error("Media unavailable");
+  return result.stdout;
+}
+function firstPage(source) {
+  const executable = ["/usr/bin/pdftoppm", "/opt/homebrew/bin/pdftoppm", "/usr/local/bin/pdftoppm"].find((candidate) => fs5.existsSync(candidate));
+  if (!executable || source.toString("latin1", 0, 5) !== "%PDF-") throw Error("No PDF renderer");
+  const result = child.spawnSync(executable, ["-singlefile", "-f", "1", "-l", "1", "-scale-to", "1600", "-png", "-"], {
+    input: source,
+    cwd: "/",
+    env: { LC_ALL: "C" },
+    timeout: 5e3,
+    killSignal: "SIGKILL",
+    maxBuffer: 4194304
+  });
+  if (result.status !== 0 || result.error) throw Error("PDF unavailable");
+  return result.stdout;
+}
+function inspectArchive(input, scan, embedded = false) {
+  let image;
+  let remaining = 4194304;
+  let entries = 64;
+  let texts = 0;
+  function inspect(data, depth) {
+    if (--entries < 0 || depth > 3 || remaining <= 0) throw Error("Archive limit");
+    if (depth) remaining -= data.length;
+    if (data.readUInt16LE(0) === 35615) {
+      inspect(gunzipSync(data, { maxOutputLength: remaining }), depth + 1);
+      return;
+    }
+    if (data.length >= 4 && data.readUInt32LE(0) === 67324752) {
+      let start = 0;
+      while (data.readUInt32LE(start) === 67324752) {
+        const flags = data.readUInt16LE(start + 6);
+        const method = data.readUInt16LE(start + 8);
+        const size = data.readUInt32LE(start + 18);
+        const rawSize = data.readUInt32LE(start + 22);
+        const offset = start + 30 + data.readUInt16LE(start + 26) + data.readUInt16LE(start + 28);
+        start = offset + size;
+        if (![0, 2048].includes(flags) || ![0, 8].includes(method) || start > data.length || rawSize > remaining || --entries < 0) throw Error("Unsupported entry");
+        const packed = data.subarray(offset, start);
+        const body = method ? inflateRawSync(packed, { maxOutputLength: remaining }) : packed;
+        if (body.length !== rawSize) throw Error("Invalid size");
+        if (body.length > 1) inspect(body, depth + 1);
+      }
+      if (data.readUInt32LE(start) !== 33639248) throw Error("Missing directory");
+      return;
+    }
+    if (embedded && depth && (data.subarray(0, 8).equals(signature) || data.readUInt16BE(0) === 65496)) {
+      image ??= data;
+      return;
+    }
+    if (embedded || !depth || data.includes(0)) return;
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(data);
+    scan.text(text);
+    texts++;
+  }
+  inspect(input, 0);
+  if (embedded && image) return image;
+  if (!texts) throw Error("No content");
+  return input;
+}
+function inspectAttachment(target, mode, file, rules) {
+  const report = (inspection, count = 0, categories = []) => ({
     exitCode: count ? 1 : 2,
-    stdout: `${JSON.stringify({ target, ocr, count, categories, decision: "block", enforced: false })}
-`
+    stdout: JSON.stringify({
+      target,
+      ...mode === "--ocr" ? { ocr: inspection } : { inspection, mode },
+      count,
+      categories,
+      decision: "block",
+      enforced: false
+    }) + "\n"
   });
   try {
-    const executable = programs.find((candidate) => fs5.existsSync(candidate));
-    if (!executable) return report("unavailable");
-    const result = child.spawnSync(executable, ["stdin", "stdout", "-l", "eng", "--psm", "6"], {
-      input: raster(file),
-      cwd: "/",
-      env: { OMP_THREAD_LIMIT: "1", LC_ALL: "C" },
-      timeout: 5e3,
-      killSignal: "SIGKILL",
-      maxBuffer: 65536
-    });
-    if (result.status !== 0 || result.error) return report("unavailable");
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(result.stdout);
-    if (!text.trim()) return report("unavailable");
+    const source = readAttachment(file);
     const scan = new Sanitizer(rules, () => "", () => false);
-    scan.text(text);
+    if (mode === "--archive") inspectArchive(source, scan);
+    else {
+      let output;
+      if (mode === "--subtitles") output = extractMedia(source, false);
+      else {
+        const executable = programs.find((candidate) => fs5.existsSync(candidate));
+        if (!executable) return report("unavailable");
+        let image = source;
+        if (mode === "--pdf") image = firstPage(source);
+        if (mode === "--embedded") image = inspectArchive(source, scan, true);
+        if (mode === "--frame" || image.readUInt16BE(0) === 65496) image = extractMedia(image, true);
+        const language = mode === "--ocr-zh" ? "chi_sim" : "eng";
+        const result = child.spawnSync(executable, ["stdin", "stdout", "-l", language, "--psm", "6"], {
+          input: raster(image),
+          cwd: "/",
+          env: { OMP_THREAD_LIMIT: "1", LC_ALL: "C" },
+          timeout: 5e3,
+          killSignal: "SIGKILL",
+          maxBuffer: 65536
+        });
+        if (result.status !== 0 || result.error) return report("unavailable");
+        output = result.stdout;
+      }
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(output);
+      if (!text.trim()) return report("unavailable");
+      scan.text(text);
+    }
     return report(scan.count ? "detected" : "no-match", scan.count, [...scan.names]);
   } catch {
     return report("unavailable");
@@ -1304,6 +1425,7 @@ function resolveActiveRules(repoRoot, env = process.env) {
   const custom = loadCustomDatasecRules(repoRoot);
   return custom.length > 0 ? [...base, ...custom] : base;
 }
+var inspectors = ["--ocr", "--ocr-zh", "--pdf", "--embedded", "--frame", "--subtitles", "--archive"];
 function runDataSecCli(args, raw, env = process.env) {
   const started = performance.now();
   const cmd = args[0];
@@ -1316,7 +1438,7 @@ function runDataSecCli(args, raw, env = process.env) {
     if (!targets.includes(target)) return { exitCode: 2, stderr: "Unsupported target or input\n" };
     const rules = resolveActiveRules(process.cwd(), env);
     const scan = new Sanitizer(rules, () => "[REDACTED]", () => false);
-    if (args[2] === "--ocr" && args.length === 4) return inspectImage(target, args[3], rules);
+    if (inspectors.includes(args[2]) && args.length === 4) return inspectAttachment(target, args[2], args[3], rules);
     const structured = new Sanitizer(rules, () => "[REDACTED]", () => false);
     try {
       if (raw.includes("\0")) throw new Error("Binary input");
@@ -1526,7 +1648,7 @@ var invokedDirectly = Boolean(process.argv[1]) && resolve4(process.argv[1]) === 
 if (invokedDirectly) {
   const configured = Number(process.env.CRAFT_DATASEC_STDIN_DEADLINE_MS);
   const deadline = Number.isFinite(configured) && configured >= 0 && configured <= 1e4 ? configured : 2e3;
-  const noInput = process.argv[2] === "protect" && process.argv[3] === "--" || process.argv[2] === "flow" && ["--file", "--ocr"].includes(process.argv[4]);
+  const noInput = process.argv[2] === "protect" && process.argv[3] === "--" || process.argv[2] === "flow" && ["--file", ...inspectors].includes(process.argv[4]);
   const raw = noInput ? "" : await readStdinBounded(deadline);
   const hook = ["claude", "codex", "antigravity"].includes(process.argv[2]);
   const res = raw === null && !hook ? { exitCode: 2, stderr: "craft-datasec: incomplete or invalid input withheld.\n" } : runDataSecCli(process.argv.slice(2), raw ?? "{", process.env);

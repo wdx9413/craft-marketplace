@@ -1365,11 +1365,11 @@ function taskHash(root, taskId, group) {
   const scope = group?.trim() ? ["group", group, taskId] : [path4.resolve(root), taskId];
   return createHash2("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
 }
-function collectSignals(root, taskId, dirs, providers, now, usage, group) {
+function collectSignals(root, taskId, dirs, providers, now, usage, group, recentExpansionsOnly = false) {
   const task = taskHash(root, taskId, group);
   const seen = /* @__PURE__ */ new Map();
   const signals = {};
-  const summary = { task_hash: task, advisory: true, windowDays: 7, incomplete: false, signals };
+  const summary = { task_hash: task, advisory: true, windowDays: recentExpansionsOnly ? 1 : 7, incomplete: false, signals };
   let config;
   try {
     config = JSON.parse(providers);
@@ -1380,6 +1380,10 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group) {
     summary.incomplete = true;
   }
   for (const role of Object.keys(fields)) {
+    if (recentExpansionsOnly && Object.hasOwn(config, role)) {
+      signals[role] = { source: "disabled" };
+      continue;
+    }
     signals[role] = Object.hasOwn(config, role) ? replacement(config[role], role, task, now) : { source: "unknown" };
   }
   if (signals.usage.source === "unknown" && usage && valid(usage.matched) && usage.matched > 0) {
@@ -1404,7 +1408,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group) {
     signals[role] = { source: "trace", counts };
   }
   for (const [index, dir] of dirs.entries()) {
-    for (let i = 0; i <= 7; i++) {
+    for (let i = 0; i <= summary.windowDays; i++) {
       const date = new Date(now - i * day).toISOString().slice(0, 10);
       const file = path4.join(dir, (index ? "trace-" : "events-") + date + ".jsonl");
       if (!fs4.existsSync(file))
@@ -1417,7 +1421,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group) {
             const event = JSON.parse(line);
             const m = event.metrics;
             const age = now - Date.parse(event.at);
-            if (event.schema !== "craft.trace.v1" || m?.task_hash !== task || !(age >= 0 && age <= 7 * day))
+            if (event.schema !== "craft.trace.v1" || m?.task_hash !== task || !(age >= 0 && age <= summary.windowDays * day))
               continue;
             if (typeof event.eventId === "string") {
               const key = JSON.stringify([event.plugin, event.eventId]);
@@ -1428,6 +1432,13 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group) {
                 continue;
               }
               seen.set(key, line);
+            }
+            if (recentExpansionsOnly) {
+              if (event.plugin === "craft-context" && event.cmd === "hook-recall" && m.expansion_advice === true) {
+                add("compression", "advised", 1);
+              }
+              if (event.plugin !== "craft-slim" || event.cmd !== "expand" || event.outcome !== "ok" || typeof event.eventId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(event.eventId) || !valid(m.expanded_chars) || m.expanded_chars === 0)
+                continue;
             }
             switch (event.plugin) {
               case "craft-context":
@@ -1549,7 +1560,7 @@ function taskSignals(root, taskId, options = {}, usage) {
   const env = options.env ?? process.env;
   const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot: root });
   const dirs = String(env.CRAFT_TRACE).trim().toLowerCase() === "off" ? [] : [primaryDir, fallbackDir];
-  return collectSignals(root, taskId, dirs, env.CRAFT_TASK_PROVIDERS ?? "{}", Date.now(), usage, env.CRAFT_TASK_GROUP);
+  return collectSignals(root, taskId, dirs, env.CRAFT_TASK_PROVIDERS ?? "{}", Date.now(), usage, env.CRAFT_TASK_GROUP, options.recentExpansionsOnly);
 }
 
 // craft-usage/session-audit.ts
