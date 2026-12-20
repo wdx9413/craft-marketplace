@@ -125,8 +125,8 @@ var Sanitizer = class {
       const candidate = subject.slice(match.start, match.end);
       if (match.name === "email" && !/^[^@]+@[^@]+$/.test(candidate)) throw new Error("Invalid email rule match");
       if (match.name !== "email" && this.bypass?.(match.name, value)) continue;
-      const replacement = match.name === "email" ? `${candidate[0]}*@${candidate.slice(candidate.indexOf("@") + 1)}` : this.token(match.name, value);
-      result += text.slice(end, match.start) + replacement;
+      const replacement2 = match.name === "email" ? `${candidate[0]}*@${candidate.slice(candidate.indexOf("@") + 1)}` : this.token(match.name, value);
+      result += text.slice(end, match.start) + replacement2;
       end = match.end;
       this.count++;
       this.names.add(match.name);
@@ -171,9 +171,173 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+var fields = {
+  recall: ["displayed", "adoptions"],
+  impact: ["callers", "truncated"],
+  compression: ["rawChars", "savedChars", "expansions", "expandedChars"],
+  protection: ["denials", "stopRequests"],
+  verification: ["passes", "failures"],
+  usage: ["matched", "inputTokens", "outputTokens", "reworkInputTokens"]
+};
+var day = 864e5;
+var valid = (value) => Number.isSafeInteger(value) && value >= 0;
+function read(file, limit) {
+  if (!path.isAbsolute(file))
+    throw new Error("Absolute path required");
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.size > limit)
+    throw new Error("Unsupported file");
+  return fs.readFileSync(file, "utf8");
+}
+function replacement(file, role, task, now) {
+  if (file === false)
+    return { source: "disabled" };
+  try {
+    if (typeof file !== "string")
+      throw new Error("Invalid provider");
+    const data = JSON.parse(read(file, 16384));
+    const age = now - Date.parse(data.at);
+    if (data.schema !== "craft.observation.v1" || data.role !== role || data.task_hash !== task || !(age >= 0 && age <= day) || !data.counts || typeof data.counts !== "object")
+      throw new Error("Invalid snapshot");
+    const entries = Object.entries(data.counts);
+    if (!entries.length || entries.some(([key, n]) => !fields[role].includes(key) || !valid(n)))
+      throw new Error("Invalid counts");
+    return { source: "external", counts: Object.fromEntries(entries) };
+  } catch {
+    return { source: "unavailable" };
+  }
+}
 function taskHash(root, taskId, group) {
   const scope = group?.trim() ? ["group", group, taskId] : [path.resolve(root), taskId];
   return createHash("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+}
+function collectSignals(root, taskId, dirs, providers, now, usage, group, recentExpansionsOnly = false) {
+  const task = taskHash(root, taskId, group);
+  const seen = /* @__PURE__ */ new Map();
+  const signals = {};
+  const summary = { task_hash: task, advisory: true, windowDays: recentExpansionsOnly ? 1 : 7, incomplete: false, signals };
+  let config;
+  try {
+    config = JSON.parse(providers);
+    if (!config || typeof config !== "object" || Array.isArray(config))
+      throw new Error("Invalid selection");
+  } catch {
+    config = Object.fromEntries(Object.keys(fields).map((key) => [key, null]));
+    summary.incomplete = true;
+  }
+  for (const role of Object.keys(fields)) {
+    if (recentExpansionsOnly && Object.hasOwn(config, role)) {
+      signals[role] = { source: "disabled" };
+      continue;
+    }
+    signals[role] = Object.hasOwn(config, role) ? replacement(config[role], role, task, now) : { source: "unknown" };
+  }
+  if (signals.usage.source === "unknown" && usage && valid(usage.matched) && usage.matched > 0) {
+    const values = {
+      matched: usage.matched,
+      inputTokens: usage.tokens?.input_tokens,
+      outputTokens: usage.tokens?.output_tokens,
+      reworkInputTokens: usage.reworkTokens?.input_tokens
+    };
+    const counts = Object.fromEntries(Object.entries(values).filter(([, n]) => typeof n === "number" && valid(n)));
+    signals.usage = { source: "local", counts };
+  }
+  let unknownExpansionCost = false;
+  function add(role, metric, n) {
+    if (Object.hasOwn(config, role) || !valid(n))
+      return;
+    const counts = signals[role].counts ?? {};
+    const next = (counts[metric] ?? 0) + n;
+    if (!valid(next))
+      throw new Error("Overflow");
+    counts[metric] = next;
+    signals[role] = { source: "trace", counts };
+  }
+  for (const [index, dir] of dirs.entries()) {
+    for (let i = 0; i <= summary.windowDays; i++) {
+      const date = new Date(now - i * day).toISOString().slice(0, 10);
+      const file = path.join(dir, (index ? "trace-" : "events-") + date + ".jsonl");
+      if (!fs.existsSync(file))
+        continue;
+      try {
+        for (const line of read(file, 1048576).split("\n")) {
+          if (!line)
+            continue;
+          try {
+            const event = JSON.parse(line);
+            const m = event.metrics;
+            const age = now - Date.parse(event.at);
+            if (event.schema !== "craft.trace.v1" || m?.task_hash !== task || !(age >= 0 && age <= summary.windowDays * day))
+              continue;
+            if (typeof event.eventId === "string") {
+              const key = JSON.stringify([event.plugin, event.eventId]);
+              const previous = seen.get(key);
+              if (previous !== void 0) {
+                if (previous !== line)
+                  summary.incomplete = true;
+                continue;
+              }
+              seen.set(key, line);
+            }
+            if (recentExpansionsOnly) {
+              if (event.plugin === "craft-context" && event.cmd === "hook-recall" && m.expansion_advice === true) {
+                add("compression", "advised", 1);
+              }
+              if (event.plugin !== "craft-slim" || event.cmd !== "expand" || event.outcome !== "ok" || typeof event.eventId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(event.eventId) || !valid(m.expanded_chars) || m.expanded_chars === 0)
+                continue;
+            }
+            switch (event.plugin) {
+              case "craft-context":
+                if (event.cmd === "hook-recall")
+                  add("recall", "displayed", m.displayed_count);
+                if (event.cmd === "use")
+                  add("recall", "adoptions", Number(m.adopted === true));
+                break;
+              case "craft-codebase":
+                if (event.cmd === "impact") {
+                  add("impact", "callers", m.callers);
+                  add("impact", "truncated", Number(m.truncated === true));
+                }
+                break;
+              case "craft-slim":
+                if (event.cmd === "expand") {
+                  add("compression", "expansions", 1);
+                  if (!Object.hasOwn(config, "compression") && !unknownExpansionCost) {
+                    const counts = signals.compression.counts;
+                    const amount = m.expanded_chars;
+                    if (valid(amount) && valid((counts.expandedChars ?? 0) + amount)) {
+                      add("compression", "expandedChars", amount);
+                    } else {
+                      unknownExpansionCost = true;
+                      summary.incomplete = true;
+                      delete counts.expandedChars;
+                    }
+                  }
+                }
+                add("compression", "rawChars", m.raw_chars);
+                add("compression", "savedChars", m.saved_chars);
+                break;
+              case "craft-datasec":
+                add("protection", "denials", Number(event.outcome === "denied"));
+                add("protection", "stopRequests", Number(m.decision === "stop_requested"));
+                break;
+              case "craft-super-code":
+                if (event.cmd === "verify")
+                  add("verification", event.outcome === "ok" ? "passes" : "failures", 1);
+                break;
+            }
+          } catch {
+            summary.incomplete = true;
+          }
+        }
+      } catch {
+        summary.incomplete = true;
+      }
+    }
+  }
+  if (Object.values(signals).some((signal) => signal.source === "unavailable"))
+    summary.incomplete = true;
+  return summary;
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
@@ -258,20 +422,26 @@ function recordTrace(input, options = {}) {
     outcome: input.outcome,
     metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
   };
-  const day = formatDayUtc(now);
+  const day2 = formatDayUtc(now);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
   const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
   const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
   const line = JSON.stringify(event);
-  const primaryWritten = appendJsonl(primaryDir, `events-${day}.jsonl`, line, retentionDays, now.getTime());
+  const primaryWritten = appendJsonl(primaryDir, `events-${day2}.jsonl`, line, retentionDays, now.getTime());
   if (primaryWritten)
     return { written: true, path: primaryWritten, event };
   if (fallbackDir) {
-    const fallbackWritten = appendJsonl(fallbackDir, `trace-${day}.jsonl`, line, retentionDays, now.getTime());
+    const fallbackWritten = appendJsonl(fallbackDir, `trace-${day2}.jsonl`, line, retentionDays, now.getTime());
     if (fallbackWritten)
       return { written: true, path: fallbackWritten, event };
   }
   return { written: false, path: null, event };
+}
+function taskSignals(root, taskId, options = {}, usage) {
+  const env = options.env ?? process.env;
+  const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot: root });
+  const dirs = String(env.CRAFT_TRACE).trim().toLowerCase() === "off" ? [] : [primaryDir, fallbackDir];
+  return collectSignals(root, taskId, dirs, env.CRAFT_TASK_PROVIDERS ?? "{}", Date.now(), usage, env.CRAFT_TASK_GROUP, options.recentExpansionsOnly);
 }
 
 // craft-slim/slim.mjs
@@ -543,7 +713,7 @@ function compressJson(text, maxLines) {
   if (slimLines.length <= maxLines) return slimLines.join("\n");
   return [...slimLines.slice(0, maxLines - 1), `... (${slimLines.length - maxLines + 1} lines omitted)`].join("\n");
 }
-function compressLog(lines, maxLines) {
+function compressLog(lines, maxLines, extraLines = 0) {
   const deduped = [];
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
@@ -584,6 +754,9 @@ function compressLog(lines, maxLines) {
         addIdx(i);
       }
     }
+  }
+  for (let i = 1; i <= extraLines; i++) {
+    addIdx(Math.floor(i * deduped.length / (extraLines + 1)));
   }
   const sorted = [...keepIdx].sort((a, b) => a - b);
   const out = [];
@@ -792,6 +965,17 @@ function failureSummary(lines, redacted) {
   ].join("\n");
   return { text, failures, complete, rawPath: null };
 }
+function localTaskHash(root, taskId) {
+  return createHash2("sha256").update(JSON.stringify([path3.resolve(root), taskId])).digest("hex").slice(0, 24);
+}
+function retentionBonus(root, taskId, options) {
+  const env = options.env ?? process.env;
+  if (!taskId || env.CRAFT_SLIM_FEEDBACK !== "on" || options.maxLines !== void 0 || options.maxChars !== void 0) return 0;
+  const report = taskSignals(root, taskId, { env, traceDir: options.traceDir, recentExpansionsOnly: true });
+  const { source, counts } = report.signals.compression;
+  if (report.incomplete || source !== "trace" || !(counts.expansions >= 2)) return 0;
+  return Math.min(DEFAULT_MAX_LINES / 2, Math.floor(counts.expandedChars * DEFAULT_MAX_LINES / DEFAULT_MAX_CHARS));
+}
 function compressOutput(rawText, options = {}) {
   const started = performance.now();
   const scan = new Sanitizer(EXTENDED_RULES, () => "[REDACTED]");
@@ -810,12 +994,12 @@ function compressOutput(rawText, options = {}) {
   const pressureScale = Number.isFinite(pressurePct) && pressurePct >= 70 ? 0.55 : 1;
   const baseMaxLines = Math.max(10, Number(options.maxLines || DEFAULT_MAX_LINES));
   const baseMaxChars = Math.max(400, Number(options.maxChars || DEFAULT_MAX_CHARS));
-  const maxLines = Math.max(10, Math.round(baseMaxLines * pressureScale));
-  const maxChars = Math.max(400, Math.round(baseMaxChars * pressureScale));
+  let maxLines = Math.max(10, Math.round(baseMaxLines * pressureScale));
+  let maxChars = Math.max(400, Math.round(baseMaxChars * pressureScale));
   const root = path3.resolve(options.root || process.cwd());
   const taskId = (options.env ?? process.env).SC_TASK_ID;
   const taskMetric = taskId ? {
-    task_hash: createHash2("sha256").update(JSON.stringify([path3.resolve(root), taskId])).digest("hex").slice(0, 24)
+    task_hash: localTaskHash(root, taskId)
   } : {};
   const cacheParents = [".craft", ".craft/tmp", ".craft/tmp/slim"];
   const saveRaw = options.saveRaw !== false && inspected === input && scan.count === 0 && !clean.includes("[CRAFT_") && cacheParents.every((parent) => !fs3.lstatSync(path3.join(root, parent), { throwIfNoEntry: false })?.isSymbolicLink());
@@ -833,7 +1017,24 @@ function compressOutput(rawText, options = {}) {
   if (marker && Date.now() - marker.mtimeMs < 864e5) {
     return { text: clean, kind, compressed: false, rawPath: null, savedChars: 0, reason: "quality-breaker" };
   }
+  const extraLines = saveRaw && pressureScale === 1 && (lines.length > maxLines || clean.length > maxChars) ? retentionBonus(root, taskId, options) : 0;
+  maxLines += extraLines;
+  maxChars += extraLines * DEFAULT_MAX_CHARS / DEFAULT_MAX_LINES;
+  const policy = extraLines ? { retention_bonus_lines: extraLines } : {};
   if (lines.length <= maxLines && clean.length <= maxChars) {
+    if (extraLines) {
+      recordTrace(
+        {
+          plugin: "craft-slim",
+          cmd: "slim",
+          outcome: "ok",
+          repoRoot: root,
+          durationMs: performance.now() - started,
+          metrics: { ...taskMetric, ...policy, raw_chars: clean.length, slim_chars: clean.length, saved_chars: 0 }
+        },
+        { env: options.env, traceDir: options.traceDir }
+      );
+    }
     return {
       text: clean,
       compressed: false,
@@ -856,7 +1057,7 @@ function compressOutput(rawText, options = {}) {
   else if (kind === "grep") body = compressGrep(lines, maxLines);
   else if (kind === "list") body = compressList(lines, maxLines);
   else if (kind === "json") body = compressJson(clean, maxLines);
-  else body = compressLog(lines, maxLines);
+  else body = compressLog(lines, maxLines, extraLines);
   if (body.length > maxChars) {
     body = `${body.slice(0, maxChars - 40)}
 ... [truncated to ${maxChars} chars]`;
@@ -884,9 +1085,10 @@ function compressOutput(rawText, options = {}) {
       if (previous && !focus && !critical.size && previous.endsWith(`-${hash.slice(-8)}.log`)) {
         const file = path3.join(dir, previous);
         const stat = fs3.lstatSync(file);
-        if (stat.isFile() && nowMs - stat.mtimeMs <= DEFAULT_MAX_RAW_AGE_MS && stat.size === Buffer.byteLength(clean) && fs3.readFileSync(file, "utf8") === clean) {
+        if (stat.isFile() && stat.nlink === 1 && nowMs - stat.mtimeMs <= DEFAULT_MAX_RAW_AGE_MS && stat.size === Buffer.byteLength(clean) && fs3.readFileSync(file, "utf8") === clean) {
           const rawPath2 = ".craft/tmp/slim/" + previous;
-          const text2 = "[craft-slim] identical " + lines.length + " lines | raw: " + rawPath2;
+          const notice = "[craft-slim] identical " + lines.length + " lines | raw: " + rawPath2;
+          const text2 = extraLines && body.length + notice.length + 1 < clean.length ? body + "\n" + notice : notice;
           recordTrace(
             {
               plugin: "craft-slim",
@@ -894,7 +1096,7 @@ function compressOutput(rawText, options = {}) {
               outcome: "ok",
               repoRoot: root,
               durationMs: performance.now() - started,
-              metrics: { ...taskMetric, raw_chars: clean.length, slim_chars: text2.length, saved_chars: clean.length - text2.length, repeated: true }
+              metrics: { ...taskMetric, ...policy, raw_chars: clean.length, slim_chars: text2.length, saved_chars: clean.length - text2.length, repeated: true }
             },
             { env: options.env, traceDir: options.traceDir }
           );
@@ -1004,7 +1206,7 @@ ${footer}`;
     outcome: "ok",
     durationMs: performance.now() - started,
     repoRoot: root,
-    metrics: { ...taskMetric, kind, tokens_before_est: tokensBeforeEst, tokens_after_est: tokensAfterEst, raw_chars: clean.length, slim_chars: text.length, saved_chars: savedChars, saved_pct: savedPct }
+    metrics: { ...taskMetric, ...policy, kind, tokens_before_est: tokensBeforeEst, tokens_after_est: tokensAfterEst, raw_chars: clean.length, slim_chars: text.length, saved_chars: savedChars, saved_pct: savedPct }
   }, { env: options.env, traceDir: options.traceDir });
   return {
     text,
@@ -1026,8 +1228,6 @@ ${footer}`;
 function parseSlimArgs(argv) {
   const args = {
     hint: "auto",
-    maxLines: DEFAULT_MAX_LINES,
-    maxChars: DEFAULT_MAX_CHARS,
     root: process.cwd(),
     saveRaw: true,
     json: false,
@@ -1095,6 +1295,8 @@ async function main(argv = process.argv.slice(2), io = {}) {
       const start = performance.now();
       const text = expandLog(args);
       stdout.write(text + "\n");
+      const task = process.env.SC_TASK_ID;
+      const scoped = task && path3.basename(args.expand).split("-")[1].startsWith(localTaskHash(args.root, task).slice(0, 12));
       recordTrace({
         plugin: "craft-slim",
         cmd: "expand",
@@ -1102,7 +1304,7 @@ async function main(argv = process.argv.slice(2), io = {}) {
         durationMs: performance.now() - start,
         repoRoot: args.root,
         metrics: { expanded_chars: text.length }
-      });
+      }, { env: scoped ? process.env : { ...process.env, SC_TASK_ID: "" } });
       return 0;
     } catch {
       stderr.write("craft-slim: unavailable log or invalid range\n");

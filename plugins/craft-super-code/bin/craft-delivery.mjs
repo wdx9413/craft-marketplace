@@ -3416,7 +3416,7 @@ function recordDelivery(root, taskId, action, actor, rows, findings = []) {
     requireInput(new Set(rows.map((row) => row.stage)).size === rows.length, "Duplicate observation");
     data.observations ??= {};
     for (const row of rows) {
-      requireInput(["merge", "configuration", "migration", "deployment", "runtime"].includes(row.stage) && ["pass", "fail", "blocked", "unknown", "not-run"].includes(row.result), "Invalid observation");
+      requireInput(["push", "merge", "configuration", "migration", "deployment", "runtime"].includes(row.stage) && ["pass", "fail", "blocked", "unknown", "not-run"].includes(row.result), "Invalid observation");
       data.observations[row.stage] = {
         result: row.result,
         target: concise(row.target),
@@ -6230,23 +6230,28 @@ import fs22 from "node:fs";
 function inspect(root, repo) {
   const dir = safePath(root, repo.name);
   if (!fs22.existsSync(`${dir}/.git`)) return { state: "missing" };
+  const snapshot = {};
   try {
     const fp = computeTargetFingerprint(dir);
+    requireInput(fp.ok, "Unreadable repository");
+    snapshot.head = fp.headSha;
+    snapshot.diff = fp.digest;
+    snapshot.commit = fp.clean ? "clean_tree" : "uncommitted";
     const status = productStatus(dir, repo.task, fp);
     const state = readTaskState(dir, { taskId: repo.task });
     const review = readTaskEvidence(dir, "review", state);
-    const ready = status.ready && status.stages.codeReview === "pass" && review?.verdict === "LGTM";
+    const verifiedAt = Date.parse(status.verification?.at);
+    const ready = Number.isFinite(verifiedAt) && status.ready && status.stages.codeReview === "pass" && review?.verdict === "LGTM";
     return {
       state: ready ? "accepted" : "incomplete",
       stages: status.stages,
       plan: digest(JSON.stringify([state.task.planHash, state.task.planVersion])),
-      head: fp.headSha,
-      diff: fp.digest,
-      verifiedAt: Date.parse(status.verification?.at),
+      ...snapshot,
+      verifiedAt,
       items: new Map(status.rows.map((row) => [row.item, row.qa?.evidence]))
     };
   } catch {
-    return { state: "unverified" };
+    return { ...snapshot, state: "unverified" };
   }
 }
 function verifyContract(root, file, tests, binding, evidence) {
@@ -6271,13 +6276,50 @@ function verifyContract(root, file, tests, binding, evidence) {
   const accepted = evidence === qaReference;
   return { status: accepted ? "verified" : "awaiting_qa", accepted, qaReference };
 }
+function schedule2(results, repo, info, execution) {
+  const { name, task, needs } = repo;
+  const dependencies = needs.map((key) => results.get(key));
+  const waiting = dependencies.some((dep) => dep.state !== "accepted");
+  const blockedBy = needs.filter((key) => {
+    const upstream = results.get(key);
+    return upstream.state !== "accepted" || upstream.verifiedAt > info.verifiedAt;
+  });
+  const state = blockedBy.length ? "blocked" : info.state;
+  if (!waiting && state !== "accepted") {
+    let action = "resolve";
+    if (info.state === "incomplete") action = "advance";
+    if (state === "blocked") action = "reverify";
+    execution.push({ name, task, action });
+  }
+  const inputs = digest(JSON.stringify(dependencies.map((dep) => dep.output)));
+  const { head, diff, plan, verifiedAt, commit, stages } = info;
+  const output = digest(JSON.stringify([inputs, name, task, head, diff, plan, verifiedAt]));
+  results.set(name, {
+    ...info,
+    state,
+    task,
+    needs,
+    inputs,
+    output,
+    blockedBy,
+    stages: {
+      local: info.state,
+      commit: commit ?? "unknown",
+      push: "unknown",
+      merge: "unknown",
+      deployment: "unknown",
+      runtime: "unknown",
+      ...stages
+    }
+  });
+}
 function joint(root, plan, file) {
   const pending = plan?.repositories;
   requireInput(Array.isArray(pending) && pending.length >= 2 && pending.length <= 32, "Expected 2\u201332 repositories");
   const names = /* @__PURE__ */ new Set();
   const directories = /* @__PURE__ */ new Set();
   for (const repo of pending) {
-    requireInput(typeof repo?.name === "string" && /^[\w-][\w.-]{0,99}$/u.test(repo.name) && typeof repo.task === "string" && /^[\w-][\w.-]{0,79}$/u.test(repo.task) && Array.isArray(repo.needs) && !names.has(repo.name), "Invalid or duplicate repository");
+    requireInput(typeof repo?.name === "string" && /^[\w-][\w.-]{0,99}$/u.test(repo.name) && typeof repo.task === "string" && /^[\w-][\w.-]{0,79}$/u.test(repo.task) && Array.isArray(repo.needs) && new Set(repo.needs).size === repo.needs.length && !names.has(repo.name), "Invalid or duplicate repository");
     names.add(repo.name);
     const directory2 = safePath(root, repo.name);
     if (!fs22.existsSync(directory2)) continue;
@@ -6293,38 +6335,43 @@ function joint(root, plan, file) {
       "Expected 1\u201364 unique contract tests with runner and item"
     );
   }
+  const terminal = plan.contract.repository;
+  const consumed = new Set(pending.flatMap((repo) => repo.needs));
+  requireInput(!consumed.has(terminal), "Integration must run last");
+  const extra = [...names].filter((key) => key !== terminal && !consumed.has(key));
+  const graph2 = pending.map((repo) => repo.name === terminal ? { ...repo, needs: [...repo.needs, ...extra] } : repo);
+  const execution = [];
   const results = /* @__PURE__ */ new Map();
   const waves = [];
   while (results.size < pending.length) {
-    const wave = pending.filter((r) => !results.has(r.name) && r.needs.every((name) => results.has(name)));
+    const wave = graph2.filter((r) => !results.has(r.name) && r.needs.every((name) => results.has(name)));
     requireInput(wave.length, "Dependency cycle or missing dependency");
     waves.push(wave.map((r) => r.name));
-    for (const repo of wave) {
-      const info = inspect(root, repo);
-      const blockedBy = repo.needs.filter((name) => {
-        const upstream = results.get(name);
-        return upstream.state !== "accepted" || upstream.verifiedAt > info.verifiedAt;
-      });
-      if (blockedBy.length) info.state = "blocked";
-      results.set(repo.name, { ...info, blockedBy });
-    }
+    for (const repo of wave) schedule2(results, repo, inspect(root, repo), execution);
   }
   const owner = results.get(plan.contract.repository);
-  const repositories = [...results].map(([name, info]) => ({ name, ...info, items: void 0 }));
+  const repositories = [...results].map(([name, info]) => ({
+    name,
+    ...info,
+    items: void 0,
+    commit: void 0
+  }));
   const identity = [
     plan.contract.repository,
     plan.contract.item,
     pending.map(({ name, task, needs }) => [name, task, needs]),
     repositories.map(({ name, head, diff, verifiedAt }) => [name, head, diff, verifiedAt])
   ];
-  if (tests) {
-    identity.push(tests.map(({ runner, item }) => [runner, item]), repositories.map((r) => r.plan));
-  }
+  if (tests) identity.push(tests.map(({ runner, item }) => [runner, item]));
+  identity.push(repositories.map((r) => r.plan));
   const binding = digest(JSON.stringify(identity));
   const evidence = owner.items?.get(plan.contract.item);
   const contract = verifyContract(root, file, tests, binding, evidence);
   const ready = repositories.every((info) => info.state === "accepted" && info.verifiedAt <= owner.verifiedAt) && contract.accepted;
-  return { ready, binding, waves, repositories, contract, code: ready ? 0 : 3 };
+  if (!ready && !execution.length) {
+    execution.push({ name: terminal, task: owner.task, action: "joint" });
+  }
+  return { ready, binding, waves, execution, repositories, contract, code: ready ? 0 : 3 };
 }
 
 // craft-super-code/scripts/craft-delivery.mjs

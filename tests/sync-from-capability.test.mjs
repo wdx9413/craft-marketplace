@@ -86,10 +86,13 @@ test("shipped marketplace plugins include datasec/super-code/context hooks, refe
 test('full candidate sync records shared sources and packages new binaries before staging', async t => {
   const { execFileSync } = await import('node:child_process');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'candidate-sync-'));
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
   const init = dir => {
     fs.mkdirSync(dir, { recursive: true });
-    const git = (...args) => execFileSync('git', args, { cwd: dir });
+    const git = (...args) => execFileSync('git', args, {
+      cwd: dir,
+      env: { ...process.env, GIT_CONFIG_GLOBAL: os.devNull },
+    });
     git('init', '-q');
     git('-c', 'user.name=test', '-c', 'user.email=local', 'commit', '--allow-empty', '-qm', 'fixture');
   };
