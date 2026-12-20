@@ -1448,7 +1448,13 @@ function recordAttempt(root, taskId, receipt) {
     row.passed = receipt.ok && receipt.status === "pass";
     row.verifiedAt = receipt.at;
     row.firstPass ??= row.passed;
-    if (!row.passed) row.failures++;
+    if (!row.passed) {
+      row.failures++;
+      row.errors ??= [];
+      if (receipt.signature && row.errors.length < 128) {
+        row.errors.push(digest(JSON.stringify(receipt.signature)));
+      }
+    }
     if (receipt.ctxSessionIds?.length) row.recalled = true;
     if (receipt.ctxUseId) row.uses = [.../* @__PURE__ */ new Set([...row.uses, digest(receipt.ctxUseId)])];
     delete row.usage;
