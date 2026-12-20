@@ -33,11 +33,11 @@ Super Code 支持带交接的「换个会话继续」。默认压缩三次后提
 
 运行 `node plugins/craft-datasec/bin/hook.mjs rules` 查看生效规则。CRAFT_DATASEC_RULES 可以追加指定规则，CRAFT_DATASEC_PROFILE=strict 可以启用凭据和其他扩展检查。项目自定义规则仍然有效。Context、Slim 和 Super Code 写入记忆、缓存或报告时继续使用各自的保护规则。
 
-在市场根目录运行 `node plugins/craft-datasec/bin/craft-doctor.mjs codex`，其他宿主将参数改成 claude 或 antigravity。这个命令读取包内声明。若 execution 或 trust 为 unknown，尚无法确认宿主会拦截。升级后应复查 Hook 内容和信任状态。
+在市场根目录运行 `node plugins/craft-datasec/bin/craft-doctor.mjs codex`，其他宿主将参数改成 claude 或 antigravity。这个命令读取包内声明。Claude Code 和 Codex 的 runtime 会列出近 24 小时匹配的本地事件、未观察到的事件和下一步核对方法。请从实际项目目录运行诊断，任务期间沿用相同的 SC_TASK_ID。未提供任务标识时记录可能来自同名目录。手动调用也能留下记录。若 execution 或 trust 为 unknown，尚无法确认宿主会拦截。升级后应复查 Hook 内容和信任状态。
 
 在隔离环境使用本地测试端点，先用普通合成文本验证请求能到达，再使用可触发规则的合成输入，核对宿主明确拒绝且端点没有收到该输入。两次请求均未到达时不能判为成功。不要用真实敏感数据试验。任何一项未确认，都应暂停依赖这条路径传递敏感内容。
 
-本轮默认安装测试中，Claude 拦截了合成手机号和邮箱，普通文本与非联系方式样本通过。Codex 的本机测试端点收到了这四类样本。Codex 用户需在 /hooks 审阅实际命令和信任状态，再独立复验。Antigravity 未完成真实会话验证。Claude 不能保证替换失败输出，另两端缺少独立的 PostToolUseFailure 事件。
+本轮默认安装测试中，Claude 拦截了合成手机号和邮箱，普通文本与非联系方式样本通过。Codex 的本机测试端点收到了这四类样本。Codex 用户需在 /hooks 审阅实际命令和信任状态，再独立复验。本轮按范围暂不验收 Antigravity。Claude 不能保证替换失败输出，另两端缺少独立的 PostToolUseFailure 事件。
 
 同一任务在各命令中使用相同的 SC_TASK_ID。先通过 craft-ctx search 查找候选，实际使用时执行 use。专项验证传入 craft-verify --ctx-use-id，随后用 feedback --from-verify --task 结算。通用验证不自动给召回内容加分。团队或全局晋升须确认共享范围。三端事件回放不代表用户环境已加载插件。
 

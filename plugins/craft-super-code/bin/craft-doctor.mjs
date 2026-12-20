@@ -159,6 +159,7 @@ import { randomUUID } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
+var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
   const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path2.join(os.homedir(), ".craft-traces");
@@ -181,7 +182,85 @@ var adapters = {
   codex: [".codex-plugin", "hooks/codex-hooks.json"],
   antigravity: [".antigravity-plugin", "hooks.json"]
 };
-function inspect(root, host2) {
+var day2 = 864e5;
+var maxTraceBytes = 4 * 1024 * 1024;
+var outcomes = /* @__PURE__ */ new Set(["ok", "fail", "error", "skipped", "denied", "asked", "tripped", "duplicate", "stale"]);
+function traceTail(file) {
+  const fd = fs3.openSync(file, fs3.constants.O_RDONLY | fs3.constants.O_NOFOLLOW | fs3.constants.O_NONBLOCK);
+  try {
+    const stat = fs3.fstatSync(fd);
+    if (!stat.isFile()) throw new Error("Expected regular trace file");
+    const start = Math.max(0, stat.size - maxTraceBytes);
+    const buffer = Buffer.alloc(stat.size - start);
+    const bytes = fs3.readSync(fd, buffer, 0, buffer.length, start);
+    const lines = buffer.toString("utf8", 0, bytes).split("\n");
+    if (start) lines.shift();
+    return { lines, partial: start > 0 || bytes < buffer.length };
+  } finally {
+    fs3.closeSync(fd);
+  }
+}
+function recentHooks() {
+  const rows = [];
+  if (String(process.env.CRAFT_TRACE).trim().toLowerCase() === "off") return { rows, disabled: true };
+  const repoRoot = process.cwd();
+  const { primaryDir, fallbackDir } = resolveTraceDirs({ repoRoot });
+  const task2 = process.env.SC_TASK_ID;
+  const expected = task2 && taskHash(repoRoot, task2, process.env.CRAFT_TASK_GROUP);
+  const now = Date.now();
+  let incomplete = false;
+  for (const [dir, prefix] of [[primaryDir, "events"], [fallbackDir, "trace"]]) {
+    for (const time of [now, now - day2]) {
+      const date = new Date(time).toISOString().slice(0, 10);
+      const file = path3.join(dir, prefix + "-" + date + ".jsonl");
+      try {
+        const { lines, partial } = traceTail(file);
+        incomplete ||= partial;
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const row = JSON.parse(line);
+            if (expected && row.metrics?.task_hash !== expected) continue;
+            const at = Date.parse(row.at);
+            if (row.schema === CRAFT_TRACE_SCHEMA && row.repo === path3.basename(repoRoot) && at >= now - day2 && at <= now && outcomes.has(row.outcome)) {
+              rows.push({ plugin: row.plugin, host: row.host, cmd: row.cmd, outcome: row.outcome, at: new Date(at).toISOString() });
+            }
+          } catch {
+            incomplete = true;
+          }
+        }
+      } catch (error) {
+        if (error.code !== "ENOENT") incomplete = true;
+      }
+    }
+  }
+  return { rows, incomplete };
+}
+function runtimeEvidence(host2, name, events, evidence) {
+  if (host2 === "antigravity" || !events.length) return;
+  const { rows, incomplete, disabled } = evidence();
+  const latest = /* @__PURE__ */ new Map();
+  for (const row of rows) {
+    if (row.host !== host2 || row.plugin !== name) continue;
+    const event = name === "craft-context" && row.cmd === "hook-recall" ? "UserPromptSubmit" : row.cmd;
+    if (!events.includes(event) || latest.get(event)?.at >= row.at) continue;
+    latest.set(event, { event, at: row.at, outcome: row.outcome });
+  }
+  let source = latest.size ? "trace" : "no-match";
+  if (incomplete) source = "incomplete";
+  if (disabled) source = "disabled";
+  const review = host2 === "codex" ? "Codex \u672A\u4FE1\u4EFB\u7684 Hook \u4E0D\u4F1A\u6267\u884C\u3002\u8BF7\u5728 /hooks \u6838\u5BF9\u5F53\u524D\u547D\u4EE4\u3001\u5185\u5BB9\u54C8\u5E0C\u548C\u4FE1\u4EFB\u72B6\u6001\u3002" : "\u8BF7\u5728 Claude Code \u4E2D\u6838\u5BF9\u5DF2\u542F\u7528\u63D2\u4EF6\u548C /hooks \u4E2D\u7684\u5B9E\u9645\u547D\u4EE4\u3002";
+  return {
+    source,
+    latest: [...latest.values()],
+    unobserved: events.filter((event) => !latest.has(event)),
+    scope: process.env.SC_TASK_ID ? "\u8FD1 24 \u5C0F\u65F6\u540C\u540D\u76EE\u5F55\u4E14\u4EFB\u52A1\u54C8\u5E0C\u4E00\u81F4" : "\u8FD1 24 \u5C0F\u65F6\u4EC5\u6309\u76EE\u5F55\u540D\u5339\u914D\u5DE5\u4F5C\u533A",
+    caution: "\u672C\u5730\u8BB0\u5F55\u53EF\u80FD\u6765\u81EA\u624B\u52A8\u8C03\u7528\u6216\u5176\u4ED6\u7248\u672C\uFF0C\u4E0D\u80FD\u8BC1\u660E\u5BBF\u4E3B\u5DF2\u6267\u884C\u6216\u5DF2\u62E6\u622A\u3002",
+    limitation: incomplete ? "\u8BB0\u5F55\u4E0D\u5B8C\u6574\u3002\u6BCF\u4EFD\u65E5\u5FD7\u53EA\u8BFB\u53D6\u672B\u5C3E 4 MiB\uFF0C\u8DF3\u8FC7\u65E0\u6CD5\u8BFB\u53D6\u6216\u89E3\u6790\u7684\u8BB0\u5F55\u3002" : void 0,
+    nextStep: review + "\u5728\u9694\u79BB\u4F1A\u8BDD\u4F7F\u7528\u65E0\u654F\u611F\u4FE1\u606F\u7684\u6D4B\u8BD5\u63D0\u793A\u548C\u53EA\u8BFB\u547D\u4EE4 pwd\uFF0C\u6838\u5BF9\u5BBF\u4E3B\u4E8B\u4EF6\u548C\u5B9E\u9645\u7ED3\u679C\uFF0C\u518D\u4ECE\u76F8\u540C\u5DE5\u4F5C\u76EE\u5F55\u590D\u67E5\u65F6\u95F4\u3002"
+  };
+}
+function inspect(root, host2, evidence = recentHooks) {
   const adapter = Object.hasOwn(adapters, host2) && adapters[host2];
   if (!adapter) return { host: host2, status: "unsupported" };
   const read2 = (file) => JSON.parse(fs3.readFileSync(path3.join(root, file), "utf8"));
@@ -210,7 +289,8 @@ function inspect(root, host2) {
     if (name === "craft-datasec" && events.includes("PostToolUseFailure")) gaps.push("failure-output-replacement");
     let status = gaps.length || inaccessible.length ? "degraded" : "configured";
     if (missing.length || !version || !name || binaries.length < 2) status = "failed";
-    return { host: host2, name, version, events, missing, gaps, inaccessible, status, execution: "unknown", trust: "unknown" };
+    const runtime = runtimeEvidence(host2, name, events, evidence);
+    return { host: host2, name, version, events, missing, gaps, inaccessible, status, execution: "unknown", trust: "unknown", runtime };
   } catch (error) {
     return { host: host2, status: "failed", error: error.code ?? "invalid manifest" };
   }
@@ -218,7 +298,12 @@ function inspect(root, host2) {
 var [requested, ...roots] = process.argv.slice(2);
 var fallback = process.env.CLAUDE_PLUGIN_ROOT ? "claude" : "unknown";
 var host = requested || (process.env.CODEX_HOME ? "codex" : fallback);
-var reports = (roots.length ? roots : [path3.resolve(import.meta.dirname, "..")]).flatMap((root) => (host === "all" ? Object.keys(adapters) : [host]).map((id) => inspect(root, id)));
+var snapshot;
+function sharedEvidence() {
+  snapshot ??= recentHooks();
+  return snapshot;
+}
+var reports = (roots.length ? roots : [path3.resolve(import.meta.dirname, "..")]).flatMap((root) => (host === "all" ? Object.keys(adapters) : [host]).map((id) => inspect(root, id, sharedEvidence)));
 var conflicts = [];
 var sharedEvents = [];
 for (const id of Object.keys(adapters)) {
