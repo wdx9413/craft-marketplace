@@ -1895,7 +1895,8 @@ function sample(root, taskId) {
   const file = safePath(root, path9.join(getTaskDir(root, task.taskId), "outcomes.json"));
   const all = fs10.existsSync(file) ? JSON.parse(fs10.readFileSync(file, "utf8")) : {};
   const key = digest(JSON.stringify([task.planHash, task.planVersion]));
-  all[key] ||= { tier: task.recommendedTier, attempts: 0, failures: 0, uses: [], recalled: false };
+  all[key] ||= { mode: task.mode, attempts: 0, failures: 0, uses: [], recalled: false };
+  if (all[key].mode !== task.mode) all[key].mode = "unknown";
   return { row: all[key], save: () => atomic(file, JSON.stringify(all)) };
 }
 function usageObservation(root, taskId) {
@@ -1946,8 +1947,9 @@ function metrics(root, useId) {
       let use = row.recalled ? "recalled" : "unrecorded";
       if (row.uses.length) use = "used";
       const host = row.source || "unknown";
-      const key = [row.tier, host, use].join("/");
-      const bucket = groups.get(key) || { tier: row.tier, host, use, tasks: 0, passed: 0, firstPass: 0, retries: 0, measured: 0, tokens: 0 };
+      const mode = ["manual", "auto"].includes(row.mode) ? row.mode : "unknown";
+      const key = [mode, host, use].join("/");
+      const bucket = groups.get(key) || { mode, host, use, tasks: 0, passed: 0, firstPass: 0, retries: 0, measured: 0, tokens: 0 };
       bucket.tasks++;
       if (typeof row.firstAcceptance === "boolean") {
         bucket.acceptedFirst = (bucket.acceptedFirst || 0) + Number(row.firstAcceptance);

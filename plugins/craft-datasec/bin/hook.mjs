@@ -733,7 +733,23 @@ function blockedShell(env, name) {
   return env.CRAFT_DATASEC_BLOCK_SHELL === "1" && /^(?:Bash|PowerShell|shell|shell_command|exec|exec_command|run_command|write_stdin|send_command_input)$/iu.test(name);
 }
 function opaqueAttachments(payload) {
-  return [payload.attachments, payload.images, payload.files].some((value) => value != null && (!Array.isArray(value) || value.length > 0));
+  let remaining = 4096;
+  function inspect(value, depth) {
+    if (--remaining < 0 || depth > 24) return true;
+    if (!value || typeof value !== "object") return false;
+    const envelope = value;
+    if (typeof envelope.type === "string" && /^(?:(?:input|output)_)?(?:image|audio|video|document|file|image_url|base64)$/iu.test(envelope.type) && ["data", "source", "url", "file_id", "file_url", "image_url", "bytes"].some((key) => key in envelope)) return true;
+    if ("blob" in envelope && ("mimeType" in envelope || "uri" in envelope)) return true;
+    for (const key of Object.keys(envelope)) {
+      const child = envelope[key];
+      if (/^(?:attachments?|image_url|input_audio|file_data|fileData|inlineData|inline_data)$/iu.test(key) || depth === 0 && ["images", "files"].includes(key)) {
+        if (child != null && (!Array.isArray(child) || child.length)) return true;
+      }
+      if (inspect(child, depth + 1)) return true;
+    }
+    return false;
+  }
+  return payload.tool_name === "view_image" || inspect(payload, 0);
 }
 function riskyShell(name, input) {
   if (!/^(Bash|PowerShell)$/iu.test(name)) return false;
@@ -815,7 +831,7 @@ function scopedApproval(input, root, host, env) {
 }
 function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "silent", env = process.env) {
   if (event === "PostToolUseFailure") {
-    if (typeof input.error === "string") {
+    if (typeof input.error === "string" && !opaqueAttachments(input)) {
       const scan = new Sanitizer(rules, () => "");
       scan.text(input.error);
       if (!scan.count) return {};
@@ -829,6 +845,7 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
       if (typeof input.prompt !== "string" || input.hook_event_name && input.hook_event_name !== event) return block;
       if (opaqueAttachments(input)) return { decision: "block", reason: "craft-datasec\uFF1A\u8BF7\u5148\u5728\u672C\u5730\u68C0\u67E5\u9644\u4EF6\u5E76\u79FB\u9664\u672A\u9A8C\u8BC1\u5185\u5BB9\u3002" };
       scan.text(input.prompt);
+      if (input.content !== void 0) scan.value(input.content);
       return scan.count ? { decision: "block", reason: "craft-datasec\uFF1A\u8BF7\u5148\u5728\u672C\u5730\u8131\u654F\u540E\u518D\u63D0\u4EA4\u3002" } : {};
     } catch {
       return block;
@@ -845,6 +862,7 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
     if (event === "PreToolUse") {
       const args = input.tool_input ?? {};
       const name = input.tool_name ?? "";
+      if (opaqueAttachments(input)) return denied(FAILURE);
       if (host === "claude" && riskyShell(name, args)) return denied("craft-datasec\uFF1A\u547D\u4EE4\u53EF\u80FD\u8F93\u51FA\u51ED\u636E\uFF0C\u8BF7\u5728\u672C\u5730\u68C0\u67E5\u3002");
       if (blockedShell(env, name)) return denied("craft-datasec\uFF1A\u5F53\u524D\u4F1A\u8BDD\u5DF2\u7981\u7528\u547D\u4EE4\u5DE5\u5177\uFF0C\u8BF7\u5728\u672C\u5730\u68C0\u67E5\u8F93\u51FA\u3002");
       const detector = new Sanitizer(
@@ -876,6 +894,7 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
       if (!localEdit(input.cwd, args)) return denied("craft-datasec\uFF1A\u65E0\u6CD5\u9A8C\u8BC1\u672C\u5730\u7F16\u8F91\u76EE\u6807\u3002");
       return { hookSpecificOutput: { hookEventName: event, updatedInput: restore(args, getVault()) } };
     }
+    if (opaqueAttachments(input)) return { ...hidden(host, FAILURE, null), continue: false, stopReason: FAILURE };
     if (input.tool_response === void 0) throw new Error("Missing tool result");
     const sanitizer = new Sanitizer(
       rules,
@@ -1111,12 +1130,12 @@ function handleAntigravityEvent(event, payload, root, rules, mode, env) {
     }
     return {};
   }
+  if (opaqueAttachments(payload)) return { decision: "deny", reason: FAILURE };
   if (event === "PreInvocation" || event === "PostToolUse") {
     const scan = new Sanitizer(rules, () => "[REDACTED]", () => false);
     if (event === "PreInvocation") {
-      if (opaqueAttachments(payload)) return { decision: "deny", reason: FAILURE };
-      if (typeof payload.lastUserInput !== "string") return {};
-      scan.text(payload.lastUserInput);
+      if (typeof payload.lastUserInput === "string") scan.text(payload.lastUserInput);
+      if (payload.content !== void 0) scan.value(payload.content);
     } else {
       scan.value(payload);
     }
@@ -1125,6 +1144,7 @@ function handleAntigravityEvent(event, payload, root, rules, mode, env) {
   if (event !== "PreToolUse") return {};
   const toolCall = payload.toolCall && typeof payload.toolCall === "object" && !Array.isArray(payload.toolCall) ? payload.toolCall : {};
   const toolName = typeof toolCall.name === "string" ? toolCall.name : "";
+  if (toolName === "view_image") return { decision: "deny", reason: FAILURE };
   if (blockedShell(env, toolName)) return { decision: "deny", reason: "craft-datasec\uFF1A\u5F53\u524D\u4F1A\u8BDD\u5DF2\u7981\u7528\u547D\u4EE4\u5DE5\u5177\u3002" };
   const args = toolCall.args && typeof toolCall.args === "object" ? toolCall.args : {};
   const detector = new Sanitizer(

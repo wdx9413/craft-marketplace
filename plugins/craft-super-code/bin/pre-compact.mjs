@@ -369,7 +369,7 @@ var SECTION_HEADINGS = {
 };
 var SECTION_ORDER = ["goal", "done", "next", "decided", "open", "watch_out"];
 var REQUIRED_SECTIONS = ["Goal", "Done", "Next", "Decided", "Open", "Watch out", "Context snapshot"];
-var FRONTMATTER_FIELDS = ["schema", "reason", "status", "generated_at", "tier", "branch", "head"];
+var FRONTMATTER_FIELDS = ["schema", "reason", "status", "generated_at", "branch", "head"];
 var UsageError = class extends Error {
 };
 function usage() {
@@ -488,8 +488,8 @@ function collectSnapshot(root) {
     iteration: loopState.iteration ?? "unavailable",
     promise: loopState.completionPromise ?? loopState.promise ?? "unavailable"
   } : { status: "unavailable", iteration: "unavailable", promise: "unavailable" };
-  const policy = readJsonFile(path6.join(root, ".super-code", "policy.json"));
-  const tier = policy && policy.tier ? String(policy.tier) : "unavailable";
+  const task = readJsonFile(path6.join(root, ".craft", "tmp", "task-gate.json"));
+  const mode = task?.mode === "auto" ? "auto" : "manual";
   const presentPaths = [];
   for (const candidate of ["spec.md", "SPEC.md", "issues", "docs/spec", "spec"]) {
     if (fs6.existsSync(path6.join(root, candidate))) presentPaths.push(candidate);
@@ -499,7 +499,7 @@ function collectSnapshot(root) {
     head,
     uncommitted,
     loop,
-    tier,
+    mode,
     spec_issues_paths: presentPaths.length > 0 ? presentPaths.join(", ") : "unavailable"
   };
 }
@@ -536,7 +536,7 @@ function renderSnapshot(snapshot) {
     `- Git HEAD: ${snapshot.head}`,
     `- \u672A\u63D0\u4EA4\u6587\u4EF6 (git status --porcelain): ${snapshot.uncommitted}`,
     `- Loop \u72B6\u6001: ${snapshot.loop.status}; \u8FED\u4EE3: ${snapshot.loop.iteration}; promise: ${snapshot.loop.promise}`,
-    `- Tier: ${snapshot.tier}`,
+    `- Mode: ${snapshot.mode}`,
     `- spec/issues \u8DEF\u5F84: ${snapshot.spec_issues_paths}`
   ];
   return `## Context snapshot
@@ -552,7 +552,7 @@ function renderHandoff({ root, reason, data = {}, now: now2 = () => (/* @__PURE_
     `reason: ${yamlScalar(reason)}`,
     `status: ${yamlScalar("active")}`,
     `generated_at: ${yamlScalar(generatedAt)}`,
-    `tier: ${yamlScalar(data.tier ?? snapshot.tier)}`,
+    `mode: ${yamlScalar(snapshot.mode)}`,
     `branch: ${yamlScalar(data.branch ?? snapshot.branch)}`,
     `head: ${yamlScalar(data.head ?? snapshot.head)}`,
     "---"

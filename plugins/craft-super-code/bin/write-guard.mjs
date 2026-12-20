@@ -2111,7 +2111,7 @@ function decideWriteGuard(input, options = {}) {
       }
     }
     if (gate && !state.stale && !state.effectiveApproved && (gate.gate === "plan" || state.source === "task")) {
-      const reason = `Super Code write-guard: \u5F53\u524D\u4EFB\u52A1\u5904\u4E8E WAIT_PLAN \u4EBA\u5DE5\u95E8\u7981\uFF08tier=${gate.recommendedTier}\uFF09\uFF0C\u5C1A\u672A\u83B7\u5F97\u7528\u6237\u6279\u51C6\uFF0C\u7981\u6B62\u7F16\u8F91 ${rel}\u3002\u8BF7\u5148\u5411\u7528\u6237\u5448\u73B0\u8BA1\u5212\uFF0C\u83B7\u6279\u540E\u6267\u884C craft-classify --gate plan --approve-plan \u518D\u4FEE\u6539\u3002`;
+      const reason = `Super Code write-guard: \u5F53\u524D\u4EFB\u52A1\u5904\u4E8E WAIT_PLAN \u4EBA\u5DE5\u95E8\u7981\uFF0C\u5C1A\u672A\u83B7\u5F97\u7528\u6237\u6279\u51C6\uFF0C\u7981\u6B62\u7F16\u8F91 ${rel}\u3002\u8BF7\u5148\u5411\u7528\u6237\u5448\u73B0\u8BA1\u5212\uFF0C\u83B7\u6279\u540E\u6267\u884C craft-classify --gate plan --approve-plan \u518D\u4FEE\u6539\u3002`;
       recordTrace({ plugin: "craft-super-code", cmd: "write-guard", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { rule: "unapproved_plan_gate", path: rel } }, { env });
       return deny(reason);
     }
