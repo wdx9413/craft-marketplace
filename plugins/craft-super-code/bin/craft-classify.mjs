@@ -1325,8 +1325,8 @@ function usage() {
   --json           stdout \u4EC5\u8F93\u51FA\u5355\u884C JSON
   --files LIST     \u9017\u53F7\u5206\u9694\u7684\u5F85\u6539\u6587\u4EF6\u8DEF\u5F84\uFF0C\u7528\u4E8E\u53D7\u4FDD\u62A4\u8DEF\u5F84\u547D\u4E2D
   --keywords LIST  \u9017\u53F7\u5206\u9694\u7684\u9700\u6C42\u5173\u952E\u8BCD\uFF0C\u7528\u4E8E\u98CE\u9669\u4E3B\u9898\u4E0E\u9636\u6BB5\u5EFA\u8BAE
-  --mode manual|auto  \u9ED8\u8BA4 manual\uFF0Cauto \u4EC5\u7528\u4E8E\u7528\u6237\u660E\u786E\u5F00\u542F\u5168\u81EA\u52A8\u7684\u4EFB\u52A1
-  --min-tier L1|L2|L3  \u4FDD\u7559\u4EFB\u52A1\u5DF2\u8FBE\u5230\u7684\u6700\u9AD8\u6863\u4F4D\uFF0C\u53EA\u5347\u4E0D\u964D
+  --mode manual|auto  \u9ED8\u8BA4\u624B\u52A8\u786E\u8BA4\uFF0C\u660E\u786E\u8981\u6C42\u81EA\u52A8\u5B8C\u6210\u65F6\u7528 auto\u3002L5 \u662F\u81EA\u52A8\u5B8C\u6210\u5E76\u4E25\u683C\u68C0\u67E5\u7684\u517C\u5BB9\u5199\u6CD5
+  --min-tier L1|L2|L3  \u5185\u90E8\u68C0\u67E5\u5F3A\u5EA6\uFF0C\u81EA\u52A8\u9009\u62E9\u3002\u5355\u72EC\u6307\u5B9A L5 \u7B49\u540C\u4E25\u683C\u68C0\u67E5\uFF0C\u4E0D\u4F1A\u6388\u4E88\u81EA\u52A8\u6267\u884C\u6743\u9650
   --gate plan|acceptance  \u5F00\u5DE5\u6216\u9A8C\u6536\u95E8\u7981\u3002\u7701\u7565\u65F6\u53EA\u91C7\u96C6\u5224\u6863\u4FE1\u53F7
   --verify-exit 0|1|2|3  \u5F53\u524D\u6539\u52A8\u7684\u5B9E\u9645\u9A8C\u8BC1\u9000\u51FA\u7801
   --review-verdict VALUE  \u53D6\u81EA craft-review --json \u7684 verdict\uFF0CL3 \u53EA\u63A5\u53D7 LGTM
@@ -1347,8 +1347,8 @@ reasonCodes\u3001nextStageSuggestion\u3001human_confirmation_required\u3002
 \u9000\u51FA\u7801\uFF1A0 \u6210\u529F\uFF0C1 \u68C0\u67E5\u5931\u8D25/\u62D2\u7EDD\uFF0C2 \u7528\u6CD5/IO \u9519\u8BEF\u3002`;
 }
 var FLOW_OPTIONS = /* @__PURE__ */ new Map([
-  ["--mode", ["manual", "auto"]],
-  ["--min-tier", ["L1", "L2", "L3"]],
+  ["--mode", ["manual", "auto", "L5"]],
+  ["--min-tier", ["L1", "L2", "L3", "L5"]],
   ["--gate", ["plan", "acceptance"]],
   ["--verify-exit", ["0", "1", "2", "3"]],
   ["--review-verdict", ["LGTM", "FINDINGS", "EMPTY", "DRY_RUN", "TRUNCATED", "UNCONFIGURED"]]
@@ -1444,6 +1444,11 @@ function parseArgs2(argv) {
   if (args.approvePlan && args.gate !== "plan") {
     throw new UsageError("--approve-plan requires --gate plan");
   }
+  if (args.mode === "L5") {
+    args.mode = "auto";
+    args["min-tier"] = "L3";
+  }
+  if (args["min-tier"] === "L5") args["min-tier"] = "L3";
   return args;
 }
 function exists(p) {
@@ -1628,9 +1633,9 @@ function formatText(report) {
     `ci: ${yesNo(report.ci)}  tests: ${yesNo(report.tests)}`,
     `protectedHits: ${report.protectedHits.join(", ") || "(none)"}`,
     `riskHits: ${report.riskHits.join(", ") || "(none)"}`,
-    `tierFloor: ${report.tierFloor ?? "null"}  reasonCodes: ${report.reasonCodes.join(", ") || "(none)"}`,
+    `reasonCodes: ${report.reasonCodes.join(", ") || "(none)"}`,
     `nextStageSuggestion: ${report.nextStageSuggestion}`,
-    `mode: ${report.mode}  recommendedTier: ${report.recommendedTier}`,
+    `\u6267\u884C\u65B9\u5F0F\uFF1A${report.mode === "auto" ? "\u81EA\u52A8\u5B8C\u6210" : "\u624B\u52A8\u786E\u8BA4"} \xB7 ${{ L1: "\u57FA\u7840\u68C0\u67E5", L2: "\u5E38\u89C4\u68C0\u67E5", L3: "\u4E25\u683C\u68C0\u67E5" }[report.recommendedTier]}`,
     `human_confirmation_required: ${report.human_confirmation_required}`
   ];
   if (report.ecosystemHints?.length > 0) {

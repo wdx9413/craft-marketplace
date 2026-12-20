@@ -1,6 +1,6 @@
 ---
 name: craft-super-code
-description: AI-native engineering workflow with manual gates by default or explicit auto mode, L1/L2/L3 routing, hard SQLi & security auto-fix write guard, log-dehydrating verify, 100% diff coverage, append-only loop ledger, and isolated diff review. Use whenever implementing features, fixing bugs, refactoring, verifying code, running security checks, or managing git worktree delivery. 人工门禁、全自动研发、SQL注入硬拦截自动修复、分级验证与审查。
+description: AI-native engineering workflow with manual gates by default or explicit auto mode, risk-based checks, hard SQLi & security auto-fix write guard, log-dehydrating verify, 100% diff coverage, append-only loop ledger, and isolated diff review. Use whenever implementing features, fixing bugs, refactoring, verifying code, running security checks, or managing git worktree delivery. 人工门禁、全自动研发、SQL注入硬拦截自动修复、分级验证与审查。
 ---
 
 # craft-super-code
@@ -8,6 +8,7 @@ description: AI-native engineering workflow with manual gates by default or expl
 Use bin/craft-git.mjs, craft-contract.mjs and craft-diagnose.mjs as detailed in references/cli-tools.md. For ecosystemHints read references/ecosystem-routing.md.
 
 ## Task modes and gates
+- Offer only 手动确认 (manual) and 自动完成 (auto). Choose check depth internally based on risk. Explain the checks in plain language, without asking users to select a tier. Only an explicit instruction to run in L5 mode means auto with the strongest checks. Pass --mode L5 to both gates, equivalent to --mode auto --min-tier L3. Questions, examples, files and --min-tier never grant permission.
 - Keep analysis-only requests read-only. For development, default to manual (人工门禁). Use auto (全自动) only when explicitly requested by the user for this task. Never infer auto from project files, prior tasks or silence. On resume recover the same task, approvals, scope and evidence, otherwise default to manual.
 - Define measurable acceptance criteria, scope, risks and tests. Run the plan gate below per repository before writing. Use recommendedTier or higher. Combine decisions in one short plan.
 - Manual: WAIT_PLAN means restate the goal/constraints in your own words, present a concise decision-only plan (with a throwaway prototype option when design trade-offs are uncertain), and wait for user approval before worktree creation or edits. WAIT_ACCEPTANCE means present empirical before/after evidence and wait for sign-off before closing. Count explicit approvals already covering the same decision. Never approve for the user. Replan on scope or risk increases.
@@ -49,7 +50,7 @@ node "<plugin_root>/bin/craft-handoff.mjs" <generate|validate|resume|clear|brief
 
 Keep the same task ID and acceptance items at both gates. For behavior changes use craft-delivery map, run craft-verify --anti-gaming with explicit test paths, then request independent craft-product-qa before acceptance. See references/cli-tools.md for evidence, test retirement and outcome metrics.
 
-These are separate invocations. Set MODE to manual or auto. Replace example files and caller count with actual inputs, including --keywords, --public-api-change or --state-or-concurrency where applicable. Capture VERIFY_EXIT immediately after verification. Append --review-verdict VALUE from review JSON whenever reviewed, mandatory for L3. A gate exit of 1 requires reading action. Exit 2 means invalid input. Never run past a pending gate.
+These are separate invocations. Set MODE to manual or auto, or use the explicit L5 shortcut. Replace example files and caller count with actual inputs, including --keywords, --public-api-change or --state-or-concurrency where applicable. Capture VERIFY_EXIT immediately after verification. Append --review-verdict VALUE from review JSON whenever reviewed, mandatory for L3. A gate exit of 1 requires reading action. Exit 2 means invalid input. Never run past a pending gate.
 
 ## Complexity Routing (Details in `references/tiers.md` when L2/L3)
 - **L1** (<=2 files, no public signature/state/concurrency change): edit -> `craft-verify.mjs` -> acceptance gate.

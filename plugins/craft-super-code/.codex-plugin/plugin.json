@@ -1,7 +1,7 @@
 {
   "name": "craft-super-code",
   "version": "0.35.0",
-  "description": "Manual approval by default, task-scoped auto mode, L1/L2/L3 routing, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
+  "description": "Manual approval by default, task-scoped auto mode, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
   "author": {
     "name": "wdx9413"
   },
@@ -68,17 +68,17 @@
   ],
   "interface": {
     "displayName": "Super Code",
-    "shortDescription": "默认人工门禁，可显式开启全自动模式。按 L1/L2/L3 分级开发、验证与审查。",
-    "longDescription": "用确定性脚本封装构建/测试日志脱水、反作弊门禁、三振熔断器、L3 隔离式高危 Diff 审查与高危命令防护。",
+    "shortDescription": "默认手动确认，也可以要求自动完成。检查强度随改动风险自动调整。",
+    "longDescription": "用确定性脚本封装构建/测试日志脱水、反作弊门禁、三振熔断器、高风险改动的独立审查与高危命令防护。",
     "developerName": "wdx9413",
     "category": "Coding",
     "defaultPrompt": [
-      "使用 craft-rollover 准备交接，展示续接选项。"
+      "使用手动确认模式分析需求，说明方案与验证范围。"
     ],
     "capabilities": [
-      "L1/L2/L3 routing",
+      "risk-based checks",
       "Dehydrated verify & 3-strike breaker",
-      "Isolated L3 diff review"
+      "Independent review"
     ]
   }
 }

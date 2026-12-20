@@ -38,3 +38,27 @@ test('offline install replaces stale files and restores the previous tree on man
   assert.equal(fs.readFileSync(old, 'utf8'), 'previous');
   probe();
 });
+
+test('installed workflow offers two modes and honors an explicit strict automation request', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mode-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(import.meta.dirname, '../plugins');
+  assert.equal(syncFromCapability(source, root, { apply: true }).synced.length, 6);
+  const plugin = path.join(root, 'plugins/craft-super-code');
+  const run = (...args) => {
+    const child = spawnSync(process.execPath, [path.join(plugin, 'bin/craft-classify.mjs'), ...args], {
+      cwd: root, timeout: 10000, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: root },
+    });
+    assert.equal(child.status, 0, child.stderr);
+    return child.stdout;
+  };
+  assert.match(run(), /手动确认/);
+  assert.match(run('--mode', 'auto'), /自动完成/);
+  const strict = JSON.parse(run('--mode', 'L5', '--json'));
+  assert.equal(strict.mode, 'auto');
+  assert.equal(strict.recommendedTier, 'L3');
+  assert.equal(JSON.parse(run('--min-tier', 'L5', '--json')).mode, 'manual');
+  const skill = fs.readFileSync(path.join(plugin, 'skills/craft-super-code/SKILL.md'), 'utf8');
+  assert.match(skill, /手动确认.*自动完成/);
+  assert.match(skill, /--mode L5/);
+});

@@ -24,6 +24,8 @@ function summarize(bucket, incomplete) {
 function outcomes(directories) {
   const roots = new Set(directories.map((dir) => fs.realpathSync(dir)));
   const total = empty();
+  const months = /* @__PURE__ */ new Map();
+  let undated = 0;
   const groups = /* @__PURE__ */ new Map();
   let remainingBytes = 16 * 1024 * 1024;
   let remainingFiles = 4096;
@@ -54,7 +56,17 @@ function outcomes(directories) {
         const usage = row.usage?.tokens;
         const parts = [usage?.input_tokens, usage?.output_tokens];
         const tokens = row.tokens ?? (parts.every((n) => Number.isSafeInteger(n) && n >= 0) ? parts[0] + parts[1] : null);
-        for (const bucket of [total, group]) {
+        const buckets = [total, group];
+        const at = row.verifiedAt;
+        if (typeof at === "string" && Number.isFinite(Date.parse(at)) && new Date(at).toISOString() === at) {
+          const month = at.slice(0, 7);
+          const period = months.get(month) ?? empty();
+          months.set(month, period);
+          buckets.push(period);
+        } else {
+          undated++;
+        }
+        for (const bucket of buckets) {
           bucket.tasks++;
           bucket.passed += Number(row.passed);
           bucket.firstPass += Number(row.firstPass);
@@ -77,6 +89,8 @@ function outcomes(directories) {
     advisory: true,
     incomplete,
     ...summarize(total, incomplete),
+    undated,
+    trend: [...months.keys()].sort().map((month) => ({ month, ...summarize(months.get(month), incomplete) })),
     groups: [...groups].map(([cohort, values]) => ({ cohort, ...summarize(values, incomplete) }))
   };
 }
@@ -1448,19 +1462,39 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
     fingerprints.add(key);
     return false;
   };
-  const track = (name, input) => {
+  const calls = /* @__PURE__ */ new Map();
+  let repeatedFailures = 0;
+  let unattributedFailures = 0;
+  const track = (name, input, id, agent) => {
+    if (id) {
+      const fingerprint = name && input ? createHash3("sha256").update(JSON.stringify([name, input])).digest("hex") : "";
+      unattributedFailures += calls.get(id)?.matchedFailures ?? 0;
+      calls.set(id, calls.has(id) ? null : { fingerprint, agent, matchedFailures: 0 });
+    }
     if (name && input && repeated("call", [name, input])) {
       repeatedCalls++;
       if (/^(read|read_file|readfile)$/i.test(name)) repeatedReads++;
       if (/^(grep|search|glob|web_search|search_file)$/i.test(name)) repeatedSearches++;
     }
   };
-  const output = (value) => {
+  const output = (value, id, result) => {
+    const call = calls.get(id);
+    if (call?.agent && typeof result.adopted === "boolean") {
+      if (call.decision === void 0) call.decision = result.adopted;
+      else if (call.decision !== result.adopted) call.decision = null;
+    }
     if (value.length > 2e3 && repeated("output", value)) {
       repeatedOutputs++;
       repeatedChars += value.length;
     }
-    if (/^(?:error:|exit code [1-9]|fatal:)/im.test(value)) failedOutputs++;
+    if (result.is_error === true || /^(?:error:|exit code [1-9]|fatal:)/im.test(value)) {
+      failedOutputs++;
+      if (!call?.fingerprint || !value) unattributedFailures++;
+      else {
+        call.matchedFailures++;
+        if (!call.failure) call.failure = createHash3("sha256").update(value).digest("hex");
+      }
+    }
   };
   let subagentCalls = 0;
   let compactions = 0;
@@ -1577,8 +1611,9 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
       toolCalls += 1;
       const toolName = toStr(payload?.name);
       const bodyStr = toStr(payload?.input) || toStr(payload?.arguments);
-      track(toolName, bodyStr);
-      if (SUBAGENT_TOOL_RE.test(toolName) || /spawn_agent\(/u.test(bodyStr)) {
+      const agent = SUBAGENT_TOOL_RE.test(toolName) || /spawn_agent\(/u.test(bodyStr);
+      track(toolName, bodyStr, toStr(payload.call_id), agent);
+      if (agent) {
         subagentCalls += 1;
         trackSubagentType(toolName);
       }
@@ -1586,7 +1621,7 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
       for (const tc of obj.tool_calls) {
         toolCalls += 1;
         const name = toStr(tc?.name);
-        track(name, tc?.args);
+        track(name, tc?.args, toStr(tc?.id), SUBAGENT_TOOL_RE.test(name));
         if (SUBAGENT_TOOL_RE.test(name)) {
           subagentCalls += 1;
           const args = tc?.args && typeof tc.args === "object" ? tc.args : null;
@@ -1597,11 +1632,11 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
       const content = obj.message.content;
       if (Array.isArray(content)) {
         for (const block of content) {
-          if (block?.type === "tool_result") output(toStr(block.content));
+          if (block?.type === "tool_result") output(toStr(block.content), toStr(block.tool_use_id), block);
           if (block?.type === "tool_use") {
             toolCalls += 1;
             const name = toStr(block.name);
-            track(name, block.input);
+            track(name, block.input, toStr(block.id), SUBAGENT_TOOL_RE.test(name));
             if (SUBAGENT_TOOL_RE.test(name)) {
               subagentCalls += 1;
               const inp = block.input && typeof block.input === "object" ? block.input : null;
@@ -1612,7 +1647,8 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
       }
     }
     const rawText = toStr(obj.content) || (payloadType.endsWith("_output") ? toStr(payload?.output) : "");
-    if (payloadType.endsWith("_output") || type === "TOOL_RESULT") output(rawText);
+    if (payloadType.endsWith("_output")) output(rawText, toStr(payload.call_id), payload);
+    else if (type === "TOOL_RESULT") output(rawText, toStr(obj.tool_call_id), obj);
     if (rawText) {
       if (TRUNCATED_RE.test(rawText)) {
         truncatedOutputs++;
@@ -1636,7 +1672,17 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
     totalTokens: b.totalTokens,
     pctOfSession: totalAllTokens > 0 ? Number((b.totalTokens / totalAllTokens * 100).toFixed(1)) : 0
   })).sort((a, b) => b.totalTokens - a.totalTokens).slice(0, 10);
+  const subagentResults = { adopted: 0, unused: 0, unknown: subagentCalls };
+  for (const call of calls.values()) {
+    if (call?.failure && repeated("failure", [call.fingerprint, call.failure])) repeatedFailures++;
+    if (typeof call?.decision === "boolean") {
+      subagentResults[call.decision ? "adopted" : "unused"]++;
+      subagentResults.unknown--;
+    }
+  }
   const recommendations = [];
+  if (repeatedFailures) recommendations.push(repeatedFailures + " identical failed retries. Check prerequisites before retrying.");
+  if (subagentResults.unused) recommendations.push(subagentResults.unused + " explicitly unused agent results. Review delegation scope.");
   if (repeatedInjections) recommendations.push(repeatedInjections + " repeated context injections. Check duplicate hooks.");
   if (repeatedCalls) recommendations.push(repeatedCalls + " identical requests including " + repeatedReads + " reads and " + repeatedSearches + " searches. Check changes before repeating.");
   if (repeatedOutputs) recommendations.push(repeatedChars + " repeated output characters. Reuse the earlier evidence or expand only changed lines.");
@@ -1677,6 +1723,9 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
     repeatedOutputs,
     repeatedChars,
     failedOutputs,
+    repeatedFailures,
+    unattributedFailures,
+    subagentResults,
     subagentCalls,
     compactions,
     truncatedOutputs,
@@ -1700,6 +1749,7 @@ function auditSessionFile(filePath) {
 function formatSessionAudit(report) {
   const out = [
     `SESSION AUDIT | host=${report.host} | lines=${report.lines} | tools=${report.toolCalls} | subagents=${report.subagentCalls} (${report.subagentVerdict})`,
+    `RESULTS | repeated_failures=${report.repeatedFailures} unattributed_failures=${report.unattributedFailures} agents_adopted=${report.subagentResults.adopted} agents_unused=${report.subagentResults.unused} agents_unknown=${report.subagentResults.unknown}`,
     `CONTEXT | peak=${report.peakTokens}/${report.contextWindow} (${report.peakUsagePct}%) | compactions=${report.compactions} | cache_hit=${report.cacheHitRatePct}% | cache_breaks=${report.cacheBreaks.length} | truncated=${report.truncatedOutputs} | hooks=${report.hookEvents}`
   ];
   if (report.topPrompts.length > 0) {

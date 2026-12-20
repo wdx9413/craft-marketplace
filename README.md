@@ -4,6 +4,8 @@
 
 Super Code 支持带交接的「换个会话继续」。默认压缩三次后提醒，保留原工作区，新会话核验成功才移交受管租约。原生选项和自动打开取决于宿主支持。
 
+常规安装、升级和回退直接使用插件目录，无需 ZIP。Super Code 默认「手动确认」，选择「自动完成」后会在已授权范围内持续修复和验证。明确要求「使用 L5」等价于自动完成并执行最严格检查。单独选择检查强度不会授予自动执行权限。
+
 六个插件均可单独安装，宿主按需启动。具体发布来源和每包 SHA-256 摘要见 [release.json](release.json)。dirty 表示载荷来自尚未提交的工作树，不能仅从基线提交复现。
 
 | 插件 | 入口 | 用途 |
@@ -42,7 +44,7 @@ node scripts/token-budget-check.mjs plugins --all
 node --test tests/*.test.mjs
 ```
 
-核心三包前置元数据按每 3 个字符约 1 token 估算，上限 2,000。--all 报告六包估计。实际会话用量另通过 Usage 查看。Git 推送前检查见 [pre-push-check](scripts/pre-push-check.mjs)。归档按需在 dist/packages 生成。
+核心三包前置元数据按每 3 个字符约 1 token 估算，上限 2,000。--all 报告六包估计。实际会话用量另通过 Usage 查看。Git 推送前检查见 [pre-push-check](scripts/pre-push-check.mjs)。如需核验生成文件，由构建端在干净源码中运行 `node scripts/build-cli-plugins.mjs --print-build-pin`，将输出的独立摘要传给市场覆盖率检查的 `--marketplace-build`。摘要绑定两个源码提交与六个插件。
 
 ## 插件聚合与 Host 优先级
 

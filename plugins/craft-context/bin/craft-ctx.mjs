@@ -10,8 +10,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 function taskHash(root, taskId, group) {
-  const scope = group?.trim() ? ["group", group, taskId] : [path.resolve(root), taskId];
-  return createHash("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+  const scope2 = group?.trim() ? ["group", group, taskId] : [path.resolve(root), taskId];
+  return createHash("sha256").update(JSON.stringify(scope2)).digest("hex").slice(0, 24);
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
@@ -129,8 +129,8 @@ var portableRules = /* @__PURE__ */ new Map([
 ]);
 var portableSource = "\u72EC\u7ACB\u9879\u76EE\u91C7\u7528\u5E76\u9A8C\u8BC1\u901A\u8FC7";
 var digest = (value) => createHash2("sha256").update(value).digest("hex");
-function recordProof(home, summary, project, repository, task, evidence, blocked) {
-  const file = path3.join(home, `proof-${digest(summary)}.json`);
+function recordProof(home, proofKey, project, repository, task, evidence, blocked) {
+  const file = path3.join(home, `proof-${digest(proofKey)}.json`);
   const stat = fs3.lstatSync(file, { throwIfNoEntry: false });
   if (stat && (!stat.isFile() || stat.size > 1024 * 1024)) throw Error("Invalid proof store");
   const proofs = stat ? JSON.parse(fs3.readFileSync(file, "utf8")) : [];
@@ -145,8 +145,8 @@ function recordProof(home, summary, project, repository, task, evidence, blocked
   }
   return !blocked && independent;
 }
-function reopenProof(home, summary, apply, revise) {
-  const file = path3.join(home, `proof-${digest(summary)}.json`);
+function reopenProof(home, proofKey, apply, revise) {
+  const file = path3.join(home, `proof-${digest(proofKey)}.json`);
   if (!fs3.lstatSync(file).isFile() || fs3.readFileSync(file, "utf8") !== "null") throw Error("Expected suspended proof");
   const temp = `${file}.${process.pid}.tmp`;
   if (!apply) return;
@@ -159,6 +159,40 @@ var reviewedBoundaries = /* @__PURE__ */ new Map([
   ["\u6D4B\u8BD5\u62A5\u544A\u5E94\u533A\u5206\u8DF3\u8FC7\u548C\u5B9E\u9645\u6267\u884C\u7684\u7528\u4F8B", "\u6D4B\u8BD5\u7ED3\u679C\u6838\u9A8C\u4E14\u6709\u9010\u9879\u6267\u884C\u8BB0\u5F55"],
   ["\u8D85\u65F6\u6837\u672C\u53EA\u80FD\u8BF4\u660E\u5DF2\u5173\u8054\u8BF7\u6C42\u7684\u5931\u8D25\u539F\u56E0", "\u8FD0\u884C\u65E5\u5FD7\u5206\u6790\u4E14\u8BF7\u6C42\u6807\u8BC6\u552F\u4E00"]
 ]);
+var statement = /^(?:单元测试|集成测试|回归测试|接口测试|性能测试|故障分析|日志分析|结果核验|代码评审|变更评审|数据校验|迁移验证)应(?:先核对|先记录|先验证|区分|比较|保留|检查|核对)(?:输入条件|输出结果|错误类型|失败样本|基准结果|执行环境|边界条件|异常分支|重试次数|请求标识|时间范围|实际结果与预期结果|失败与跳过|事实与推断)$/u;
+var scope = /^(?:本地|离线|隔离|只读|自动化|手动)(?:单元测试|集成测试|回归测试|接口测试|性能测试|故障分析|日志分析|结果核验|代码评审|变更评审|数据校验|迁移验证)$/u;
+var condition = /^且(?:可隔离复现|有基准结果|有逐项执行记录|请求标识唯一|输入条件一致|执行环境一致|有失败样本|时间范围一致)$/u;
+function canonical(home, summary, boundary, revised) {
+  if (![summary, boundary, revised].every((text2) => typeof text2 === "string" && text2.length <= 40) || !statement.test(summary) || !scope.test(boundary) || !revised.startsWith(boundary) || !condition.test(revised.slice(boundary.length))) {
+    throw Error("Unsupported generic rule or scope");
+  }
+  const id = digest(JSON.stringify([home, summary, boundary, revised]));
+  return { id, summary, boundary, revised };
+}
+var reviewFile = (home, summary) => path3.join(home, `review-${digest(summary)}.json`);
+function reviewRule(home, summary, boundary, revised, confirmation, apply) {
+  const rule = canonical(home, summary, boundary, revised);
+  if (apply) {
+    if (confirmation !== rule.id) throw Error("Confirm the reviewed rule with --confirm-share --id ID");
+    fs3.writeFileSync(reviewFile(home, summary), JSON.stringify(rule), { mode: 384, flag: "wx" });
+  }
+  return { ...rule, applied: apply, requiredProjects: 2 };
+}
+function portableRule(home, summary) {
+  const boundary = portableRules.get(summary);
+  if (boundary) return { id: void 0, summary, boundary, revised: reviewedBoundaries.get(summary) };
+  const file = reviewFile(home, summary);
+  const stat = fs3.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return;
+  if (!stat.isFile() || stat.size > 1024 || (stat.mode & 63) !== 0 || stat.uid !== process.getuid()) {
+    throw Error("Unsafe local review");
+  }
+  const raw = fs3.readFileSync(file, "utf8");
+  const saved = JSON.parse(raw);
+  const rule = canonical(home, summary, saved.boundary, saved.revised);
+  if (JSON.stringify(rule) !== raw) throw Error("Local review changed");
+  return rule;
+}
 
 // ../craft-common/craft-common-base/dist/digest.js
 import { createHash as createHash3 } from "node:crypto";
@@ -2824,16 +2858,22 @@ var CraftContextStore = class {
     const ok = results.every((r) => r.ok);
     return { ok, skipped: skippedAll, results, message: results.map((r) => r.message).join("\n") };
   }
+  reviewPortable(summary, boundary, revised, confirmation, apply) {
+    if (!this.projectDir || path5.dirname(path5.dirname(this.projectDir)) !== this.globalDir) throw Error("Use a private Git context");
+    return reviewRule(this.globalDir, summary, boundary, revised, confirmation, apply);
+  }
   recheck(id, expectedRevision, apply) {
     const found = this.findEntryAcrossTiers(id);
     if (!found || found.entry.revision !== expectedRevision) throw Error("Expected current suspended template");
     const { entry, tier } = found;
-    const boundary = reviewedBoundaries.get(entry.summary);
-    if (!boundary) throw Error("Unsupported template");
+    const rule = portableRule(this.globalDir, entry.summary);
+    if (!rule || tier === "global" && entry.scenarioKey !== rule.id) throw Error("Unsupported template");
+    const boundary = rule.revised;
+    const proofKey = rule.id ?? entry.summary;
     if (tier === "local") {
       const global = this.readTierEntries("global");
       if (!this.projectDir || path5.dirname(path5.dirname(this.projectDir)) !== this.globalDir || entry.member !== "experience" || entry.concept !== "procedure" || entry.targetPath || !global.accessible || global.entries.some((e) => e.summary === entry.summary)) throw Error("Use suspended global template");
-      reopenProof(this.globalDir, entry.summary, apply, () => {
+      reopenProof(this.globalDir, proofKey, apply, () => {
         const result = this.upsert({
           scopeTier: "global",
           member: "experience",
@@ -2844,6 +2884,7 @@ var CraftContextStore = class {
           trustState: "paused",
           scopeTag: "personal",
           tags: ["\u901A\u7528\u7ECF\u9A8C"],
+          scenarioKey: rule.id,
           sourceSummary: portableSource,
           sections: { conclusion: entry.summary, boundary, verification: "\u5F85\u4E24\u4E2A\u72EC\u7ACB\u9879\u76EE\u590D\u9A8C" }
         });
@@ -2852,7 +2893,7 @@ var CraftContextStore = class {
     } else {
       if (tier !== "global" || entry.sourceSummary !== portableSource || entry.trustState !== "paused") throw Error("Expected suspended template");
       const next = { ...entry, revision: expectedRevision + 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
-      reopenProof(this.globalDir, next.summary, apply, () => {
+      reopenProof(this.globalDir, proofKey, apply, () => {
         const body = this.readBody(entry).replace(/^触发边界[：:].*$/mu, `\u89E6\u53D1\u8FB9\u754C\uFF1A${boundary}`);
         this.writeNoteFile(next, body);
         found.entries[found.index] = next;
@@ -2862,18 +2903,20 @@ var CraftContextStore = class {
     return { id, boundary, applied: apply, requiredProjects: 2 };
   }
   recordPortableExperience(entry, blocked, task = "", evidence = "") {
-    let boundary = portableRules.get(entry.summary);
-    if (!boundary || !this.projectDir || path5.dirname(path5.dirname(this.projectDir)) !== this.globalDir || !this.repositoryId || entry.scopeTier !== "local" || entry.member !== "experience" || entry.concept !== "procedure" || entry.targetPath) return;
+    if (!this.projectDir || path5.dirname(path5.dirname(this.projectDir)) !== this.globalDir || !this.repositoryId || entry.scopeTier !== "local" || entry.member !== "experience" || entry.concept !== "procedure" || entry.targetPath) return;
     const global = this.readTierEntries("global");
     const existing = global.entries.findIndex((e) => e.summary === entry.summary && e.sourceSummary === portableSource);
     const prior = global.entries[existing];
-    const revised = reviewedBoundaries.get(entry.summary);
+    const rule = blocked && prior ? { id: prior.scenarioKey, summary: prior.summary, boundary: "", revised: "" } : portableRule(this.globalDir, entry.summary);
+    if (!rule || prior && prior.scenarioKey !== rule.id) return;
+    let { boundary } = rule;
+    const { revised, summary } = rule;
     if (prior && this.readBody(prior).includes(`\u89E6\u53D1\u8FB9\u754C\uFF1A${revised}`)) boundary = revised;
     const body = this.readBody(entry);
     if (!blocked && (extractConclusionLine(body) !== entry.summary || /^触发边界[：:]\s*(.+)$/mu.exec(body)?.[1]?.trim() !== boundary)) return;
     const ready = recordProof(
       this.globalDir,
-      entry.summary,
+      rule.id ?? summary,
       path5.basename(this.projectDir),
       this.repositoryId,
       task,
@@ -2887,16 +2930,17 @@ var CraftContextStore = class {
       this.writeNoteFile(paused, this.readBody(paused));
       this.writeTierEntries("global", global.entries);
     }
-    if (!ready || existing >= 0 || this.isTombstoned(this.readTierTombstones("global"), void 0, entry.summary)) return;
-    const { summary } = entry;
+    if (!ready || global.entries.some((item) => item.summary === summary) || this.isTombstoned(this.readTierTombstones("global"), void 0, entry.summary)) return;
     this.upsert({
       scopeTier: "global",
       member: "experience",
       concept: "procedure",
       summary,
+      forceNew: true,
       verified: true,
       scopeTag: "personal",
       tags: ["\u901A\u7528\u7ECF\u9A8C"],
+      scenarioKey: rule.id,
       sourceSummary: portableSource,
       sections: { conclusion: summary, boundary, verification: portableSource }
     });
@@ -4268,7 +4312,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: "Usage: craft-ctx <search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|history|revoke|forget|check|maintain|migrate|migrate-project|learn|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]"
+      output: "Usage: craft-ctx <search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|history|revoke|forget|check|maintain|migrate|migrate-project|learn|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]"
     };
   }
   let root = defaultRoot;
@@ -4814,6 +4858,10 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
     }
     if (cmd === "learn") {
       return { exitCode: 0, output: JSON.stringify({ trial: store.learn(taskId) }) };
+    }
+    if (cmd === "review-rule") {
+      const rule = store.reviewPortable(summary, boundary, narrowBoundary ?? "", confirmShare ? id : "", apply && !dryRun);
+      return { exitCode: 0, output: JSON.stringify(rule) };
     }
     if (cmd === "recheck") {
       return { exitCode: 0, output: JSON.stringify(store.recheck(id, expectedRevision, apply)) };
