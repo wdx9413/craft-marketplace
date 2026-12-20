@@ -6,7 +6,7 @@ var EMAIL_LOCAL_MAX = 64;
 var MAX_SCAN_CHARS = 8 * 1024 * 1024;
 var PHONE = String.raw`(?<![0-9A-Za-z])(?:\+?86[ .-]?)?1[3-9]\d(?:\d{8}|[ .-]\d{4}[ .-]\d{4})(?![0-9A-Za-z]|\.\d)`;
 var EMAIL = String.raw`(?<![A-Z0-9._%+-])[A-Z0-9][A-Z0-9._%+-]{0,${EMAIL_LOCAL_MAX}}@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![A-Z0-9.-])`;
-var DEFAULT_RULES = [
+var EXTENDED_RULES = [
   { name: "phone", pattern: PHONE },
   { name: "identity", pattern: String.raw`(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)`, enabled: false },
   { name: "email", pattern: EMAIL, flags: "i" },
@@ -25,6 +25,7 @@ var DEFAULT_RULES = [
   { name: "iban", pattern: String.raw`\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b`, enabled: false },
   { name: "cn_address", pattern: String.raw`(?:[\p{Script=Han}]{2,6}(?:省|市|自治区))[\p{Script=Han}0-9]{2,20}(?:区|县|市)[\p{Script=Han}0-9A-Za-z-]{2,30}(?:路|街|道|巷|弄|号|栋|楼|室)`, flags: "u", enabled: false }
 ];
+var DEFAULT_RULES = EXTENDED_RULES.map((rule) => rule.name === "phone" || rule.name === "email" ? rule : { ...rule, enabled: false });
 var FULLWIDTH = /[０-９＠]/;
 function fold(text) {
   return text.replace(/[０-９＠]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 65248));
@@ -312,7 +313,7 @@ function decideSlimHook(payload, options = {}) {
   const cmdField = payload?.tool_input && typeof payload.tool_input.cmd === "string" ? "cmd" : "command";
   const command = isAntigravity ? payload?.toolCall?.args?.CommandLine : payload?.tool_input?.[cmdField];
   if (typeof command !== "string") return {};
-  const scan = new Sanitizer(DEFAULT_RULES, () => "");
+  const scan = new Sanitizer(EXTENDED_RULES, () => "");
   try {
     scan.text(command);
   } catch {

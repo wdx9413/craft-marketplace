@@ -17,7 +17,7 @@
   "interface": {
     "displayName": "Craft DataSec",
     "shortDescription": "零依赖本地敏感信息同步脱敏与拦截 Hook（三端统一）。",
-    "longDescription": "本地 Hook 默认检查手机号、邮箱和高置信凭据。",
+    "longDescription": "默认仅检查手机号和邮箱。附件检查和其他规则需显式启用。",
     "developerName": "wdx9413",
     "category": "Security",
     "capabilities": [

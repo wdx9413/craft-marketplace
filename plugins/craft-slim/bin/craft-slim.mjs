@@ -23,14 +23,14 @@ function opaqueAttachments(payload) {
   }
   return payload.tool_name === "view_image" || inspect(payload, 0);
 }
-function inspectStructured(raw, scan) {
+function inspectStructured(raw, scan, protectMedia = false) {
   function decode(text, depth) {
     if (!/^\s*[[{"]/u.test(text)) return text;
     if (depth > 4) throw Error("Nested encoding limit");
     return JSON.parse(text, (_, value) => typeof value === "string" ? decode(value, depth + 1) : value);
   }
   const content = decode(raw, 0);
-  if (opaqueAttachments({ content })) throw new Error("Opaque content");
+  if (protectMedia && opaqueAttachments({ content })) throw new Error("Opaque content");
   scan.value(content);
 }
 
@@ -40,7 +40,7 @@ var EMAIL_LOCAL_MAX = 64;
 var MAX_SCAN_CHARS = 8 * 1024 * 1024;
 var PHONE = String.raw`(?<![0-9A-Za-z])(?:\+?86[ .-]?)?1[3-9]\d(?:\d{8}|[ .-]\d{4}[ .-]\d{4})(?![0-9A-Za-z]|\.\d)`;
 var EMAIL = String.raw`(?<![A-Z0-9._%+-])[A-Z0-9][A-Z0-9._%+-]{0,${EMAIL_LOCAL_MAX}}@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![A-Z0-9.-])`;
-var DEFAULT_RULES = [
+var EXTENDED_RULES = [
   { name: "phone", pattern: PHONE },
   { name: "identity", pattern: String.raw`(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)`, enabled: false },
   { name: "email", pattern: EMAIL, flags: "i" },
@@ -59,6 +59,7 @@ var DEFAULT_RULES = [
   { name: "iban", pattern: String.raw`\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b`, enabled: false },
   { name: "cn_address", pattern: String.raw`(?:[\p{Script=Han}]{2,6}(?:省|市|自治区))[\p{Script=Han}0-9]{2,20}(?:区|县|市)[\p{Script=Han}0-9A-Za-z-]{2,30}(?:路|街|道|巷|弄|号|栋|楼|室)`, flags: "u", enabled: false }
 ];
+var DEFAULT_RULES = EXTENDED_RULES.map((rule) => rule.name === "phone" || rule.name === "email" ? rule : { ...rule, enabled: false });
 var FULLWIDTH = /[０-９＠]/;
 function fold(text) {
   return text.replace(/[０-９＠]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 65248));
@@ -720,7 +721,7 @@ function safeRecords(input, scan) {
     }
     const prior = scan.count;
     try {
-      inspectStructured(record.slice(start).replace(/,\s*$/u, ""), scan);
+      inspectStructured(record.slice(start).replace(/,\s*$/u, ""), scan, true);
       output.push(scan.count === prior && !opaqueAttachments({ content: record }) ? record : "[REDACTED]");
     } catch {
       output.push("[REDACTED]");
@@ -736,7 +737,7 @@ function readSlimLog(root, ref) {
   const stat = fs3.lstatSync(file);
   if (!stat.isFile() || stat.nlink !== 1 || stat.size > DEFAULT_MAX_RAW_BYTES || Date.now() - stat.mtimeMs > DEFAULT_MAX_RAW_AGE_MS) throw new Error("Unavailable log");
   const value = fs3.readFileSync(file, "utf8");
-  const scan = new Sanitizer(DEFAULT_RULES, () => "");
+  const scan = new Sanitizer(EXTENDED_RULES, () => "");
   scan.text(value);
   if (scan.count || value.includes("[CRAFT_") || safeRecords(value, scan) !== value) throw new Error("Unsafe log");
   return value;
@@ -793,7 +794,7 @@ function failureSummary(lines, redacted) {
 }
 function compressOutput(rawText, options = {}) {
   const started = performance.now();
-  const scan = new Sanitizer(DEFAULT_RULES, () => "[REDACTED]");
+  const scan = new Sanitizer(EXTENDED_RULES, () => "[REDACTED]");
   const input = stripAnsi(rawText);
   let clean;
   let inspected;

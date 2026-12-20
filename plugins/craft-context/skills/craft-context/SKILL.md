@@ -5,6 +5,8 @@ description: Cross-session local memory, knowledge, experience, repo/device note
 
 # craft-context
 
+Note text is screened locally for phone numbers, email addresses and credentials independently of the DataSec hook.
+
 Invoke the bundled CLI directly from this plugin's root (`<plugin_root>` is two directories above this `SKILL.md`, i.e. `../../bin/craft-ctx.mjs`; on Claude Code `${CLAUDE_PLUGIN_ROOT}/bin/craft-ctx.mjs`; on Codex `${PLUGIN_ROOT}/bin/craft-ctx.mjs`):
 
 ```bash
