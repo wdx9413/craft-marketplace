@@ -154,3 +154,15 @@ GitHub 仓库 issue/PR 只读轮询、0-Token 收件箱与脱敏门禁。配置�
 ### 0.32 任务接续
 
 Super Code 可通过 craft-worktree recent、resume、checkpoint、recover 和 history 接续任务。Context 以待确认草稿接收归档决策。快照保存在本机 Git 公共目录，未加密，敏感仓库可用 SC_SNAPSHOT=off 禁用自动文件快照。详见插件内 references/cli-tools.md。
+
+### 实测联系方式拦截
+
+在 macOS 市场仓根目录运行 `node scripts/probe-datasec.mjs`，也可追加 `claude` 或 `codex` 单独检查。脚本从本地市场安装到临时 HOME，使用 sandbox-exec 限制写入和网络，仅允许连接本机模拟端点。环境不支持隔离时不继续发起宿主测试。默认检查合成手机号、邮箱，以及普通文本和非联系方式两项对照。未启用图片、OCR、PDF 或 Word 检查。
+
+退出码 0 表示两种联系方式均有明确拦截证据且对照正常送达，1 表示发现漏拦或误拦，2 表示未能确认。当前隔离安装实测 Claude Code 通过，Codex 两种联系方式均到达端点。插件安装成功或协议回放通过均不能证明宿主实际拦截。探针不修改日常信任设置，也不验证工具输出或附件。
+
+### Codex 只读提示预检
+
+在目标 Git 仓库中运行 `node /path/to/craft-marketplace/scripts/codex-guard.mjs < prompt.txt`。此可选入口只接受标准输入，先在本机调用市场包里的 DataSec flow input。手机号和邮箱始终参与此次预检，即使日常环境关闭了某条规则。其他已启用规则继续适用。脚本不修改配置，不会自行启用附件解析。
+
+只有检查器正常退出且明确报告零命中，才把同一份输入通过管道交给 `codex exec --ephemeral --sandbox read-only -`。命中、空文本、无效 UTF-8、超过 8 MiB 或检查失败时，入口在启动宿主前退出并返回 2。启动后沿用宿主退出码。放行意味着会按当前 Codex 配置把提示提交给模型。该入口只检查这一份输入，不能覆盖交互会话、项目上下文、工具返回或后续请求，也不会改变宿主原生 Hook 的状态。
