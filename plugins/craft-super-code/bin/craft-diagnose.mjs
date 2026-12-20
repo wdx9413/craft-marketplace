@@ -249,6 +249,71 @@ async function replayHealth(opts) {
   return { before, current, reproduced, source: "loopback-health", code: reproduced ? 0 : 3 };
 }
 
+// craft-super-code/scripts/lib/metric-links.mjs
+var durations = /* @__PURE__ */ new Set([
+  "http.server.request.duration",
+  "http.client.request.duration",
+  "rpc.server.duration",
+  "rpc.client.duration",
+  "db.client.operation.duration",
+  "http.server.duration",
+  "http.client.duration"
+]);
+function metricLinks(input, lookup) {
+  if (input.status) return { status: input.status };
+  const result = { linked: 0, unmatched: 0, unsupported: 0, invalid: 0, duplicates: 0, links: [] };
+  const seen = /* @__PURE__ */ new Set();
+  function collect(metric, service) {
+    const series = metric.histogram ?? metric.exponentialHistogram ?? metric.gauge;
+    if (!durations.has(metric.name) || !["s", "ms"].includes(metric.unit) || !Array.isArray(series?.dataPoints)) {
+      result.unsupported++;
+      return;
+    }
+    for (const point of series.dataPoints) {
+      for (const sample2 of point.exemplars ?? []) {
+        const { traceId, spanId, timeUnixNano } = sample2;
+        const integer = Object.hasOwn(sample2, "asInt");
+        const value = integer ? Number(sample2.asInt) : sample2.asDouble;
+        if (integer === Object.hasOwn(sample2, "asDouble") || !Number.isFinite(value) || integer && (!Number.isSafeInteger(value) || !/^\d{1,20}$/u.test(sample2.asInt))) {
+          result.invalid++;
+          continue;
+        }
+        const durationMs = value * (metric.unit === "s" ? 1e3 : 1);
+        if (![traceId, spanId].every((id) => typeof id === "string" && id.trim()) || typeof timeUnixNano !== "string" || !/^\d{1,20}$/u.test(timeUnixNano) || !Number.isFinite(durationMs) || durationMs < 0) {
+          result.invalid++;
+          continue;
+        }
+        const link = lookup(traceId, spanId, service, BigInt(timeUnixNano));
+        if (!link) {
+          result.unmatched++;
+          continue;
+        }
+        const key = JSON.stringify([link.span, metric.name, timeUnixNano, durationMs]);
+        if (seen.has(key)) {
+          result.duplicates++;
+          continue;
+        }
+        seen.add(key);
+        result.linked++;
+        if (result.links.length < 50) result.links.push({ ...link, name: metric.name, durationMs });
+      }
+    }
+  }
+  try {
+    for (const group of JSON.parse(input.text).resourceMetrics) {
+      const service = group.resource.attributes.find((attr) => attr.key === "service.name").value.stringValue;
+      for (const scope of group.scopeMetrics) {
+        for (const metric of scope.metrics) collect(metric, service);
+      }
+    }
+  } catch {
+    return { status: "invalid" };
+  }
+  let status = result.linked ? "observed" : "no-match";
+  if (result.invalid || result.unsupported || result.unmatched) status = "partial";
+  return { ...result, status };
+}
+
 // craft-super-code/scripts/lib/span-summary.mjs
 import { createHash as createHash2 } from "node:crypto";
 function reference(...values) {
@@ -270,9 +335,11 @@ function span(service, raw) {
     outcome: status.get(raw.status?.code) ?? "unknown"
   };
 }
-function spans(input) {
+function spans(input, evidence) {
   if (input.status) return { status: input.status, code: 3 };
   const index = /* @__PURE__ */ new Map();
+  const windows = /* @__PURE__ */ new Map();
+  const variants = /* @__PURE__ */ new Set();
   let duplicates = 0;
   let conflicts = 0;
   let invalid = 0;
@@ -288,11 +355,20 @@ function spans(input) {
             invalid++;
             continue;
           }
-          if (!index.has(item.span)) index.set(item.span, item);
-          else if (JSON.stringify(index.get(item.span)) === JSON.stringify(item)) duplicates++;
-          else {
+          const start = BigInt(raw.startTimeUnixNano);
+          const end = BigInt(raw.endTimeUnixNano);
+          const variant = reference(item, String(start), String(end));
+          if (variants.has(variant)) {
+            duplicates++;
+            continue;
+          }
+          variants.add(variant);
+          if (index.has(item.span)) {
             index.set(item.span, null);
             conflicts++;
+          } else {
+            index.set(item.span, item);
+            windows.set(item.span, [start, end]);
           }
         }
       }
@@ -301,14 +377,29 @@ function spans(input) {
     return { status: "invalid", code: 3 };
   }
   const ordered = [...index.values()].filter(Boolean).sort((a, b) => a.startMs - b.startMs);
-  const durations = ordered.map((s) => s.durationMs).sort((a, b) => a - b);
+  const durations2 = ordered.map((s) => s.durationMs).sort((a, b) => a - b);
   const orphans = ordered.filter((s) => s.parent && !index.get(s.parent)).length;
   const failures = ordered.filter((s) => s.outcome === "failure").length;
   const unknown = ordered.filter((s) => s.outcome === "unknown").length;
   let status = seen ? "observed" : "no-match";
   if (conflicts || invalid || orphans || unknown) status = "partial";
+  let metrics;
+  let code;
+  if (evidence) {
+    metrics = metricLinks(evidence, (traceId, spanId, service, time) => {
+      const entry = index.get(reference(traceId, spanId));
+      if (!service || !entry || entry.service !== reference(service)) return null;
+      const [start, end] = windows.get(entry.span);
+      if (time < start || time > end) return null;
+      return { trace: entry.trace, span: entry.span, service: entry.service };
+    });
+    if (metrics.status !== "observed") status = "partial";
+    if (["invalid", "truncated"].includes(metrics.status)) code = 3;
+  }
   return {
     status,
+    metrics,
+    code,
     spans: ordered.length,
     failures,
     unknown,
@@ -316,7 +407,7 @@ function spans(input) {
     orphans,
     conflicts,
     duplicates,
-    p95Ms: durations[Math.ceil(durations.length * 0.95) - 1] ?? null,
+    p95Ms: durations2[Math.ceil(durations2.length * 0.95) - 1] ?? null,
     timeline: ordered.slice(0, 50),
     omitted: Math.max(0, ordered.length - 50)
   };
@@ -444,7 +535,7 @@ function runtime(root, action, opts, scrub2) {
   if (["http", "container", "port"].includes(action)) return probe(action, opts);
   requireInput(action === "trace" || action === "local" || action === "observe" || action === "compare" && opts.before && opts.log, "Expected local, observe or compare --before FILE --log FILE");
   try {
-    if (action === "trace") return spans(read(root, opts.log));
+    if (action === "trace") return spans(read(root, opts.log), opts.evidence && read(root, opts.evidence));
     if (action === "local") return local(root, opts);
     const { rows, ...current } = sample(root, opts.log, opts, scrub2);
     if (!rows) return { ...current, code: 3 };

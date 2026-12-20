@@ -1,5 +1,38 @@
 #!/usr/bin/env node
 
+// craft-super-code/scripts/lib/runner-evidence.mjs
+function pytestCase(report2, item) {
+  const tests = report2?.tests;
+  if (!Array.isArray(tests) || !tests.length || report2.summary?.collected !== tests.length || report2.summary.total !== tests.length || new Set(tests.map((row) => row?.nodeid)).size !== tests.length) return "unknown";
+  const target = tests.find((row) => row?.nodeid === item);
+  if (!target || tests.some((row) => row?.setup?.outcome !== "passed" || row.teardown?.outcome !== "passed" || row.call?.outcome !== row.outcome || row !== target && row.outcome !== "passed")) return "unknown";
+  const failed = Number(target.outcome === "failed");
+  const totals = /* @__PURE__ */ new Map([
+    ["collected", tests.length],
+    ["total", tests.length],
+    ["failed", failed],
+    ["passed", tests.length - failed]
+  ]);
+  if (Object.entries(report2.summary).some(([key, count]) => count !== (totals.get(key) ?? 0)) || tests.length > failed && report2.summary.passed !== tests.length - failed) return "unknown";
+  if (report2.exitcode === 1 && report2.summary.failed === 1 && target.outcome === "failed" && /^(?:AssertionError\b|assert\s)/u.test(target.call.crash?.message)) return "failed";
+  if (report2.exitcode === 0 && report2.summary.passed === tests.length && target.outcome === "passed" && /^craft-assertion:passed$/mu.test(target.call.stdout)) return "passed";
+  return "unknown";
+}
+function goCase(events, item) {
+  if (!Array.isArray(events) || !events.length) return "unknown";
+  const pkg = events[0]?.Package;
+  if (!pkg || events.some((event) => event?.Package !== pkg || event.Test && `${pkg}::${event.Test}` !== item)) return "unknown";
+  if (events.some((event) => event.Action === "output" && /\(cached\)\s*$/u.test(event.Output))) return "unknown";
+  const actions = events.filter((event) => event.Action !== "output");
+  if (actions.length !== 4) return "unknown";
+  const [open, start, finish, close] = actions;
+  if (open.Action !== "start" || open.Test || start.Action !== "run" || !start.Test || finish.Test !== start.Test || finish.Action !== close.Action || close.Test || !["pass", "fail"].includes(close.Action)) return "unknown";
+  const markers = events.filter((event) => event.Action === "output" && event.Test === start.Test && typeof event.Output === "string" && /(?:^|\s)craft-assertion:(?:passed|failed)\s*$/u.test(event.Output));
+  if (markers.length !== 1 || events.indexOf(markers[0]) <= events.indexOf(start) || events.indexOf(markers[0]) >= events.indexOf(finish)) return "unknown";
+  const expected = close.Action === "pass" ? "passed" : "failed";
+  return markers[0].Output.trim().endsWith(`craft-assertion:${expected}`) ? expected : "unknown";
+}
+
 // craft-super-code/scripts/lib/worktree-snapshot.mjs
 import fs from "node:fs";
 import path from "node:path";
@@ -32,16 +65,23 @@ var sensitive = (text4) => /-----BEGIN .*PRIVATE KEY|(?:password|secret|api[_-]?
 import { isDeepStrictEqual } from "node:util";
 function check(run, item) {
   const report2 = run?.report;
-  if (!Array.isArray(report2?.testResults) || run.isolated !== true || typeof run.revision !== "string" || !run.revision.trim() || typeof run.trigger !== "string" || !run.trigger.trim() || run.fixture == null) return "unknown";
+  if (!item || run?.isolated !== true || typeof run.revision !== "string" || !run.revision.trim() || typeof run.trigger !== "string" || !run.trigger.trim() || run.fixture == null) return "unknown";
+  if (run.runner === "pytest") return pytestCase(report2, item);
+  if (run.runner === "go") return goCase(report2, item);
+  if (!Array.isArray(report2?.testResults)) return "unknown";
   const cases = report2.testResults.flatMap((suite) => suite?.assertionResults);
   const selected = cases.filter((entry) => entry?.fullName === item);
-  if (cases.length !== report2.numTotalTests || selected.length !== 1 || !item || cases.some((entry) => !["passed", "failed"].includes(entry?.status))) return "unknown";
+  if (cases.length !== report2.numTotalTests || selected.length !== 1 || cases.some((entry) => !["passed", "failed"].includes(entry?.status))) return "unknown";
   const target = selected[0];
   if (report2.success === false && report2.numFailedTests === 1 && cases.filter((entry) => entry.status === "failed").length === 1 && target.status === "failed" && Array.isArray(target.failureMessages) && target.failureMessages.length === 1 && Array.isArray(target.failureDetails) && target.failureDetails.length === 1 && target.failureDetails[0]?.matcherResult?.pass === false) return "failed";
   if (report2.success === true && report2.numFailedTests === 0 && cases.every((entry) => entry.status === "passed") && Number.isSafeInteger(target.numPassingAsserts) && target.numPassingAsserts > 0) return "passed";
   return "unknown";
 }
 function replay(before, after, item) {
+  const runner = before?.runner ?? "jest";
+  if (!["go", "pytest", "jest"].includes(runner) || (after?.runner ?? "jest") !== runner) {
+    return { previous: "unknown", current: "unknown", reproduced: false, source: "unsupported", advisory: true, code: 3 };
+  }
   const previous = check(before, item);
   const current = check(after, item);
   const reproduced = previous === "failed" && current === "passed" && before.trigger === after.trigger && before.revision !== after.revision && isDeepStrictEqual(before.fixture, after.fixture);
@@ -49,7 +89,7 @@ function replay(before, after, item) {
     previous,
     current,
     reproduced,
-    source: "reported-jest",
+    source: `reported-${runner}`,
     advisory: true,
     evidence: digest(JSON.stringify([item, before, after])),
     code: reproduced ? 0 : 3
