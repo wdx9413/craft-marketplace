@@ -1172,7 +1172,9 @@ var UsageError = class extends Error {
 };
 var SCHEMA = "super-code.classify.v1";
 var DEFAULT_PROTECTED = ["infra/**", "schema/**", "migrations/**", ".github/workflows/**"];
-var DEFAULT_RISK_TOPICS = ["auth", "permissions", "tenant-isolation", "public-api", "pii", "untrusted-input"];
+var PUBLIC_API = /\bpublic[- ]api\b|(?:公开|公共|对外)\s*(?:接口|API)/iu;
+var STATE_CHANGE = /并发|状态转换|状态迁移|状态机|\b(?:concurrency|concurrent|state[- ]transition)\b/iu;
+var SECURITY_TOPIC = /鉴权|认证|授权|权限|租户隔离|个人信息|隐私数据|不可信输入|\b(?:auth|oauth2?|authentication|authorization|permissions?|tenant[- ]isolation|pii|untrusted[-_ ]input)\b/iu;
 var CORE_ARTIFACTS = ["CONTEXT.md", "CONTEXT-MAP.md"];
 var ARTIFACT_KEYS = [
   "CONTEXT.md",
@@ -1459,12 +1461,6 @@ function hasConfigWithPrefix(root, prefixes) {
   if (!isDir(root)) return false;
   return fs12.readdirSync(root, { withFileTypes: true }).some((entry) => entry.isFile() && prefixes.some((prefix) => entry.name.startsWith(prefix)));
 }
-function topicMatches(keyword, topic) {
-  const k = String(keyword).trim().toLowerCase();
-  const t = String(topic).trim().toLowerCase();
-  if (!k || !t) return false;
-  return t === k || t.includes(k) || k.includes(t);
-}
 function suggestStage(keywords) {
   for (const keyword of keywords) {
     for (const signal of STAGE_SIGNALS) {
@@ -1496,20 +1492,25 @@ function collectSignals2(root, options = {}) {
   const protectedPatterns = [.../* @__PURE__ */ new Set([...DEFAULT_PROTECTED, ...policyProtected])];
   const protectedHits = [...new Set(files.filter((file) => protectedPatterns.some((glob) => matchesGlobFlexible(file, glob))))];
   const policyTopics = Array.isArray(policy?.riskOverrides?.topics) ? policy.riskOverrides.topics.filter((t) => typeof t === "string" && t.trim()) : [];
-  const riskTopics = [.../* @__PURE__ */ new Set([...DEFAULT_RISK_TOPICS, ...policyTopics])];
-  const riskHits = [...new Set(keywords.filter((keyword) => riskTopics.some((topic) => topicMatches(keyword, topic))))];
+  const topics = policyTopics.map((topic) => topic.trim().toLowerCase());
+  const words = (text) => text.replaceAll("_", " ");
+  const hasRisk = (text) => PUBLIC_API.test(words(text)) || SECURITY_TOPIC.test(words(text)) || topics.some((topic) => text.toLowerCase().includes(topic));
+  const riskHits = [...new Set(keywords.filter(hasRisk))];
+  const summary = options.planSummary || "";
+  const riskDetected = riskHits.length > 0 || hasRisk(summary);
+  const signals = [...keywords, summary].map(words);
   const callers = Number.isSafeInteger(options.callers) ? options.callers : 0;
-  const publicApiChange = options.publicApiChange === true;
-  const stateOrConcurrency = options.stateOrConcurrency === true;
+  const publicApiChange = options.publicApiChange === true || signals.some((text) => PUBLIC_API.test(text));
+  const stateOrConcurrency = options.stateOrConcurrency === true || signals.some((text) => STATE_CHANGE.test(text));
   const escalationRequired = callers > 5;
   const checks = ["\u9A8C\u8BC1", "\u589E\u91CF\u8986\u76D6\u7387", "\u72EC\u7ACB\u8BC4\u5BA1", "\u4EA7\u54C1\u9A8C\u6536"];
   if (publicApiChange) checks.push("\u63A5\u53E3\u517C\u5BB9");
   if (stateOrConcurrency) checks.push("\u72B6\u6001\u4E0E\u5E76\u53D1");
-  if (protectedHits.length || riskHits.length) checks.push("\u5B89\u5168\u8FB9\u754C");
+  if (protectedHits.length || riskDetected) checks.push("\u5B89\u5168\u8FB9\u754C");
   if (escalationRequired || files.length > 8) checks.push("\u8C03\u7528\u65B9\u56DE\u5F52");
   const reasonCodes = [];
   if (protectedHits.length > 0) reasonCodes.push("RISK_PATH");
-  if (riskHits.length > 0) reasonCodes.push("RISK_TOPIC");
+  if (riskDetected) reasonCodes.push("RISK_TOPIC");
   if (escalationRequired) reasonCodes.push("IMPACT_ESCALATION");
   const contractHints = detectContractHints({ files, publicApiChange });
   const ecosystemHints = detectEcosystemHints({
