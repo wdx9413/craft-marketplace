@@ -2,7 +2,7 @@
 
 // craft-super-code/scripts/craft-review.mjs
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { createHash as createHash12 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 import fs7 from "node:fs";
 import { homedir as homedir2, tmpdir } from "node:os";
 
@@ -309,9 +309,12 @@ function loadCraftConfig(repoRoot) {
 import { createHash as createHash2 } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+function taskHash(root, taskId, group) {
+  const scope = group?.trim() ? ["group", group, taskId] : [path.resolve(root), taskId];
+  return createHash2("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+}
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash3 } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -389,7 +392,7 @@ function recordTrace(input, options = {}) {
     repo: repoRoot ? path2.basename(path2.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: repoRoot && env.SC_TASK_ID && !input.metrics?.task_hash ? { ...input.metrics, task_hash: createHash3("sha256").update(JSON.stringify([path2.resolve(repoRoot), env.SC_TASK_ID])).digest("hex").slice(0, 24) } : input.metrics ?? {}
+    metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
   };
   const day = formatDayUtc(now);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -413,7 +416,7 @@ import { readFile as readFile2 } from "node:fs/promises";
 
 // ../craft-common/craft-common-store-local/dist/store.js
 import { closeSync as closeSync3, constants as constants3, existsSync as existsSync7, fstatSync as fstatSync3, fsyncSync as fsyncSync3, lstatSync as lstatSync6, mkdirSync as mkdirSync7, openSync as openSync3, readFileSync as readFileSync5, readdirSync as readdirSync2, realpathSync as realpathSync2, renameSync as renameSync2, statSync as statSync2, unlinkSync as unlinkSync4, writeFileSync as writeFileSync4 } from "node:fs";
-import { createHash as createHash9, randomUUID as randomUUID4 } from "node:crypto";
+import { createHash as createHash8, randomUUID as randomUUID4 } from "node:crypto";
 import { backup, DatabaseSync as DatabaseSync4 } from "node:sqlite";
 import { performance as performance2 } from "node:perf_hooks";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -424,7 +427,7 @@ import { mkdirSync } from "node:fs";
 import { basename, join as join2 } from "node:path";
 
 // ../craft-common/craft-common-store-local/dist/paths.js
-import { createHash as createHash4, randomUUID } from "node:crypto";
+import { createHash as createHash3, randomUUID } from "node:crypto";
 import { chmod, mkdir, open, rename, unlink } from "node:fs/promises";
 import { appendFileSync, closeSync, constants, existsSync as existsSync3, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync2, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -475,14 +478,14 @@ async function atomicPrivateJson(path8, value, platform = process.platform) {
 }
 
 // ../craft-common/craft-common-store-local/dist/content-store.js
-import { createHash as createHash5, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash4, randomUUID as randomUUID2 } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { existsSync as existsSync4, linkSync as linkSync2, lstatSync as lstatSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync3, readdirSync, renameSync, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname as dirname2, isAbsolute, join as join4, relative, resolve as resolve2, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // ../craft-common/craft-common-store-local/dist/record-files.js
-import { createHash as createHash6, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash5, randomUUID as randomUUID3 } from "node:crypto";
 import { closeSync as closeSync2, constants as constants2, fstatSync as fstatSync2, fsyncSync as fsyncSync2, linkSync as linkSync3, lstatSync as lstatSync3, mkdirSync as mkdirSync4, openSync as openSync2, readFileSync as readFileSync4, readSync, unlinkSync as unlinkSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname3, isAbsolute as isAbsolute2, join as join5, relative as relative2, resolve as resolve3, sep as sep2 } from "node:path";
 var KIND_FIELDS = new Map(Object.entries({
@@ -521,7 +524,7 @@ var PROSE_FIELDS = new Map(Object.entries({
 }));
 
 // ../craft-common/craft-common-store-local/dist/trace-shards.js
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import { existsSync as existsSync5, lstatSync as lstatSync4, mkdirSync as mkdirSync5 } from "node:fs";
 import { dirname as dirname4, join as join6 } from "node:path";
 import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
@@ -529,7 +532,7 @@ var TRACE_KINDS = /* @__PURE__ */ new Set(["trace", "trace_event", "trace_feedba
 var TRACE_SHARDED_KINDS = /* @__PURE__ */ new Set([...TRACE_KINDS, "codex_hook_turn", "codex_hook_signal", "context_hook_session"]);
 
 // ../craft-common/craft-common-store-local/dist/codebase-shards.js
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 import { existsSync as existsSync6, lstatSync as lstatSync5, mkdirSync as mkdirSync6 } from "node:fs";
 import { dirname as dirname5, join as join7 } from "node:path";
 import { DatabaseSync as DatabaseSync3 } from "node:sqlite";
@@ -634,6 +637,21 @@ var Sanitizer = class {
   text(text2) {
     if (text2.length > MAX_SCAN_CHARS)
       throw new Error("Text exceeds the redaction scan limit");
+    if (/\\(?:u[\da-f]{4}|")/iu.test(text2)) {
+      let decoded = text2;
+      for (let depth = 0; depth < 5; depth++) {
+        const next = decoded.replace(/\\(u[\da-f]{4}|["\\/])/giu, (_, escape) => escape.length === 1 ? escape : String.fromCharCode(parseInt(escape.slice(1), 16)));
+        if (next === decoded)
+          break;
+        decoded = next;
+      }
+      if (/\\(?:u[\da-f]{4}|")/iu.test(decoded))
+        throw Error("Nested escape limit");
+      const previous = this.count;
+      this.text(decoded);
+      if (this.count > previous)
+        return "[REDACTED]";
+    }
     const subject = FULLWIDTH.test(text2) ? fold(text2) : text2;
     const hasAt = subject.includes("@");
     const protectedRanges = [...subject.matchAll(TOKEN_PATTERN)].filter((match) => this.isProtected === void 0 || this.isProtected(match[0])).map((match) => [match.index, match.index + match[0].length]);
@@ -700,7 +718,7 @@ var Sanitizer = class {
 
 // craft-super-code/scripts/lib/diff-fingerprint.mjs
 import { spawnSync } from "node:child_process";
-import { createHash as createHash10 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 import fs3 from "node:fs";
 import path3 from "node:path";
 var EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -839,7 +857,7 @@ function hashWorktreeFile(absPath, maxBytes, fsOps) {
   if (stat.isSymbolicLink()) {
     try {
       const target = fsOps.readlinkSync(absPath, "utf8");
-      const digest = createHash10("sha256").update(`SYMLINK\0${target}`).digest("hex");
+      const digest = createHash9("sha256").update(`SYMLINK\0${target}`).digest("hex");
       return { ok: true, kind: "symlink", digest, binary: false };
     } catch {
       return { ok: false, reason: "unreadable" };
@@ -854,7 +872,7 @@ function hashWorktreeFile(absPath, maxBytes, fsOps) {
   try {
     const buf = fsOps.readFileSync(absPath);
     const binary = isBinaryBuffer(buf);
-    const digest = createHash10("sha256").update(buf).digest("hex");
+    const digest = createHash9("sha256").update(buf).digest("hex");
     return { ok: true, kind: "file", digest, binary };
   } catch {
     return { ok: false, reason: "unreadable" };
@@ -902,7 +920,7 @@ function computeRawScopedFingerprint({ runGit, root, scope, baseSha, targetSha, 
   }
   const numRes = runGit(root, numstatArgs);
   const binaryFiles = numRes.status === 0 ? parseBinaryNumstatZ(numRes.stdout) : [];
-  const hasher = createHash10("sha256").update(`scope=${scope}\0base=${baseSha}\0target=${targetSha || ""}\0`);
+  const hasher = createHash9("sha256").update(`scope=${scope}\0base=${baseSha}\0target=${targetSha || ""}\0`);
   for (const e of entries) {
     hasher.update(`${e.status}	${e.oldMode}	${e.newMode}	${e.oldSha}	${e.newSha}	${e.path}	${e.origPath || ""}\0`);
   }
@@ -1059,7 +1077,7 @@ function computeTargetFingerprint(root, options = {}) {
   const untrackedHashed = [];
   const binaryFiles = [];
   const unknownReasons = [];
-  const hasher = createHash10("sha256").update(`scope=workspace\0base=${baseSha}\0`);
+  const hasher = createHash9("sha256").update(`scope=workspace\0base=${baseSha}\0`);
   for (const entry of entries) {
     const absPath = path3.join(root, entry.path);
     const fileRes = hashWorktreeFile(absPath, maxBytes, fsOps);
@@ -1105,7 +1123,7 @@ function computeTargetFingerprint(root, options = {}) {
 
 // craft-super-code/scripts/lib/task-state.mjs
 import { spawnSync as spawnSync2 } from "node:child_process";
-import { createHash as createHash11 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 import fs4 from "node:fs";
 import path4 from "node:path";
 var TASK_STATE_SCHEMA = "super-code.task-state.v1";
@@ -2149,7 +2167,7 @@ async function runReview(options, deps = {}) {
   const taskId = options.taskId || process.env.SC_TASK_ID || readTaskState(repoRoot).taskId || null;
   if (options.recordVerdict) {
     const fp = computeTargetFingerprint(repoRoot, { scope, baseRef });
-    const diffHash2 = fp.ok && fp.digest ? fp.digest : deps.diff !== void 0 ? createHash12("sha256").update(String(deps.diff || "")).digest("hex").slice(0, 16) : null;
+    const diffHash2 = fp.ok && fp.digest ? fp.digest : deps.diff !== void 0 ? createHash11("sha256").update(String(deps.diff || "")).digest("hex").slice(0, 16) : null;
     const verdict2 = options.recordVerdict;
     const modelLabel2 = options.model || "subagent";
     const summary = options.summary || verdict2;
@@ -2272,7 +2290,7 @@ ${packet.userPrompt}`
 ${r || "empty response"}`).filter(Boolean).join("\n\n");
   const afterFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
   const mutatedDuringRun = Boolean(beforeFp.ok && afterFp.ok && beforeFp.digest !== afterFp.digest);
-  const diffHash = afterFp.ok && afterFp.digest ? afterFp.digest : deps.diff !== void 0 ? createHash12("sha256").update(diff).digest("hex").slice(0, 16) : null;
+  const diffHash = afterFp.ok && afterFp.digest ? afterFp.digest : deps.diff !== void 0 ? createHash11("sha256").update(diff).digest("hex").slice(0, 16) : null;
   const status = mutatedDuringRun || rawDiff.trim() !== diff.trim() || !diffHash ? "unverified" : allLgtm ? "pass" : "fail";
   persistReviewOutcome(repoRoot, {
     verdict,

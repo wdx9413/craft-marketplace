@@ -16,9 +16,12 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+function taskHash(root, taskId, group) {
+  const scope = group?.trim() ? ["group", group, taskId] : [path.resolve(root), taskId];
+  return createHash("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+}
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash2 } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -96,7 +99,7 @@ function recordTrace(input, options = {}) {
     repo: repoRoot ? path2.basename(path2.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: repoRoot && env.SC_TASK_ID && !input.metrics?.task_hash ? { ...input.metrics, task_hash: createHash2("sha256").update(JSON.stringify([path2.resolve(repoRoot), env.SC_TASK_ID])).digest("hex").slice(0, 24) } : input.metrics ?? {}
+    metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
   };
   const day = formatDayUtc(now);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -118,7 +121,7 @@ function recordTrace(input, options = {}) {
 function requireInput(condition, message) {
   if (!condition) throw Object.assign(new Error(message), { exitCode: 2 });
 }
-function runTool(name, strings, flags, handler) {
+async function runTool(name, strings, flags, handler) {
   const start = performance.now();
   let root = process.cwd();
   let result;
@@ -136,7 +139,7 @@ function runTool(name, strings, flags, handler) {
       maxBuffer: 16 * 1024 * 1024
     }).trimEnd();
     const resolveRef = (ref) => git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}");
-    result = handler({ root, git, resolveRef, args: positionals, opts: values });
+    result = await handler({ root, git, resolveRef, args: positionals, opts: values });
     process.exitCode = result.code ?? 0;
     process.stdout.write((values.json ? JSON.stringify(result) : result.text ?? JSON.stringify(result, null, 2)) + "\n");
   } catch (error) {

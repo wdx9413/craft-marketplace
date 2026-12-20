@@ -97,9 +97,12 @@ import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { createHash as createHash2 } from "node:crypto";
 import fs3 from "node:fs";
 import path3 from "node:path";
+function taskHash(root, taskId, group) {
+  const scope = group?.trim() ? ["group", group, taskId] : [path3.resolve(root), taskId];
+  return createHash2("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+}
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash3 } from "node:crypto";
 import fs4 from "node:fs";
 import os from "node:os";
 import path4 from "node:path";
@@ -177,7 +180,7 @@ function recordTrace(input, options = {}) {
     repo: repoRoot ? path4.basename(path4.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: repoRoot && env.SC_TASK_ID && !input.metrics?.task_hash ? { ...input.metrics, task_hash: createHash3("sha256").update(JSON.stringify([path4.resolve(repoRoot), env.SC_TASK_ID])).digest("hex").slice(0, 24) } : input.metrics ?? {}
+    metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
   };
   const day = formatDayUtc(now);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -1898,13 +1901,13 @@ if (invokedDirectly) {
 
 // craft-super-code/scripts/lib/task-state.mjs
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 import fs8 from "node:fs";
 import path8 from "node:path";
 
 // craft-super-code/scripts/lib/diff-fingerprint.mjs
 import { spawnSync as spawnSync2 } from "node:child_process";
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash3 } from "node:crypto";
 import fs7 from "node:fs";
 import path7 from "node:path";
 var DEFAULT_MAX_FILE_BYTES = 4 * 1024 * 1024;

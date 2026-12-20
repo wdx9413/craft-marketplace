@@ -10,9 +10,12 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+function taskHash(root, taskId, group) {
+  const scope = group?.trim() ? ["group", group, taskId] : [path.resolve(root), taskId];
+  return createHash("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+}
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash2 } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -90,7 +93,7 @@ function recordTrace(input, options = {}) {
     repo: repoRoot ? path2.basename(path2.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: repoRoot && env.SC_TASK_ID && !input.metrics?.task_hash ? { ...input.metrics, task_hash: createHash2("sha256").update(JSON.stringify([path2.resolve(repoRoot), env.SC_TASK_ID])).digest("hex").slice(0, 24) } : input.metrics ?? {}
+    metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
   };
   const day = formatDayUtc(now);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -110,7 +113,7 @@ function recordTrace(input, options = {}) {
 
 // craft-super-code/scripts/lib/diff-fingerprint.mjs
 import { spawnSync } from "node:child_process";
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 import fs3 from "node:fs";
 import path3 from "node:path";
 var EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -253,7 +256,7 @@ function hashWorktreeFile(absPath, maxBytes, fsOps) {
   if (stat.isSymbolicLink()) {
     try {
       const target = fsOps.readlinkSync(absPath, "utf8");
-      const digest = createHash3("sha256").update(`SYMLINK\0${target}`).digest("hex");
+      const digest = createHash2("sha256").update(`SYMLINK\0${target}`).digest("hex");
       return { ok: true, kind: "symlink", digest, binary: false };
     } catch {
       return { ok: false, reason: "unreadable" };
@@ -268,7 +271,7 @@ function hashWorktreeFile(absPath, maxBytes, fsOps) {
   try {
     const buf = fsOps.readFileSync(absPath);
     const binary = isBinaryBuffer(buf);
-    const digest = createHash3("sha256").update(buf).digest("hex");
+    const digest = createHash2("sha256").update(buf).digest("hex");
     return { ok: true, kind: "file", digest, binary };
   } catch {
     return { ok: false, reason: "unreadable" };
@@ -316,7 +319,7 @@ function computeRawScopedFingerprint({ runGit, root, scope, baseSha, targetSha, 
   }
   const numRes = runGit(root, numstatArgs);
   const binaryFiles = numRes.status === 0 ? parseBinaryNumstatZ(numRes.stdout) : [];
-  const hasher = createHash3("sha256").update(`scope=${scope}\0base=${baseSha}\0target=${targetSha || ""}\0`);
+  const hasher = createHash2("sha256").update(`scope=${scope}\0base=${baseSha}\0target=${targetSha || ""}\0`);
   for (const e of entries) {
     hasher.update(`${e.status}	${e.oldMode}	${e.newMode}	${e.oldSha}	${e.newSha}	${e.path}	${e.origPath || ""}\0`);
   }
@@ -473,7 +476,7 @@ function computeTargetFingerprint(root, options = {}) {
   const untrackedHashed = [];
   const binaryFiles = [];
   const unknownReasons = [];
-  const hasher = createHash3("sha256").update(`scope=workspace\0base=${baseSha}\0`);
+  const hasher = createHash2("sha256").update(`scope=workspace\0base=${baseSha}\0`);
   for (const entry of entries) {
     const absPath = path3.join(root, entry.path);
     const fileRes = hashWorktreeFile(absPath, maxBytes, fsOps);
@@ -567,7 +570,7 @@ function classifyChangedFiles(root, options = {}) {
 
 // craft-super-code/scripts/lib/task-state.mjs
 import { spawnSync as spawnSync2 } from "node:child_process";
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash3 } from "node:crypto";
 import fs4 from "node:fs";
 import path4 from "node:path";
 var TASK_STATE_SCHEMA = "super-code.task-state.v1";

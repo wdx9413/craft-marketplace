@@ -6,7 +6,7 @@ import path from "node:path";
 var fields = {
   recall: ["displayed", "adoptions"],
   impact: ["callers", "truncated"],
-  compression: ["rawChars", "savedChars", "expansions"],
+  compression: ["rawChars", "savedChars", "expansions", "expandedChars"],
   protection: ["denials", "stopRequests"],
   verification: ["passes", "failures"],
   usage: ["matched", "inputTokens", "outputTokens", "reworkInputTokens"]
@@ -33,8 +33,12 @@ function replacement(file, role, task2, now) {
     return { source: "unavailable" };
   }
 }
-function collectSignals(root, taskId, dirs, providers, now, usage) {
-  const task2 = createHash("sha256").update(JSON.stringify([path.resolve(root), taskId])).digest("hex").slice(0, 24);
+function taskHash(root, taskId, group) {
+  const scope = group?.trim() ? ["group", group, taskId] : [path.resolve(root), taskId];
+  return createHash("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+}
+function collectSignals(root, taskId, dirs, providers, now, usage, group) {
+  const task2 = taskHash(root, taskId, group);
   const signals = {};
   const summary = { task_hash: task2, advisory: true, windowDays: 7, incomplete: false, signals };
   let config;
@@ -91,7 +95,10 @@ function collectSignals(root, taskId, dirs, providers, now, usage) {
                 }
                 break;
               case "craft-slim":
-                if (event.cmd === "expand") add("compression", "expansions", 1);
+                if (event.cmd === "expand") {
+                  add("compression", "expansions", 1);
+                  add("compression", "expandedChars", m.expanded_chars);
+                }
                 add("compression", "rawChars", m.raw_chars);
                 add("compression", "savedChars", m.saved_chars);
                 break;
@@ -117,7 +124,6 @@ function collectSignals(root, taskId, dirs, providers, now, usage) {
 }
 
 // ../craft-common/craft-common-base/src/trace.ts
-import { createHash as createHash2 } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -132,7 +138,7 @@ function taskSignals(root, taskId, options = {}, usage) {
   const env = options.env ?? process.env;
   const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot: root });
   const dirs = String(env.CRAFT_TRACE).trim().toLowerCase() === "off" ? [] : [primaryDir, fallbackDir];
-  return collectSignals(root, taskId, dirs, env.CRAFT_TASK_PROVIDERS ?? "{}", Date.now(), usage);
+  return collectSignals(root, taskId, dirs, env.CRAFT_TASK_PROVIDERS ?? "{}", Date.now(), usage, env.CRAFT_TASK_GROUP);
 }
 
 // ../craft-common/craft-common-base/doctor.mjs

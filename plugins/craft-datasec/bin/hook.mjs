@@ -9,9 +9,12 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+function taskHash(root, taskId, group) {
+  const scope = group?.trim() ? ["group", group, taskId] : [path.resolve(root), taskId];
+  return createHash("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+}
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash2 } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -89,7 +92,7 @@ function recordTrace(input, options = {}) {
     repo: repoRoot ? path2.basename(path2.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: repoRoot && env.SC_TASK_ID && !input.metrics?.task_hash ? { ...input.metrics, task_hash: createHash2("sha256").update(JSON.stringify([path2.resolve(repoRoot), env.SC_TASK_ID])).digest("hex").slice(0, 24) } : input.metrics ?? {}
+    metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
   };
   const day = formatDayUtc(now);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -179,6 +182,18 @@ var Sanitizer = class {
   }
   text(text) {
     if (text.length > MAX_SCAN_CHARS) throw new Error("Text exceeds the redaction scan limit");
+    if (/\\(?:u[\da-f]{4}|")/iu.test(text)) {
+      let decoded = text;
+      for (let depth = 0; depth < 5; depth++) {
+        const next = decoded.replace(/\\(u[\da-f]{4}|["\\/])/giu, (_, escape) => escape.length === 1 ? escape : String.fromCharCode(parseInt(escape.slice(1), 16)));
+        if (next === decoded) break;
+        decoded = next;
+      }
+      if (/\\(?:u[\da-f]{4}|")/iu.test(decoded)) throw Error("Nested escape limit");
+      const previous = this.count;
+      this.text(decoded);
+      if (this.count > previous) return "[REDACTED]";
+    }
     const subject = FULLWIDTH.test(text) ? fold(text) : text;
     const hasAt = subject.includes("@");
     const protectedRanges = [...subject.matchAll(TOKEN_PATTERN)].filter((match) => this.isProtected === void 0 || this.isProtected(match[0])).map((match) => [match.index, match.index + match[0].length]);
@@ -234,7 +249,7 @@ var Sanitizer = class {
 };
 
 // craft-datasec/vault.ts
-import { createCipheriv, createDecipheriv, createHash as createHash3, createHmac, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash as createHash2, createHmac, randomBytes } from "node:crypto";
 import { constants, closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -289,7 +304,7 @@ function readApprovals(root, session, host) {
     if (!isValidVaultHost(host)) throw new Error("Invalid vault Host");
     base = join(root, host);
   }
-  const directory = join(base, createHash3("sha256").update(session).digest("hex"));
+  const directory = join(base, createHash2("sha256").update(session).digest("hex"));
   let key;
   try {
     if (!isPrivateDirectory(lstatSync(directory))) return () => false;
@@ -380,7 +395,7 @@ var TokenVault = class {
       root = join(root, host);
       privateDirectory(root);
     }
-    this.directory = join(root, createHash3("sha256").update(session).digest("hex"));
+    this.directory = join(root, createHash2("sha256").update(session).digest("hex"));
     this.sessionHash = basename(this.directory);
     privateDirectory(this.directory);
     sweep(root);
@@ -608,7 +623,7 @@ var TokenVault = class {
       if (!existsSync(root)) return;
       if (!isPrivateDirectory(lstatSync(root))) throw new Error("Unsafe vault directory");
     }
-    const directory = join(root, createHash3("sha256").update(session).digest("hex"));
+    const directory = join(root, createHash2("sha256").update(session).digest("hex"));
     if (!existsSync(directory)) return;
     if (!isPrivateDirectory(lstatSync(directory))) throw new Error("Unsafe vault directory");
     rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
@@ -1072,6 +1087,40 @@ function runDataSecCli(args, raw, env = process.env) {
   const cmd = args[0];
   const root = env.CRAFT_DATASEC_DIR ?? join3(homedir(), ".craft-datasec");
   const mode = resolveMode(env);
+  if (cmd === "flow") {
+    let decode2 = function(text, depth) {
+      if (!/^\s*[[{"]/u.test(text)) return text;
+      if (depth > 4) throw Error("Nested encoding limit");
+      return JSON.parse(text, (_, value) => typeof value === "string" ? decode2(value, depth + 1) : value);
+    };
+    var decode = decode2;
+    const target = args[1];
+    const targets = ["input", "arguments", "success", "failure", "timeout", "attachment", "temporary", "memory", "report"];
+    if (!targets.includes(target) || raw.includes("\0")) return { exitCode: 2, stderr: "Unsupported target or input\n" };
+    const rules = resolveActiveRules(process.cwd(), env);
+    const scan = new Sanitizer(rules, () => "[REDACTED]", () => false);
+    const structured = new Sanitizer(rules, () => "[REDACTED]", () => false);
+    try {
+      if (args.length > 2) raw = localText(["flow", ...args.slice(2)], BINARY_EXT);
+      scan.text(raw);
+      if (args[3]?.endsWith(".jsonl")) {
+        for (const line of raw.split("\n")) structured.value(decode2(line, 0));
+      } else structured.value(decode2(raw, 0));
+    } catch {
+      return { exitCode: 2, stderr: "Incomplete structured inspection\n" };
+    }
+    const count = Math.max(scan.count, structured.count);
+    const categories = [.../* @__PURE__ */ new Set([...scan.names, ...structured.names])];
+    const restricted = categories.some((name) => !["email", "phone"].includes(name));
+    const durable = ["memory", "report", "temporary", "attachment"].includes(target);
+    const action = restricted || durable ? "block" : "redact";
+    const decision = count ? action : "clear";
+    return {
+      exitCode: count ? 1 : 0,
+      stdout: `${JSON.stringify({ target, categories, count, decision, enforced: false })}
+`
+    };
+  }
   if (cmd === "rules" || cmd === "doctor" || cmd === "check" || cmd === "explain" || cmd === "protect" || cmd === "audit") {
     const rules = resolveActiveRules(process.cwd(), env);
     if (cmd === "protect" && args[1] === "--") return protectCommand(args.slice(2), rules);
@@ -1253,7 +1302,8 @@ var invokedDirectly = Boolean(process.argv[1]) && resolve3(process.argv[1]) === 
 if (invokedDirectly) {
   const configured = Number(process.env.CRAFT_DATASEC_STDIN_DEADLINE_MS);
   const deadline = Number.isFinite(configured) && configured >= 0 && configured <= 1e4 ? configured : 2e3;
-  const raw = process.argv[2] === "protect" && process.argv[3] === "--" ? "" : await readStdinBounded(deadline);
+  const noInput = process.argv[2] === "protect" && process.argv[3] === "--" || process.argv[2] === "flow" && process.argv[4] === "--file";
+  const raw = noInput ? "" : await readStdinBounded(deadline);
   const hook = ["claude", "codex", "antigravity"].includes(process.argv[2]);
   const res = raw === null && !hook ? { exitCode: 2, stderr: "craft-datasec: incomplete or invalid input withheld.\n" } : runDataSecCli(process.argv.slice(2), raw ?? "{", process.env);
   if (res.stderr) process.stderr.write(res.stderr);

@@ -672,7 +672,7 @@ function resolveBranchDecision(repoRoot, options = {}) {
 // craft-super-code/scripts/craft-git.mjs
 import path9 from "node:path";
 import fs9 from "node:fs";
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 import { execFileSync as execFileSync3, spawnSync as spawnSync4 } from "node:child_process";
 
 // craft-super-code/scripts/lib/task-state.mjs
@@ -1457,9 +1457,12 @@ import { execFileSync as execFileSync2 } from "node:child_process";
 import { createHash as createHash4 } from "node:crypto";
 import fs6 from "node:fs";
 import path6 from "node:path";
+function taskHash(root, taskId, group) {
+  const scope = group?.trim() ? ["group", group, taskId] : [path6.resolve(root), taskId];
+  return createHash4("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+}
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash5 } from "node:crypto";
 import fs7 from "node:fs";
 import os2 from "node:os";
 import path7 from "node:path";
@@ -1537,7 +1540,7 @@ function recordTrace(input, options = {}) {
     repo: repoRoot ? path7.basename(path7.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: repoRoot && env.SC_TASK_ID && !input.metrics?.task_hash ? { ...input.metrics, task_hash: createHash5("sha256").update(JSON.stringify([path7.resolve(repoRoot), env.SC_TASK_ID])).digest("hex").slice(0, 24) } : input.metrics ?? {}
+    metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
   };
   const day = formatDayUtc(now2);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -1559,7 +1562,7 @@ function recordTrace(input, options = {}) {
 function requireInput(condition, message) {
   if (!condition) throw Object.assign(new Error(message), { exitCode: 2 });
 }
-function runTool(name, strings, flags, handler) {
+async function runTool(name, strings, flags, handler) {
   const start = performance.now();
   let root = process.cwd();
   let result;
@@ -1577,7 +1580,7 @@ function runTool(name, strings, flags, handler) {
       maxBuffer: 16 * 1024 * 1024
     }).trimEnd();
     const resolveRef = (ref) => git2("rev-parse", "--verify", "--end-of-options", ref + "^{commit}");
-    result = handler({ root, git: git2, resolveRef, args: positionals, opts: values });
+    result = await handler({ root, git: git2, resolveRef, args: positionals, opts: values });
     process.exitCode = result.code ?? 0;
     process.stdout.write((values.json ? JSON.stringify(result) : result.text ?? JSON.stringify(result, null, 2)) + "\n");
   } catch (error) {
@@ -1660,7 +1663,7 @@ runTool("git", ["base", "branch", "type", "files", "limit", "out", "scope", "exp
       const selected = candidate("diff", "--cached", "--no-renames", "--name-only", "-z", head).split("\0").filter(Boolean);
       requireInput(selected.length === files.length && files.every((file) => selected.includes(file)), "unexpected staged paths");
       const patch = candidate("diff", "--cached", "--no-ext-diff", "--no-textconv", "--full-index", "--binary", head);
-      const digest2 = createHash6("sha256").update(head).update(patch).digest("hex");
+      const digest2 = createHash5("sha256").update(head).update(patch).digest("hex");
       if (opts.preview) return { files, digest: digest2, patch };
       requireInput(opts["expected-digest"] === digest2, "review stage --preview and supply matching --expected-digest");
       const staged = candidate("diff", "--cached", "--stat", head).trimEnd();
