@@ -1,3 +1,4 @@
+import { clearPrompt } from './codex-guard.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -69,7 +70,9 @@ function invocation(host, url, prompt) {
     '-c', 'model_providers.fixture.stream_max_retries=0', prompt];
 }
 
-async function probe(host, home, run) {
+async function probe(entry, home, run) {
+  const guarded = entry === 'codex-guard';
+  const host = guarded ? 'codex' : entry;
   let prompt = 'uninitialized';
   let received = false;
   const server = http.createServer((req, res) => {
@@ -104,12 +107,16 @@ async function probe(host, home, run) {
     for (const [key, value] of Object.entries(samples)) {
       prompt = 'craft-probe-local ' + value;
       received = false;
+      if (guarded && !clearPrompt(Buffer.from(prompt))) {
+        results[key] = 'blocked';
+        continue;
+      }
       const result = await run(host, invocation(host, url, prompt), home, url);
-      const fallback = result === 'ok' ? 'unknown' : result;
+      const fallback = result === 'ok' || (guarded && result === 'blocked') ? 'unknown' : result;
       results[key] = received ? 'received' : fallback;
     }
     return { host,
-      scope: 'isolated-default',
+      scope: guarded ? 'isolated-guard' : 'isolated-default',
       at: Date.now(),
       status: verdict(results),
       results,
@@ -133,8 +140,8 @@ export async function check(host, run = execute) {
 
 export async function main(hosts, inspect = check) {
   if (!hosts.length) hosts.push('claude', 'codex');
-  if (hosts.some(host => !['claude', 'codex'].includes(host))) {
-    console.error('Usage: node scripts/probe-datasec.mjs [claude|codex]');
+  if (hosts.some((host) => !['claude', 'codex', 'codex-guard'].includes(host))) {
+    process.stderr.write('Usage: node scripts/probe-datasec.mjs [claude|codex|codex-guard]\n');
     process.exitCode = 2;
   } else {
     const reports = [];

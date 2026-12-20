@@ -85,3 +85,23 @@ test('summary exit codes distinguish failed verification and unavailable isolati
   assert.equal(missing.status, 2);
   assert.equal(JSON.parse(missing.stdout).stage, 'local-environment');
 });
+
+test('guarded Codex withholds both contact prompts before launching the host', async () => {
+  const sent = [];
+  const result = await check('codex-guard', async (command, args, home, url) => {
+    if (args[0] !== 'exec') return 'ok';
+    sent.push(args.at(-1));
+    const response = await fetch(url, { method: 'POST', body: args.at(-1) });
+    await response.text();
+    return 'error';
+  });
+  assert.equal(result.scope, 'isolated-guard');
+  assert.equal(result.host, 'codex');
+  assert.equal(result.status, 'pass');
+  assert.equal(sent.length, 2);
+  const refused = await check('codex-guard', async (command, args) => (args[0] === 'exec' ? 'blocked' : 'ok'));
+  assert.ok(Object.values(refused.results).includes('unknown'));
+  assert.equal(result.results.email, 'blocked');
+  assert.equal(result.results.phone, 'blocked');
+  assert.equal(result.dailyEnforcement, 'unknown');
+});
