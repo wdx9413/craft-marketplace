@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// ../craft-common/craft-common-base/src/task-signals.ts
+// ../craft-common/craft-common-base/dist/task-signals.js
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -14,20 +14,26 @@ var fields = {
 var day = 864e5;
 var valid = (value) => Number.isSafeInteger(value) && value >= 0;
 function read(file, limit) {
-  if (!path.isAbsolute(file)) throw new Error("Absolute path required");
+  if (!path.isAbsolute(file))
+    throw new Error("Absolute path required");
   const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.size > limit) throw new Error("Unsupported file");
+  if (!stat.isFile() || stat.size > limit)
+    throw new Error("Unsupported file");
   return fs.readFileSync(file, "utf8");
 }
 function replacement(file, role, task2, now) {
-  if (file === false) return { source: "disabled" };
+  if (file === false)
+    return { source: "disabled" };
   try {
-    if (typeof file !== "string") throw new Error("Invalid provider");
+    if (typeof file !== "string")
+      throw new Error("Invalid provider");
     const data = JSON.parse(read(file, 16384));
     const age = now - Date.parse(data.at);
-    if (data.schema !== "craft.observation.v1" || data.role !== role || data.task_hash !== task2 || !(age >= 0 && age <= day) || !data.counts || typeof data.counts !== "object") throw new Error("Invalid snapshot");
+    if (data.schema !== "craft.observation.v1" || data.role !== role || data.task_hash !== task2 || !(age >= 0 && age <= day) || !data.counts || typeof data.counts !== "object")
+      throw new Error("Invalid snapshot");
     const entries = Object.entries(data.counts);
-    if (!entries.length || entries.some(([key, n]) => !fields[role].includes(key) || !valid(n))) throw new Error("Invalid counts");
+    if (!entries.length || entries.some(([key, n]) => !fields[role].includes(key) || !valid(n)))
+      throw new Error("Invalid counts");
     return { source: "external", counts: Object.fromEntries(entries) };
   } catch {
     return { source: "unavailable" };
@@ -45,7 +51,8 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
   let config;
   try {
     config = JSON.parse(providers);
-    if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("Invalid selection");
+    if (!config || typeof config !== "object" || Array.isArray(config))
+      throw new Error("Invalid selection");
   } catch {
     config = Object.fromEntries(Object.keys(fields).map((key) => [key, null]));
     summary.incomplete = true;
@@ -69,10 +76,12 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
   }
   let unknownExpansionCost = false;
   function add(role, metric, n) {
-    if (Object.hasOwn(config, role) || !valid(n)) return;
+    if (Object.hasOwn(config, role) || !valid(n))
+      return;
     const counts = signals[role].counts ?? {};
     const next = (counts[metric] ?? 0) + n;
-    if (!valid(next)) throw new Error("Overflow");
+    if (!valid(next))
+      throw new Error("Overflow");
     counts[metric] = next;
     signals[role] = { source: "trace", counts };
   }
@@ -80,20 +89,24 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
     for (let i = 0; i <= summary.windowDays; i++) {
       const date = new Date(now - i * day).toISOString().slice(0, 10);
       const file = path.join(dir, (index ? "trace-" : "events-") + date + ".jsonl");
-      if (!fs.existsSync(file)) continue;
+      if (!fs.existsSync(file))
+        continue;
       try {
         for (const line of read(file, 1048576).split("\n")) {
-          if (!line) continue;
+          if (!line)
+            continue;
           try {
             const event = JSON.parse(line);
             const m = event.metrics;
             const age = now - Date.parse(event.at);
-            if (event.schema !== "craft.trace.v1" || m?.task_hash !== task2 || !(age >= 0 && age <= summary.windowDays * day)) continue;
+            if (event.schema !== "craft.trace.v1" || m?.task_hash !== task2 || !(age >= 0 && age <= summary.windowDays * day))
+              continue;
             if (typeof event.eventId === "string") {
               const key = JSON.stringify([event.plugin, event.eventId]);
               const previous = seen.get(key);
               if (previous !== void 0) {
-                if (previous !== line) summary.incomplete = true;
+                if (previous !== line)
+                  summary.incomplete = true;
                 continue;
               }
               seen.set(key, line);
@@ -102,12 +115,15 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
               if (event.plugin === "craft-context" && event.cmd === "hook-recall" && m.expansion_advice === true) {
                 add("compression", "advised", 1);
               }
-              if (event.plugin !== "craft-slim" || event.cmd !== "expand" || event.outcome !== "ok" || typeof event.eventId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(event.eventId) || !valid(m.expanded_chars) || m.expanded_chars === 0) continue;
+              if (event.plugin !== "craft-slim" || event.cmd !== "expand" || event.outcome !== "ok" || typeof event.eventId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(event.eventId) || !valid(m.expanded_chars) || m.expanded_chars === 0)
+                continue;
             }
             switch (event.plugin) {
               case "craft-context":
-                if (event.cmd === "hook-recall") add("recall", "displayed", m.displayed_count);
-                if (event.cmd === "use") add("recall", "adoptions", Number(m.adopted === true));
+                if (event.cmd === "hook-recall")
+                  add("recall", "displayed", m.displayed_count);
+                if (event.cmd === "use")
+                  add("recall", "adoptions", Number(m.adopted === true));
                 break;
               case "craft-codebase":
                 if (event.cmd === "impact") {
@@ -138,7 +154,8 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
                 add("protection", "stopRequests", Number(m.decision === "stop_requested"));
                 break;
               case "craft-super-code":
-                if (event.cmd === "verify") add("verification", event.outcome === "ok" ? "passes" : "failures", 1);
+                if (event.cmd === "verify")
+                  add("verification", event.outcome === "ok" ? "passes" : "failures", 1);
                 break;
             }
           } catch {
@@ -150,11 +167,12 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
       }
     }
   }
-  if (Object.values(signals).some((signal) => signal.source === "unavailable")) summary.incomplete = true;
+  if (Object.values(signals).some((signal) => signal.source === "unavailable"))
+    summary.incomplete = true;
   return summary;
 }
 
-// ../craft-common/craft-common-base/src/trace.ts
+// ../craft-common/craft-common-base/dist/trace.js
 import { randomUUID } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
@@ -174,7 +192,7 @@ function taskSignals(root, taskId, options = {}, usage) {
   return collectSignals(root, taskId, dirs, env.CRAFT_TASK_PROVIDERS ?? "{}", Date.now(), usage, env.CRAFT_TASK_GROUP, options.recentExpansionsOnly);
 }
 
-// ../craft-common/craft-common-base/doctor.mjs
+// craft-super-code/scripts/craft-doctor.mjs
 import fs3 from "node:fs";
 import path3 from "node:path";
 var adapters = {

@@ -26,6 +26,10 @@
       "path": "./bin/craft-delivery.mjs"
     },
     {
+      "name": "craft-doctor",
+      "path": "./bin/craft-doctor.mjs"
+    },
+    {
       "name": "craft-tools",
       "path": "./bin/craft-tools.mjs"
     },
