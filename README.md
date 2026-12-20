@@ -172,3 +172,11 @@ Super Code 可通过 craft-worktree recent、resume、checkpoint、recover 和 h
 在本仓运行 `node scripts/probe-datasec.mjs codex-guard`。该模式复用 codex-guard.mjs 的提示扫描，检测到联系方式时不会启动模型请求。合成对照继续经隔离 Codex CLI 发往本地模拟端点。扫描异常时不授予通过。结果的 scope 为 isolated-guard。原生默认安装使用单独的 `node scripts/probe-datasec.mjs codex` 对照。两种结果不能混用。
 
 使用时将纯文本提示通过标准输入传给 `node scripts/codex-guard.mjs`，仅接受只读临时会话。入口只保护当前输入，不保证后续工具输出、附件或其他会话受到保护。没有修改用户信任或接管常规 Codex 客户端。
+
+### 验证 Codex 原生提示 Hook
+
+先用 `node scripts/probe-datasec.mjs codex` 检查临时安装。trust 来自该目录下 Codex 的 hooks/list，只描述 DataSec 的同步 UserPromptSubmit。untrusted 表示宿主尚未信任这条 Hook。默认安装实测两类合成联系方式均送达本地模拟端点。
+
+在支持 sandbox-exec 的 macOS 终端运行 `node scripts/probe-datasec.mjs codex-review` 可做单独对照。探针隔离主目录及配置，只允许连接本次本地端点。确认路径是新建的 craft-probe 临时目录后，进入 Review hooks 或 /hooks，核对 UserPromptSubmit 的来源、命令和同步模式。仅在确认可信后选择该项并按 t 信任。退出菜单并用 Ctrl-D 退出 Codex，无需输入提示。交互限时三分钟，脚本不会自动信任或跳过审查。临时状态随测试目录清除。
+
+脚本读取该项的信任状态，逐条检查本次提交新产生的拦截回执和端点收件情况。仅在两条合成联系方式都被阻断、两条对照均送达时返回 pass。无终端、未确认信任或缺少拦截证据时不能通过。结果标为 isolated-reviewed，与默认安装和托管入口分别统计，不证明日常会话、工具返回或附件已获保护。Codex 的信任机制见[官方 Hook 说明](https://developers.openai.com/codex/hooks)。

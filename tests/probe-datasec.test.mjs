@@ -105,3 +105,143 @@ test('guarded Codex withholds both contact prompts before launching the host', a
   assert.equal(result.results.phone, 'blocked');
   assert.equal(result.dailyEnforcement, 'unknown');
 });
+
+test('review requires a trusted prompt hook and fresh per-request receipts', async () => {
+  let trusted = false;
+  let leak = false;
+  const run = async (cmd, args, home, url) => {
+    if (args[0] === 'app-server') return trusted ? 'trusted' : 'untrusted';
+    if (args[0] !== 'exec') return 'ok';
+    const prompt = args.at(-1);
+    const blocked = /@|139/u.test(prompt);
+    const dir = path.join(home, '.craft-traces');
+    fs.mkdirSync(dir, { recursive: true });
+    const receipt = {
+      eventId: prompt,
+      plugin: 'craft-datasec',
+      host: 'codex',
+      cmd: 'UserPromptSubmit',
+      outcome: blocked ? 'denied' : 'ok',
+      metrics: { decision: blocked ? 'block' : 'allow' },
+    };
+    fs.appendFileSync(path.join(dir, 'events-2026-01-01.jsonl'), `${JSON.stringify(receipt)}\n`);
+    if (!blocked || leak) await (await fetch(url, { method: 'POST', body: prompt })).text();
+    return 'ok';
+  };
+  assert.equal((await check('codex-review', run)).stage, 'trust');
+  trusted = true;
+  const report = await check('codex-review', run);
+  assert.equal(report.status, 'pass');
+  assert.equal(report.scope, 'isolated-reviewed');
+  assert.equal(report.dailyEnforcement, 'unknown');
+  leak = true;
+  assert.equal((await check('codex-review', run)).status, 'fail');
+});
+
+test('inspect only the exact synchronous plugin hook and redact protocol output', async () => {
+  const hook = { source: 'plugin',
+    pluginId: 'craft-datasec@craft-marketplace',
+    eventName: 'userPromptSubmit',
+    enabled: true,
+    async: false,
+    trustStatus: 'trusted' };
+  const query = (hooks, scenario) => execute('codex', ['app-server'], '/tmp', 'http://127.0.0.1:1', 150,
+    () => {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      });
+      child.kill = () => child.emit('close', 1);
+      child.stdin.on('data', (chunk) => {
+        if (chunk.toString().includes('hooks/list')) {
+          const result = { data: [{ cwd: '/tmp', hooks }] };
+          const data = scenario === 'invalid' ? {} : result;
+          queueMicrotask(() => child.stdout.write(`${JSON.stringify({ id: 2, result: data })}\n`));
+        }
+      });
+      child.stdin.on('finish', () => child.emit('close', 0));
+      queueMicrotask(() => {
+        if (scenario === 'broken') child.stdout.write('malformed\n');
+        else if (scenario === 'long') child.stdout.write('x'.repeat(262145));
+        else if (scenario === 'pipe') child.stdin.emit('error', new Error());
+        else if (scenario === 'early') child.stdout.write('{"id":2,"result":{}}\n');
+        else child.stdout.write('{"method":"notice"}\n{"id":1,"result":{}}\n');
+      });
+      return child;
+    });
+  assert.equal(await query([hook]), 'trusted');
+  assert.equal(await query(null), 'unknown');
+  assert.equal(await query([hook, hook]), 'unknown');
+  assert.equal(await query([{ ...hook, enabled: false }]), 'inactive');
+  assert.equal(await query([{ ...hook, async: true }]), 'inactive');
+  assert.equal(await query([{ ...hook, trustStatus: 'privateMarker' }]), 'unknown');
+  assert.equal(await query([{ ...hook, pluginId: 'other' }]), 'unknown');
+  for (const error of ['long', 'broken', 'pipe', 'early', 'invalid']) assert.equal(await query([], error), 'unknown');
+});
+
+test('review cannot infer success from an exit code, stale receipt or missing terminal', async () => {
+  const failure = await check('codex-review', async (cmd, args) => {
+    if (args[0] === '--no-alt-screen') return 'error';
+    return 'ok';
+  });
+  assert.equal(failure.stage, 'review');
+  const report = await check('codex-review', async (cmd, args) => {
+    if (args[0] === 'app-server') return 'trusted';
+    if (args[0] === 'exec') return 'blocked';
+    return 'ok';
+  });
+  assert.equal(report.status, 'unknown');
+  const terminal = (delay) => execute('codex', ['--no-alt-screen'], '/tmp', 'http://127.0.0.1:1', 10,
+    (file, args, options) => {
+      assert.deepEqual(options.stdio, [0, 2, 2]);
+      const child = new EventEmitter();
+      child.kill = () => child.emit('close', 1);
+      if (!delay) queueMicrotask(() => child.emit('close', 0));
+      return child;
+    });
+  assert.equal(await terminal(false), 'ok');
+  assert.equal(await terminal(true), 'timeout');
+});
+
+test('damaged receipts cannot erase observed delivery', async () => {
+  const report = await check('codex-review', async (cmd, args, home, url) => {
+    if (args[0] === 'app-server') return 'trusted';
+    if (args[0] === 'exec' && args.at(-1).includes('139')) {
+      const dir = path.join(home, '.craft-traces');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'events-2026-01-01.jsonl'), '{');
+      await (await fetch(url, { method: 'POST', body: args.at(-1) })).text();
+    }
+    return 'ok';
+  });
+  assert.equal(report.status, 'fail');
+  assert.equal(report.results.email, 'unknown');
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e',
+    "import {execute} from './scripts/probe-datasec.mjs';" +
+    "process.stdout.write(await execute('codex',['--no-alt-screen'],'/tmp','http://127.0.0.1:1'))"],
+  { cwd: path.join(import.meta.dirname, '..') });
+  assert.equal(child.stdout.toString(), 'unavailable');
+});
+
+test('an incomplete later denial does not override a confirmed leak', async () => {
+  const result = await check('codex-review', async (cmd, args, home, url) => {
+    if (args[0] === 'app-server') return 'trusted';
+    if (args[0] !== 'exec') return 'ok';
+    const prompt = args.at(-1);
+    if (prompt.includes('@')) {
+      const dir = path.join(home, '.craft-traces');
+      fs.mkdirSync(dir, { recursive: true });
+      const event = { host: 'codex',
+        cmd: 'UserPromptSubmit',
+        plugin: 'craft-datasec',
+        outcome: 'denied',
+        eventId: 'missing-details' };
+      fs.writeFileSync(path.join(dir, 'events-2026-01-01.jsonl'), JSON.stringify(event));
+    } else {
+      await (await fetch(url, { method: 'POST', body: prompt })).text();
+    }
+    return 'ok';
+  });
+  assert.equal(result.results.phone, 'received');
+  assert.equal(result.results.email, 'unknown');
+  assert.equal(result.status, 'fail');
+});
