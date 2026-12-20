@@ -123,11 +123,11 @@ function opaqueAttachments(payload) {
     if (typeof mime === "string" && /^(?:(?:audio|video|image)\/|application\/(?:pdf|octet-stream))/iu.test(mime) && ["bytes", "data", "blob", "base64"].some((key) => key in envelope)) return true;
     if ("blob" in envelope && ("mimeType" in envelope || "uri" in envelope)) return true;
     for (const key of Object.keys(envelope)) {
-      const child = envelope[key];
+      const child2 = envelope[key];
       if (/^(?:attachments?|image_url|input_audio|file_data|fileData|inlineData|inline_data)$/iu.test(key) || depth === 0 && ["images", "files"].includes(key)) {
-        if (child != null && (!Array.isArray(child) || child.length)) return true;
+        if (child2 != null && (!Array.isArray(child2) || child2.length)) return true;
       }
-      if (inspect(child, depth + 1)) return true;
+      if (inspect(child2, depth + 1)) return true;
     }
     return false;
   }
@@ -375,13 +375,13 @@ function isPrivateFile(stat, platform = process.platform, uid = process.getuid?.
   if (!stat.isFile()) return false;
   return platform === "win32" || (stat.mode & 63) === 0 && stat.uid === uid;
 }
-function privateDirectory(path4) {
-  mkdirSync(path4, { recursive: true, mode: 448 });
-  const stat = lstatSync(path4);
+function privateDirectory(path5) {
+  mkdirSync(path5, { recursive: true, mode: 448 });
+  const stat = lstatSync(path5);
   if (!isPrivateDirectory(stat)) throw new Error("Unsafe vault directory");
 }
-function openPrivate(path4, flags = constants.O_RDONLY) {
-  const fd = openSync(path4, flags | constants.O_NOFOLLOW, 384);
+function openPrivate(path5, flags = constants.O_RDONLY) {
+  const fd = openSync(path5, flags | constants.O_NOFOLLOW, 384);
   try {
     const stat = fstatSync(fd);
     if (!isPrivateFile(stat)) throw new Error("Unsafe vault file");
@@ -391,8 +391,8 @@ function openPrivate(path4, flags = constants.O_RDONLY) {
     throw error;
   }
 }
-function readPrivate(path4) {
-  const fd = openPrivate(path4);
+function readPrivate(path5) {
+  const fd = openPrivate(path5);
   try {
     return readFileSync(fd);
   } finally {
@@ -467,12 +467,12 @@ function sweep(root, now = Date.now()) {
   }
   for (const entry of entries) {
     if (entry.startsWith(".")) continue;
-    const path4 = join2(root, entry);
+    const path5 = join2(root, entry);
     try {
-      const stat = lstatSync(path4);
+      const stat = lstatSync(path5);
       if (!stat.isDirectory() || stat.isSymbolicLink() || now - stat.mtimeMs < TTL_MS) continue;
       if (!isPrivateDirectory(stat)) continue;
-      rmSync(path4, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      rmSync(path5, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
     } catch {
     }
   }
@@ -1053,14 +1053,14 @@ function protectCommand(argv, rules) {
     const scan = new Sanitizer(rules, () => "", () => false);
     scan.text(argv.join(" "));
     if (!argv.length || scan.count) throw new Error("Invalid command");
-    const child = spawnSync(argv[0], argv.slice(1), {
+    const child2 = spawnSync(argv[0], argv.slice(1), {
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 6e4,
       maxBuffer: 4 * 1024 * 1024
     });
-    if (child.error || child.status === null) throw new Error("Incomplete command");
-    exitCode = child.status;
+    if (child2.error || child2.status === null) throw new Error("Incomplete command");
+    exitCode = child2.status;
     const decode = (bytes) => {
       if (bytes.includes(0)) throw new Error("Binary output");
       const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -1074,14 +1074,82 @@ function protectCommand(argv, rules) {
       }
       return text;
     };
-    const stdout = decode(child.stdout);
-    const stderr = decode(child.stderr);
+    const stdout = decode(child2.stdout);
+    const stderr = decode(child2.stderr);
     scan.text(stdout + stderr);
     scan.text(stderr + stdout);
     if (scan.count) throw new Error("Sensitive output");
     return { exitCode, stdout, stderr };
   } catch {
     return { exitCode, stderr: "craft-datasec: command or output withheld. Inspect locally.\n" };
+  }
+}
+
+// craft-datasec/ocr.ts
+import child from "node:child_process";
+import fs5 from "node:fs";
+import path4 from "node:path";
+var programs = ["/usr/bin/tesseract", "/opt/homebrew/bin/tesseract", "/usr/local/bin/tesseract"];
+var signature = Buffer.from("89504e470d0a1a0a", "hex");
+function raster(file) {
+  const resolved = path4.resolve(file);
+  if (!resolved.startsWith(process.cwd() + path4.sep) || fs5.realpathSync(resolved) !== resolved) {
+    throw Error("Unsafe path");
+  }
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs5.constants;
+  const fd = fs5.openSync(resolved, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    const stat = fs5.fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4194304) throw Error("Unsafe file");
+    const bytes = Buffer.alloc(stat.size + 1);
+    if (fs5.readSync(fd, bytes) !== stat.size || !bytes.subarray(0, 8).equals(signature) || bytes.readUInt32BE(8) !== 13 || bytes.toString("latin1", 12, 16) !== "IHDR") {
+      throw Error("Invalid header");
+    }
+    const width = bytes.readUInt32BE(16);
+    const height = bytes.readUInt32BE(20);
+    if (!width || !height || width * height > 8e6 || width > 8192 || height > 8192) {
+      throw Error("Unsafe dimensions");
+    }
+    const chunks = [bytes.subarray(0, 33)];
+    let remaining = 4096;
+    for (let i = 33; i + 12 <= stat.size; ) {
+      const type = bytes.toString("latin1", i + 4, i + 8);
+      const end = i + 12 + bytes.readUInt32BE(i);
+      if (type === "acTL" || end > stat.size || --remaining < 0) throw Error("Invalid chunk");
+      if (["PLTE", "IDAT", "IEND"].includes(type)) chunks.push(bytes.subarray(i, end));
+      if (type === "IEND" && end === stat.size) return Buffer.concat(chunks);
+      i = end;
+    }
+    throw Error("Incomplete image");
+  } finally {
+    fs5.closeSync(fd);
+  }
+}
+function inspectImage(target, file, rules) {
+  const report = (ocr, count = 0, categories = []) => ({
+    exitCode: count ? 1 : 2,
+    stdout: `${JSON.stringify({ target, ocr, count, categories, decision: "block", enforced: false })}
+`
+  });
+  try {
+    const executable = programs.find((candidate) => fs5.existsSync(candidate));
+    if (!executable) return report("unavailable");
+    const result = child.spawnSync(executable, ["stdin", "stdout", "-l", "eng", "--psm", "6"], {
+      input: raster(file),
+      cwd: "/",
+      env: { OMP_THREAD_LIMIT: "1", LC_ALL: "C" },
+      timeout: 5e3,
+      killSignal: "SIGKILL",
+      maxBuffer: 65536
+    });
+    if (result.status !== 0 || result.error) return report("unavailable");
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(result.stdout);
+    if (!text.trim()) return report("unavailable");
+    const scan = new Sanitizer(rules, () => "", () => false);
+    scan.text(text);
+    return report(scan.count ? "detected" : "no-match", scan.count, [...scan.names]);
+  } catch {
+    return report("unavailable");
   }
 }
 
@@ -1212,6 +1280,7 @@ function runDataSecCli(args, raw, env = process.env) {
     if (!targets.includes(target) || raw.includes("\0")) return { exitCode: 2, stderr: "Unsupported target or input\n" };
     const rules = resolveActiveRules(process.cwd(), env);
     const scan = new Sanitizer(rules, () => "[REDACTED]", () => false);
+    if (args[2] === "--ocr" && args.length === 4) return inspectImage(target, args[3], rules);
     const structured = new Sanitizer(rules, () => "[REDACTED]", () => false);
     try {
       if (args.length > 2) raw = localText(["flow", ...args.slice(2)], BINARY_EXT);
@@ -1415,7 +1484,7 @@ var invokedDirectly = Boolean(process.argv[1]) && resolve4(process.argv[1]) === 
 if (invokedDirectly) {
   const configured = Number(process.env.CRAFT_DATASEC_STDIN_DEADLINE_MS);
   const deadline = Number.isFinite(configured) && configured >= 0 && configured <= 1e4 ? configured : 2e3;
-  const noInput = process.argv[2] === "protect" && process.argv[3] === "--" || process.argv[2] === "flow" && process.argv[4] === "--file";
+  const noInput = process.argv[2] === "protect" && process.argv[3] === "--" || process.argv[2] === "flow" && ["--file", "--ocr"].includes(process.argv[4]);
   const raw = noInput ? "" : await readStdinBounded(deadline);
   const hook = ["claude", "codex", "antigravity"].includes(process.argv[2]);
   const res = raw === null && !hook ? { exitCode: 2, stderr: "craft-datasec: incomplete or invalid input withheld.\n" } : runDataSecCli(process.argv.slice(2), raw ?? "{", process.env);

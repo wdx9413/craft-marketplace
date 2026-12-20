@@ -1105,6 +1105,14 @@ function sourceDigest(root, target) {
     return void 0;
   }
 }
+function recurrenceKey(file, errorType, headline) {
+  const title = sanitizeNoteText(headline).replace(/"/gu, "'").trim().slice(0, 100);
+  return makeShortId("failure", JSON.stringify([file, errorType, title]));
+}
+function checkKey(commands) {
+  if (!Array.isArray(commands) || commands.length !== 1 || typeof commands[0] !== "string" || !commands[0].trim()) return;
+  return makeShortId("check", commands[0]);
+}
 function hashNormalizedText(text2) {
   return createHash7("sha256").update(text2.trim().toLowerCase().replace(/\s+/gu, " ")).digest("hex");
 }
@@ -2855,10 +2863,28 @@ var CraftContextStore = class {
       }
     }
     const use = taskUses.find((e) => e.useId && e.useId === verifyData.ctxUseId);
-    if (!verifyTaskId || !use?.entryId || !use.actionId || !use.revision || !Number.isFinite(Date.parse(use.at)) || Date.parse(use.at) > verifyMs || verifyData.status && verifyData.status !== "pass") {
+    if (!verifyTaskId || !use?.entryId || !use.actionId || !use.revision || !Number.isFinite(Date.parse(use.at)) || Date.parse(use.at) > verifyMs) {
       return { ok: true, skipped: true, results: [], message: "FEEDBACK | no verified action binding; skipped scoring" };
     }
-    const evidenceId = typeof verifyData.evidenceId === "string" && verifyData.evidenceId.trim() ? verifyData.evidenceId.trim() : verifiedRunId(verifyData) ?? use.useId;
+    const bound = this.findEntryAcrossTiers(use.entryId)?.entry;
+    const scenario = bound?.scenarioKey;
+    let evidenceId = typeof verifyData.evidenceId === "string" && verifyData.evidenceId.trim() ? verifyData.evidenceId.trim() : verifiedRunId(verifyData) ?? use.useId;
+    const skip = { ok: true, skipped: true, results: [], message: "FEEDBACK | check outside recovery scope" };
+    if (bound && scenario?.startsWith("recovery:")) {
+      if (bound.scopeTier !== "local" || bound.repoId !== this.repoId || bound.revision !== use.revision || bound.status !== "active" || process.env.CRAFT_CTX_AUTO_PROMOTE === "off") return skip;
+      const [, check, failure] = scenario.split(":");
+      if (verifyData.ok) {
+        const verified = verifiedRunId(verifyData);
+        if (!verified || checkKey(verifyData.testCommands) !== check) return skip;
+        evidenceId = verified;
+      } else {
+        const { signature } = verifyData;
+        if (verifyData.status !== "fail" || verifyData.exitCode !== 1 || verifyData.mutatedDuringRun !== false || !verifyData.diffHash || checkKey(verifyData.commands) !== check || !signature?.file || !signature.errorType || typeof signature.headline !== "string" || recurrenceKey(signature.file, signature.errorType, signature.headline) !== failure) {
+          return skip;
+        }
+        evidenceId = makeShortId("recurrence", JSON.stringify([verifyTaskId, scenario]));
+      }
+    } else if (verifyData.status && verifyData.status !== "pass") return skip;
     const outcome = verifyData.ok ? "hit" : "fail";
     let candidateIds = [use.entryId];
     const revById = /* @__PURE__ */ new Map([[use.entryId, use.revision]]);
@@ -3813,13 +3839,26 @@ var CraftContextStore = class {
     const stat = fs5.lstatSync(receipt, { throwIfNoEntry: false });
     if (!stat?.isFile() || stat.size > 256 * 1024) return;
     const check = JSON.parse(fs5.readFileSync(receipt, "utf8"));
+    if (check.taskId !== taskId) return;
+    if (check.ctxUseId && check.status === "fail") {
+      this.feedbackFromVerify(void 0, void 0, { taskId });
+      return;
+    }
     const evidenceId = verifiedRunId(check);
-    if (!evidenceId || check.taskId !== taskId) return;
+    if (!evidenceId) return;
     if (check.ctxUseId) this.feedbackFromVerify(void 0, void 0, { taskId });
-    if (!check.recoveredFromFailure || !this.projectDir) return;
+    const command = checkKey(check.testCommands);
+    if (!command || !check.recoveredFromFailure || !this.projectDir) return;
     const matches = candidates.filter((c) => c.source === "verify_draft" && c.trustState === "trial" && c.conflictIds.length === 0 && c.evidenceRefs.length === 1 && c.evidenceRefs[0].taskId === taskId && c.evidenceRefs[0].recordedAt === check.at);
     if (matches.length !== 1) return;
     const [candidate] = matches;
+    if (candidate.verification !== check.testCommands[0]) return;
+    const failure = candidate.targetPath && candidate.scenarioKey !== "unknown_error" ? recurrenceKey(candidate.targetPath, candidate.tags[0], candidate.summary) : "unattributed";
+    const guidance = (/* @__PURE__ */ new Map([
+      ["AssertionError", "\u65AD\u8A00\u5931\u8D25\u65F6\u4FDD\u7559\u5B9E\u9645\u503C\u4E0E\u9884\u671F\u503C\uFF0C\u4FEE\u590D\u540E\u91CD\u8DD1\u539F\u65AD\u8A00\u5E76\u68C0\u67E5\u8FB9\u754C\u8F93\u5165"],
+      ["TypeError", "\u7C7B\u578B\u9519\u8BEF\u65F6\u4FDD\u7559\u89E6\u53D1\u8F93\u5165\uFF0C\u4FEE\u590D\u540E\u7528\u540C\u4E00\u5165\u53E3\u9A8C\u8BC1\u7C7B\u578B\u548C\u7A7A\u503C\u8FB9\u754C"],
+      ["ReferenceError", "\u5F15\u7528\u9519\u8BEF\u65F6\u4FDD\u7559\u539F\u52A0\u8F7D\u987A\u5E8F\uFF0C\u518D\u4ECE\u5E72\u51C0\u8FDB\u7A0B\u9A8C\u8BC1\u4F9D\u8D56\u521D\u59CB\u5316"]
+    ])).get(candidate.tags[0]);
     const summary = `\u56DE\u5F52\u9A8C\u8BC1\u5DF2\u4ECE\u5931\u8D25\u6062\u590D\uFF0C\u590D\u7528\u524D\u8BF7\u6838\u5BF9\u89E6\u53D1\u6761\u4EF6\uFF08${candidate.candidateId}\uFF09`;
     if (this.isTombstoned(this.readAllTombstones(), void 0, summary)) return;
     const result = this.upsert({
@@ -3833,9 +3872,10 @@ var CraftContextStore = class {
       evidenceId,
       summary,
       tags: ["\u56DE\u5F52\u9A8C\u8BC1"],
+      scenarioKey: `recovery:${command}:${failure}`,
       sourceSummary: candidate.candidateId,
       sections: {
-        conclusion: "\u4FDD\u7559\u5931\u8D25\u6837\u672C\uFF0C\u4F7F\u7528\u76F8\u540C\u6D4B\u8BD5\u5165\u53E3\u590D\u6838\u4FEE\u590D",
+        conclusion: guidance ?? "\u4FDD\u7559\u5931\u8D25\u6837\u672C\uFF0C\u4F7F\u7528\u76F8\u540C\u6D4B\u8BD5\u5165\u53E3\u590D\u6838\u4FEE\u590D",
         boundary: "\u672C\u9879\u76EE\u540C\u4E00\u56DE\u5F52\u573A\u666F",
         verification: "\u72EC\u7ACB\u4EFB\u52A1\u91C7\u7528\u540E\u590D\u9A8C"
       }
