@@ -14,6 +14,14 @@ export async function guard(stdin, args, run = spawnSync) {
   }
   const input = Buffer.concat(chunks);
   if (!new TextDecoder('utf8', { fatal: true }).decode(input).trim()) throw new Error('Empty input');
+  if (!clearPrompt(input, run)) throw new Error('Uncleared input');
+  const host = run('codex', ['exec', '--ephemeral', '--sandbox', 'read-only', '-'], {
+    input, stdio: ['pipe', 'inherit', 'inherit'],
+  });
+  return host.status ?? 2;
+}
+
+export function clearPrompt(input, run = spawnSync) {
   const env = { ...process.env };
   // This explicit entry point always requires the two default contact rules.
   delete env.CRAFT_DATASEC_DISABLED_RULES;
@@ -21,13 +29,12 @@ export async function guard(stdin, args, run = spawnSync) {
     input, env, timeout: 5000, stdio: ['pipe', 'pipe', 'ignore'],
   });
   const report = JSON.parse(scan.stdout);
+  if (scan.status === 1 && report.target === 'input' && report.count > 0 &&
+    ['redact', 'block'].includes(report.decision)) return false;
   if (scan.status !== 0 || report.target !== 'input' || report.decision !== 'clear' || report.count !== 0) {
-    throw new Error('Uncleared input');
+    throw new Error('Incomplete scan');
   }
-  const host = run('codex', ['exec', '--ephemeral', '--sandbox', 'read-only', '-'], {
-    input, stdio: ['pipe', 'inherit', 'inherit'],
-  });
-  return host.status ?? 2;
+  return true;
 }
 
 if (import.meta.main) {

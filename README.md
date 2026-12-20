@@ -166,3 +166,9 @@ Super Code 可通过 craft-worktree recent、resume、checkpoint、recover 和 h
 在目标 Git 仓库中运行 `node /path/to/craft-marketplace/scripts/codex-guard.mjs < prompt.txt`。此可选入口只接受标准输入，先在本机调用市场包里的 DataSec flow input。手机号和邮箱始终参与此次预检，即使日常环境关闭了某条规则。其他已启用规则继续适用。脚本不修改配置，不会自行启用附件解析。
 
 只有检查器正常退出且明确报告零命中，才把同一份输入通过管道交给 `codex exec --ephemeral --sandbox read-only -`。命中、空文本、无效 UTF-8、超过 8 MiB 或检查失败时，入口在启动宿主前退出并返回 2。启动后沿用宿主退出码。放行意味着会按当前 Codex 配置把提示提交给模型。该入口只检查这一份输入，不能覆盖交互会话、项目上下文、工具返回或后续请求，也不会改变宿主原生 Hook 的状态。
+
+### 验证 Codex 托管提示入口
+
+在本仓运行 `node scripts/probe-datasec.mjs codex-guard`。该模式复用 codex-guard.mjs 的提示扫描，检测到联系方式时不会启动模型请求。合成对照继续经隔离 Codex CLI 发往本地模拟端点。扫描异常时不授予通过。结果的 scope 为 isolated-guard。原生默认安装使用单独的 `node scripts/probe-datasec.mjs codex` 对照。两种结果不能混用。
+
+使用时将纯文本提示通过标准输入传给 `node scripts/codex-guard.mjs`，仅接受只读临时会话。入口只保护当前输入，不保证后续工具输出、附件或其他会话受到保护。没有修改用户信任或接管常规 Codex 客户端。
