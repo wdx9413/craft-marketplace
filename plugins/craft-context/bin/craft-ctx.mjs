@@ -2,6 +2,7 @@
 
 // craft-context/cli.ts
 import path6 from "node:path";
+import { existsSync as existsSync4, realpathSync as realpathSync2 } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createHash as createHash8 } from "node:crypto";
 
@@ -2027,7 +2028,7 @@ var CraftContextStore = class {
   search(query, options = {}) {
     const limit = Math.max(1, Math.min(3, options.limit ?? this.maxItems));
     const nowMs = options.nowMs ?? Date.now();
-    if (options.taskId && !options.previewOnly) {
+    if (options.taskId && !options.previewOnly && !options.reconciled && process.env.CRAFT_CTX_AUTO_LEARN !== "off") {
       this.withWriter(() => this.feedbackFromVerify(new Date(nowMs).toISOString(), void 0, {
         taskId: options.taskId
       }));
@@ -2909,6 +2910,7 @@ var CraftContextStore = class {
     const scenario = bound?.scenarioKey;
     let evidenceId = typeof verifyData.evidenceId === "string" && verifyData.evidenceId.trim() ? verifyData.evidenceId.trim() : verifiedRunId(verifyData) ?? use.useId;
     const skip = { ok: true, skipped: true, results: [], message: "FEEDBACK | check outside recovery scope" };
+    if (bound && this.sourceCheck(this.loadAllActive().entries)(bound)) return skip;
     if (bound && scenario?.startsWith("recovery:")) {
       if (bound.scopeTier !== "local" || bound.repoId !== this.repoId || bound.revision !== use.revision || bound.status !== "active" || process.env.CRAFT_CTX_AUTO_PROMOTE === "off") return skip;
       const [, check, failure] = scenario.split(":");
@@ -3864,38 +3866,67 @@ var CraftContextStore = class {
       return [];
     }
   }
+  reconcile(taskId) {
+    const capture = this.capturePending(taskId);
+    const { entries } = this.loadAllActive();
+    const blockedBy = this.sourceCheck(entries);
+    let direct = 0;
+    let derived = 0;
+    for (const entry of entries) {
+      const issue = blockedBy(entry);
+      if (issue === entry.id) direct++;
+      else if (issue) derived++;
+    }
+    return { capture, direct, derived };
+  }
   capturePending(taskId) {
+    if (process.env.CRAFT_CTX_AUTO_LEARN === "off") return "disabled";
     const dir = path5.join(this.repoRoot, ".craft", "tmp");
-    const ledger = taskId ? path5.join(path5.dirname(this.sessionReceiptPath(taskId)), "diagnose-ledger.json") : path5.join(dir, "diagnose-ledger.json");
+    const target = path5.dirname(this.sessionReceiptPath(taskId));
     const inputs = [
       ...this.sharedTasks ? [this.sharedTasks] : [],
-      ledger,
+      path5.join(target, "diagnose-ledger.json"),
       path5.join(dir, "ctx-drafts.jsonl"),
       path5.join(dir, "ctx-corrections.jsonl"),
       path5.join(this.repoRoot, ".scratch", "super-code-handoff", "handoff.md")
     ];
-    if (taskId) inputs.push(path5.join(path5.dirname(ledger), "verify-last.json"));
-    const stamp = fs5.statSync(this.distillStatePath(), { throwIfNoEntry: false })?.mtimeMs ?? 0;
-    const files = inputs.map((f) => fs5.lstatSync(f, { throwIfNoEntry: false })).filter((f) => f !== void 0);
-    if (!files.some((f) => f.mtimeMs > stamp) || files.some((f) => !f.isFile() || f.size > 256 * 1024)) return;
-    this.withWriter(() => this.learn(taskId));
+    if (taskId) inputs.push(path5.join(target, "verify-last.json"));
+    const files = inputs.map((file) => fs5.lstatSync(file, { throwIfNoEntry: false }));
+    if (!files.some(Boolean)) return "empty";
+    if (files.some((f) => f && (!f.isFile() || f.size > 256 * 1024))) {
+      const receipt = files.at(-1);
+      if (taskId && receipt?.isFile() && receipt.size <= 256 * 1024) {
+        this.withWriter(() => this.learn(taskId, false));
+        return "feedback-only";
+      }
+      return "unavailable";
+    }
+    const cursor = path5.join(target, "ctx-capture.json");
+    const key = hashNormalizedText(JSON.stringify([
+      process.env.CRAFT_CTX_AUTO_PROMOTE,
+      files.map((f) => f && [f.ino, f.size, f.ctimeMs, f.mtimeMs])
+    ]));
+    const stat = fs5.lstatSync(cursor, { throwIfNoEntry: false });
+    if (stat?.isFile() && stat.size < 256 && fs5.readFileSync(cursor, "utf8") === JSON.stringify(key) && fs5.existsSync(this.distillStatePath())) return "unchanged";
+    return this.withWriter(() => {
+      const trial = this.learn(taskId);
+      atomicWriteFileSync(cursor, JSON.stringify(key));
+      return trial ? "trial" : "processed";
+    });
   }
   // A draft alone is not evidence. Only one matching task-bound recovery may enter project trial.
-  learn(taskId) {
-    const { candidates } = this.distill(void 0, taskId);
-    if (!taskId || process.env.CRAFT_CTX_AUTO_PROMOTE === "off") return;
+  learn(taskId, includeDrafts = true) {
+    const candidates = includeDrafts ? this.distill(void 0, taskId).candidates : [];
+    if (!taskId) return;
     const receipt = path5.join(path5.dirname(this.sessionReceiptPath(taskId)), "verify-last.json");
     const stat = fs5.lstatSync(receipt, { throwIfNoEntry: false });
     if (!stat?.isFile() || stat.size > 256 * 1024) return;
     const check = JSON.parse(fs5.readFileSync(receipt, "utf8"));
     if (check.taskId !== taskId) return;
-    if (check.ctxUseId && check.status === "fail") {
-      this.feedbackFromVerify(void 0, void 0, { taskId });
-      return;
-    }
+    if (check.ctxUseId) this.feedbackFromVerify(void 0, void 0, { taskId });
+    if (process.env.CRAFT_CTX_AUTO_PROMOTE === "off") return;
     const evidenceId = verifiedRunId(check);
     if (!evidenceId) return;
-    if (check.ctxUseId) this.feedbackFromVerify(void 0, void 0, { taskId });
     const command = checkKey(check.testCommands);
     if (!command || !check.recoveredFromFailure || !this.projectDir) return;
     const matches = candidates.filter((c) => c.source === "verify_draft" && c.trustState === "trial" && c.conflictIds.length === 0 && c.evidenceRefs.length === 1 && c.evidenceRefs[0].taskId === taskId && c.evidenceRefs[0].recordedAt === check.at);
@@ -4443,7 +4474,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: "Usage: craft-ctx <search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]"
+      output: "Usage: craft-ctx <search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore> [options]"
     };
   }
   let root = defaultRoot;
@@ -4575,6 +4606,14 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
     task_hash: createHash8("sha256").update(JSON.stringify([path6.resolve(root), taskId])).digest("hex").slice(0, 24)
   } : {};
   const store = new CraftContextStore(root, { globalDir });
+  if (cmd === "reconcile") {
+    if (!taskId) return { exitCode: 2, output: "Expected --task ID" };
+    try {
+      return { exitCode: 0, output: JSON.stringify(store.reconcile(taskId)) };
+    } catch {
+      return { exitCode: 1, output: "Reconciliation unavailable" };
+    }
+  }
   const execute = () => {
     if (["export", "backup", "import", "restore"].includes(cmd)) {
       if (!positional[0]) return { exitCode: 2, output: "Archive path required" };
@@ -5030,7 +5069,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
     return { exitCode: 1, output: "craft-ctx: " + err.message };
   }
 }
-var invokedDirectly = Boolean(process.argv[1]) && path6.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+var invokedDirectly = existsSync4(process.argv[1]) && realpathSync2(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   const result = runCraftCtx(process.argv.slice(2));
   process.stdout.write(`${result.output}

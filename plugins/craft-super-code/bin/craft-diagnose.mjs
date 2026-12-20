@@ -1,29 +1,663 @@
 #!/usr/bin/env node
 
+// craft-codebase/runtime-path.ts
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { isUtf8 } from "node:buffer";
+
+// craft-codebase/structural-parser.ts
+import path from "node:path";
+function detectLanguage(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".java") return "java";
+  if (ext === ".ts" || ext === ".tsx" || ext === ".mts" || ext === ".cts") return "typescript";
+  if (ext === ".js" || ext === ".jsx" || ext === ".mjs" || ext === ".cjs") return "javascript";
+  if (ext === ".py") return "python";
+  if (ext === ".go") return "go";
+  return null;
+}
+function expandLeadingContext(lines, startLine, language) {
+  let idx = Math.max(0, startLine - 1);
+  let inBlockComment = false;
+  while (idx > 0) {
+    const prev = lines[idx - 1].trim();
+    if (inBlockComment) {
+      idx -= 1;
+      if (prev.startsWith("/*")) inBlockComment = false;
+      continue;
+    }
+    if (prev === "") break;
+    if (language === "python") {
+      if (prev.startsWith("@") || prev.startsWith("#")) {
+        idx -= 1;
+        continue;
+      }
+      break;
+    }
+    if (prev.startsWith("@") || prev.startsWith("//") || prev.startsWith("*")) {
+      idx -= 1;
+      continue;
+    }
+    if (prev.endsWith("*/")) {
+      idx -= 1;
+      if (!prev.startsWith("/*")) inBlockComment = true;
+      continue;
+    }
+    if (prev.startsWith("/*")) {
+      idx -= 1;
+      continue;
+    }
+    break;
+  }
+  return idx + 1;
+}
+function findBraceBlockEnd(lines, startIdx, language) {
+  let depth = 0;
+  let seenOpen = false;
+  let inBlockComment = false;
+  let inBacktick = false;
+  const templateExprBraces = [];
+  for (let i = startIdx; i < lines.length; i += 1) {
+    const line = lines[i];
+    let quote = null;
+    for (let c = 0; c < line.length; c += 1) {
+      const ch = line[c];
+      const next = line[c + 1];
+      if (inBlockComment) {
+        if (ch === "*" && next === "/") {
+          inBlockComment = false;
+          c += 1;
+        }
+        continue;
+      }
+      if (quote) {
+        if (ch === "\\") {
+          c += 1;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (inBacktick) {
+        if (language !== "go" && ch === "\\") {
+          c += 1;
+          continue;
+        }
+        if (language !== "go" && ch === "$" && next === "{") {
+          inBacktick = false;
+          templateExprBraces.push(0);
+          c += 1;
+          continue;
+        }
+        if (ch === "`") inBacktick = false;
+        continue;
+      }
+      if (ch === "/" && next === "/") break;
+      if (ch === "/" && next === "*") {
+        inBlockComment = true;
+        c += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        continue;
+      }
+      if (ch === "`") {
+        inBacktick = true;
+        continue;
+      }
+      if (ch === "{") {
+        if (templateExprBraces.length > 0) {
+          templateExprBraces[templateExprBraces.length - 1] += 1;
+        } else {
+          depth += 1;
+          seenOpen = true;
+        }
+      } else if (ch === "}") {
+        if (templateExprBraces.length > 0) {
+          const top = templateExprBraces[templateExprBraces.length - 1];
+          if (top > 0) {
+            templateExprBraces[templateExprBraces.length - 1] = top - 1;
+          } else {
+            templateExprBraces.pop();
+            inBacktick = true;
+          }
+        } else {
+          depth -= 1;
+          if (seenOpen && depth <= 0) return i + 1;
+        }
+      }
+    }
+    if (!seenOpen && !inBlockComment && !inBacktick && line.trim().endsWith(";")) return i + 1;
+  }
+  return startIdx + 1;
+}
+function scanPythonTripleQuoteState(line, current) {
+  let state = current;
+  let singleQuote = null;
+  for (let c = 0; c < line.length; c += 1) {
+    const ch = line[c];
+    if (state) {
+      if (ch === "\\") {
+        c += 1;
+        continue;
+      }
+      if (line.startsWith(state, c)) {
+        state = null;
+        c += 2;
+      }
+      continue;
+    }
+    if (singleQuote) {
+      if (ch === "\\") {
+        c += 1;
+        continue;
+      }
+      if (ch === singleQuote) singleQuote = null;
+      continue;
+    }
+    if (ch === "#") break;
+    if (line.startsWith('"""', c)) {
+      state = '"""';
+      c += 2;
+    } else if (line.startsWith("'''", c)) {
+      state = "'''";
+      c += 2;
+    } else if (ch === '"' || ch === "'") {
+      singleQuote = ch;
+    }
+  }
+  return state;
+}
+function findPythonBlockEnd(lines, startIdx) {
+  const baseLine = lines[startIdx];
+  const baseIndent = baseLine.length - baseLine.trimStart().length;
+  let end = startIdx + 1;
+  let tripleQuote = null;
+  for (let i = startIdx + 1; i < lines.length; i += 1) {
+    const raw = lines[i];
+    if (tripleQuote) {
+      end = i + 1;
+      tripleQuote = scanPythonTripleQuoteState(raw, tripleQuote);
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = raw.length - raw.trimStart().length;
+    if (indent <= baseIndent) break;
+    end = i + 1;
+    tripleQuote = scanPythonTripleQuoteState(raw, null);
+  }
+  return end;
+}
+function cleanSignature(line) {
+  return line.trim().replace(/\s*\{\s*$/u, "").replace(/\s*:\s*$/u, "").replace(/\s+/gu, " ");
+}
+function stripCCommentsPreservingLines(content) {
+  const out = [];
+  let inBlock = false;
+  let quote = null;
+  for (let i = 0; i < content.length; i += 1) {
+    const ch = content[i];
+    const next = content[i + 1];
+    if (inBlock) {
+      if (ch === "\n") {
+        out.push("\n");
+      } else if (ch === "*" && next === "/") {
+        inBlock = false;
+        out.push("  ");
+        i += 1;
+      } else {
+        out.push(" ");
+      }
+      continue;
+    }
+    if (quote) {
+      out.push(ch);
+      if (ch === "\\" && i + 1 < content.length) {
+        out.push(content[i + 1]);
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < content.length && content[i] !== "\n") {
+        out.push(" ");
+        i += 1;
+      }
+      if (i < content.length) out.push("\n");
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      inBlock = true;
+      out.push("  ");
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+    }
+    out.push(ch);
+  }
+  return out.join("");
+}
+function lineNumberAt(text, index) {
+  let line = 1;
+  for (let i = 0; i < index; i += 1) {
+    if (text[i] === "\n") line += 1;
+  }
+  return line;
+}
+var TS_IMPORT_FROM_RE = /\bimport\s+(?:type\s+)?[^;'"`]+?\s+from\s+["']([^"'\n]+)["']/gu;
+var TS_SIDE_EFFECT_IMPORT_RE = /(?:^|[;\n])\s*import\s+["']([^"'\n]+)["']/gu;
+var TS_EXPORT_FROM_RE = /\bexport\s+(?:type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][\w$]*)?|\{[^{};'"]*\})\s+from\s+["']([^"'\n]+)["']/gu;
+var TS_REQUIRE_RE = /\brequire\s*\(\s*["']([^"'\n]+)["']\s*\)/gu;
+var TS_DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*["']([^"'\n]+)["']\s*\)/gu;
+var GO_IMPORT_SINGLE_RE = /^\s*import\s+(?:(?:[A-Za-z_]\w*|_|\.)\s+)?"([^"]+)"/u;
+var GO_IMPORT_ENTRY_RE = /^\s*(?:(?:[A-Za-z_]\w*|_|\.)\s+)?"([^"]+)"/u;
+var JAVA_IMPORT_RE = /^\s*import\s+(?:static\s+)?([A-Za-z_][\w.*]*)\s*;/u;
+function extractImports(content, language) {
+  const normalized = content.replace(/\r\n/gu, "\n");
+  const imports = [];
+  const seen = /* @__PURE__ */ new Set();
+  const add = (target, kind, line) => {
+    const cleaned = target.trim();
+    if (!cleaned) return;
+    const key = `${line}\0${kind}\0${cleaned}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    imports.push({ target: cleaned, kind, line });
+  };
+  if (language === "typescript" || language === "javascript") {
+    const stripped = stripCCommentsPreservingLines(normalized);
+    const collect = (re, kind) => {
+      re.lastIndex = 0;
+      for (const m of stripped.matchAll(re)) {
+        add(m[1], kind, lineNumberAt(stripped, m.index));
+      }
+    };
+    collect(TS_IMPORT_FROM_RE, "es");
+    collect(TS_SIDE_EFFECT_IMPORT_RE, "es");
+    collect(TS_EXPORT_FROM_RE, "reexport");
+    collect(TS_REQUIRE_RE, "require");
+    collect(TS_DYNAMIC_IMPORT_RE, "dynamic");
+    return imports.sort((a, b) => a.line - b.line || a.target.localeCompare(b.target));
+  }
+  if (language === "python") {
+    const lines2 = normalized.split("\n");
+    let tripleQuote = null;
+    for (let i = 0; i < lines2.length; i += 1) {
+      const raw = lines2[i];
+      if (tripleQuote) {
+        tripleQuote = scanPythonTripleQuoteState(raw, tripleQuote);
+        continue;
+      }
+      tripleQuote = scanPythonTripleQuoteState(raw, null);
+      const code = raw.replace(/#.*$/u, "").trim();
+      if (!code) continue;
+      const impMatch = code.match(/^import\s+(.+)$/u);
+      if (impMatch) {
+        for (const part of impMatch[1].split(",")) {
+          const mod = part.trim().split(/\s+as\s+/u)[0].trim();
+          if (mod) add(mod, "python", i + 1);
+        }
+        continue;
+      }
+      const fromMatch = code.match(/^from\s+(\.+[A-Za-z_][\w.]*|\.+|[A-Za-z_][\w.]*)\s+import\s+(.+)$/u);
+      if (fromMatch) {
+        const mod = fromMatch[1];
+        let namesSpec = fromMatch[2];
+        const startLine = i + 1;
+        if (namesSpec.includes("(") && !namesSpec.includes(")")) {
+          while (i + 1 < lines2.length) {
+            i += 1;
+            const nextCode = lines2[i].replace(/#.*$/u, "").trim();
+            namesSpec += ` ${nextCode}`;
+            if (nextCode.includes(")")) break;
+          }
+        }
+        if (/^\.+$/u.test(mod)) {
+          const inner = namesSpec.replace(/[()]/gu, "");
+          for (const part of inner.split(",")) {
+            const sym = part.trim().split(/\s+as\s+/u)[0].trim();
+            if (sym && sym !== "*") add(`${mod}${sym}`, "python", startLine);
+          }
+        } else {
+          add(mod, "python", startLine);
+        }
+      }
+    }
+    return imports;
+  }
+  if (language === "go") {
+    const lines2 = stripCCommentsPreservingLines(normalized).split("\n");
+    let inImportGroup = false;
+    for (let i = 0; i < lines2.length; i += 1) {
+      const line = lines2[i];
+      if (inImportGroup) {
+        if (/^\s*\)/u.test(line)) {
+          inImportGroup = false;
+          continue;
+        }
+        const entry = line.match(GO_IMPORT_ENTRY_RE);
+        if (entry) add(entry[1], "go", i + 1);
+        continue;
+      }
+      if (/^\s*import\s*\(/u.test(line)) {
+        inImportGroup = true;
+        continue;
+      }
+      const single = line.match(GO_IMPORT_SINGLE_RE);
+      if (single) add(single[1], "go", i + 1);
+    }
+    return imports;
+  }
+  const lines = stripCCommentsPreservingLines(normalized).split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = lines[i].match(JAVA_IMPORT_RE);
+    if (m) add(m[1], "java", i + 1);
+  }
+  return imports;
+}
+var JAVA_TYPE_RE = /^\s*(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed)\s+)*(class|interface|record|enum)\s+([A-Za-z_][\w$]*)/u;
+var JAVA_METHOD_RE = /^\s*(?:(?:public|protected|private|static|final|abstract|synchronized|native|default)\s+)+(?:<[^>]+>\s+)?(?:[\w$<>,.?[\]\s]+?\s+)?([A-Za-z_][\w$]*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\s*(?:\{|;)?\s*$/u;
+var JAVA_CONTROL = /* @__PURE__ */ new Set(["if", "for", "while", "switch", "catch", "try", "else", "return", "new", "throw", "synchronized"]);
+var TS_DECL_RE = /^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(function|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/u;
+var TS_ARROW_RE = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=>/u;
+var TS_METHOD_RE = /^\s*(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>]+>)?\s*\([^)]*\)\s*(?::[^{;]+)?\s*\{/u;
+var TS_CONTROL = /* @__PURE__ */ new Set(["if", "for", "while", "switch", "catch", "function", "constructor", "return", "super"]);
+var PY_CLASS_RE = /^\s*class\s+([A-Za-z_]\w*)/u;
+var PY_DEF_RE = /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/u;
+var GO_TYPE_RE = /^\s*type\s+([A-Za-z_]\w*)\s+(struct|interface)\b/u;
+var GO_FUNC_RE = /^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]+\])?\s*\(/u;
+var CALL_TOKEN_RE = /\b([A-Za-z_$][\w$]*)\s*\(/gu;
+var SKIP_CALLS = /* @__PURE__ */ new Set([
+  "if",
+  "for",
+  "while",
+  "switch",
+  "catch",
+  "return",
+  "throw",
+  "new",
+  "typeof",
+  "super",
+  "this",
+  "function",
+  "class",
+  "def",
+  "func",
+  "import",
+  "from",
+  "require",
+  "print",
+  "println",
+  "len",
+  "make",
+  "append"
+]);
+function extractReferences(lines, declNamesByLine) {
+  const refs = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const lineNo = i + 1;
+    const declaredHere = declNamesByLine.get(lineNo);
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
+    const seenOnLine = /* @__PURE__ */ new Set();
+    for (const match of raw.matchAll(CALL_TOKEN_RE)) {
+      const name = match[1];
+      if (SKIP_CALLS.has(name) || name.length < 2 || seenOnLine.has(name) || declaredHere?.has(name)) continue;
+      seenOnLine.add(name);
+      refs.push({ symbolName: name, line: lineNo, snippet: trimmed.slice(0, 120) });
+    }
+  }
+  return refs;
+}
+function parseSourceStructure(filePath, content, language) {
+  const lang = language ?? detectLanguage(filePath);
+  if (!lang) throw new Error(`unsupported language for ${filePath}`);
+  const normalized = content.replace(/\r\n/gu, "\n");
+  const lines = normalized.split("\n");
+  const codeLines = lang === "python" ? lines : stripCCommentsPreservingLines(normalized).split("\n");
+  const symbols = [];
+  const declNamesByLine = /* @__PURE__ */ new Map();
+  const recordDecl = (lineNo, name) => {
+    const set = declNamesByLine.get(lineNo) ?? /* @__PURE__ */ new Set();
+    set.add(name);
+    declNamesByLine.set(lineNo, set);
+  };
+  let pyTripleQuote = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = codeLines[i];
+    if (lang === "python") {
+      if (pyTripleQuote) {
+        pyTripleQuote = scanPythonTripleQuoteState(line, pyTripleQuote);
+        continue;
+      }
+      pyTripleQuote = scanPythonTripleQuoteState(line, null);
+    }
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const lineNo = i + 1;
+    if (lang === "java") {
+      const typeMatch = line.match(JAVA_TYPE_RE);
+      if (typeMatch) {
+        const kind = typeMatch[1];
+        const name = typeMatch[2];
+        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        recordDecl(lineNo, name);
+        continue;
+      }
+      const methodMatch = line.match(JAVA_METHOD_RE);
+      if (methodMatch && !JAVA_CONTROL.has(methodMatch[1])) {
+        const name = methodMatch[1];
+        const kind = /^[A-Z]/u.test(name) ? "constructor" : "method";
+        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        recordDecl(lineNo, name);
+      }
+      continue;
+    }
+    if (lang === "typescript" || lang === "javascript") {
+      const declMatch = line.match(TS_DECL_RE);
+      if (declMatch) {
+        const kind = declMatch[1];
+        const name = declMatch[2];
+        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        recordDecl(lineNo, name);
+        continue;
+      }
+      const arrowMatch = line.match(TS_ARROW_RE);
+      if (arrowMatch) {
+        const name = arrowMatch[1];
+        symbols.push({ name, kind: "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        recordDecl(lineNo, name);
+        continue;
+      }
+      const methodMatch = line.match(TS_METHOD_RE);
+      if (methodMatch && !TS_CONTROL.has(methodMatch[1])) {
+        const name = methodMatch[1];
+        symbols.push({ name, kind: "method", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        recordDecl(lineNo, name);
+      }
+      continue;
+    }
+    if (lang === "python") {
+      const clsMatch = line.match(PY_CLASS_RE);
+      if (clsMatch) {
+        const name = clsMatch[1];
+        symbols.push({ name, kind: "class", startLine: lineNo, endLine: findPythonBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        recordDecl(lineNo, name);
+        continue;
+      }
+      const defMatch = line.match(PY_DEF_RE);
+      if (defMatch) {
+        const name = defMatch[1];
+        const isMethod = line.length - line.trimStart().length > 0;
+        symbols.push({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findPythonBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        recordDecl(lineNo, name);
+      }
+      continue;
+    }
+    if (lang === "go") {
+      const typeMatch = line.match(GO_TYPE_RE);
+      if (typeMatch) {
+        const name = typeMatch[1];
+        const kind = typeMatch[2];
+        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        recordDecl(lineNo, name);
+        continue;
+      }
+      const funcMatch = line.match(GO_FUNC_RE);
+      if (funcMatch) {
+        const name = funcMatch[1];
+        const isMethod = /^\s*func\s*\(/u.test(line);
+        symbols.push({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+        recordDecl(lineNo, name);
+      }
+    }
+  }
+  return {
+    language: lang,
+    symbols,
+    references: extractReferences(lines, declNamesByLine),
+    imports: extractImports(normalized, lang)
+  };
+}
+
+// craft-codebase/runtime-path.ts
+function ref(value) {
+  return createHash("sha256").update(JSON.stringify([value])).digest("hex").slice(0, 24);
+}
+function git(root, args, maxBuffer) {
+  return execFileSync("git", ["--no-replace-objects", ...args], {
+    cwd: root,
+    env: { PATH: process.env.PATH, GIT_NO_LAZY_FETCH: "1" },
+    timeout: 1500,
+    stdio: ["ignore", "pipe", "ignore"],
+    maxBuffer,
+    encoding: "utf8"
+  });
+}
+function repository(root, pinned) {
+  const commit = pinned ?? git(root, ["rev-parse", "--verify", "HEAD^{commit}"], 128).trim();
+  const tree = git(root, ["ls-tree", "--full-tree", "-rz", commit], 4194304);
+  const files = /* @__PURE__ */ new Map();
+  for (const row of tree.split("\0")) {
+    const match = /^100(?:644|755) blob ([a-f0-9]+)\t([^\r\n]+)$/u.exec(row);
+    if (match && detectLanguage(match[2])) {
+      files.set(ref(match[2]), { blob: match[1], file: match[2] });
+    }
+  }
+  return { root, commit, files };
+}
+function locate(frame, repos) {
+  const repo = repos.get(frame.revision);
+  const { source } = frame;
+  if (!repo || !source || !Number.isSafeInteger(source.line)) return null;
+  const entry = repo.files.get(source.path);
+  if (!entry) return null;
+  const text = git(repo.root, ["cat-file", "blob", entry.blob], 131072);
+  const lines = text.split("\n");
+  if (lines.some((line) => line.length > 4096)) return null;
+  const parsed = parseSourceStructure(entry.file, text);
+  const symbols = parsed.symbols.filter((symbol) => symbol.startLine <= source.line && source.line <= symbol.endLine);
+  if (!symbols.length) return null;
+  return {
+    span: frame.span,
+    commit: repo.commit,
+    file: entry.file,
+    language: parsed.language,
+    line: source.line,
+    declarations: symbols.map(({ name, startLine, endLine }) => ({ name, startLine, endLine }))
+  };
+}
+function identifier(value) {
+  return typeof value === "string" && /^[a-f0-9]{24}$/u.test(value);
+}
+function traceSourceMap(report, root) {
+  const usable = report.timeline.filter((frame) => frame.source && frame.environment && frame.revision);
+  if (!usable.length) return { status: "missing_evidence" };
+  try {
+    const commit = git(root, ["--git-dir=.git", "rev-parse", "--verify", "HEAD^{commit}"], 128).trim();
+    const revision = ref(commit);
+    if (!usable.some((frame) => frame.revision === revision)) return { status: "revision_mismatch" };
+    const mapped = mapReport(report, [root], commit);
+    const nodes = mapped.nodes.map(({ span: span2, language, file, line, declarations }) => ({
+      span: span2,
+      language,
+      path: ref(file),
+      line,
+      declarations: declarations.map(({ startLine, endLine }) => ({ startLine, endLine }))
+    }));
+    return { ...mapped, nodes };
+  } catch {
+    return { status: "unavailable" };
+  }
+}
+function mapReport(report, roots, pinned) {
+  const frames = report.timeline;
+  if (!Array.isArray(frames) || frames.length > 50 || roots.length > 8 || new Set(frames.map((item) => item.span)).size !== frames.length) throw Error("Invalid trace bounds");
+  const parents = new Map(frames.map((frame) => [frame.span, frame.parent]));
+  for (const frame of frames) {
+    let cursor = frame.parent;
+    const visited = /* @__PURE__ */ new Set();
+    while (cursor && parents.has(cursor)) {
+      if (visited.has(cursor)) throw Error("Circular trace");
+      visited.add(cursor);
+      cursor = parents.get(cursor);
+    }
+  }
+  const repos = new Map(roots.map((root) => {
+    const repo = repository(root, pinned);
+    return [ref(repo.commit), repo];
+  }));
+  const nodes = [];
+  const edges = [];
+  for (const frame of frames) {
+    if (![frame.trace, frame.span, frame.service, frame.environment].every(identifier)) continue;
+    const node = locate(frame, repos);
+    if (node) nodes.push(node);
+  }
+  const connected = new Set(nodes.map((node) => node.span));
+  for (const frame of frames) {
+    const parent = frames.find((other) => other.span === frame.parent);
+    if (!parent || !connected.has(frame.span) || !connected.has(parent.span) || frame.environment !== parent.environment || frame.trace !== parent.trace) continue;
+    const crossService = frame.service !== parent.service;
+    edges.push({ from: parent.span, to: frame.span, crossService });
+  }
+  const unresolved = frames.length - nodes.length;
+  const complete = report.status === "observed" && report.omitted === 0 && nodes.length > 0 && !unresolved && edges.length === frames.filter((frame) => frame.parent !== null).length;
+  return { status: complete ? "mapped" : "partial", nodes, edges, unresolved };
+}
+
 // craft-super-code/scripts/lib/local-probe.mjs
 import http from "node:http";
 import net from "node:net";
 
 // craft-super-code/scripts/lib/tool-cli.mjs
 import fs3 from "node:fs";
-import path3 from "node:path";
+import path4 from "node:path";
 import { parseArgs } from "node:util";
-import { execFileSync } from "node:child_process";
+import { execFileSync as execFileSync2 } from "node:child_process";
 
 // ../craft-common/craft-common-base/dist/task-signals.js
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 import fs from "node:fs";
-import path from "node:path";
+import path2 from "node:path";
 function taskHash(root, taskId, group) {
-  const scope = group?.trim() ? ["group", group, taskId] : [path.resolve(root), taskId];
-  return createHash("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+  const scope = group?.trim() ? ["group", group, taskId] : [path2.resolve(root), taskId];
+  return createHash2("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
 import { randomUUID } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
-import path2 from "node:path";
+import path3 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
 function detectTraceHost(env = process.env) {
@@ -41,9 +675,9 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path2.join(os.homedir(), ".craft-traces");
-  const primaryDir = path2.resolve(rawPrimary.startsWith("~/") ? path2.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
-  const fallbackDir = options.repoRoot ? path2.join(path2.resolve(options.repoRoot), ".craft", "tmp") : null;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path3.join(os.homedir(), ".craft-traces");
+  const primaryDir = path3.resolve(rawPrimary.startsWith("~/") ? path3.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path3.join(path3.resolve(options.repoRoot), ".craft", "tmp") : null;
   return { primaryDir, fallbackDir };
 }
 function formatDayUtc(date) {
@@ -59,7 +693,7 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
         continue;
       const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
-        fs2.rmSync(path2.join(dir, name), { force: true });
+        fs2.rmSync(path3.join(dir, name), { force: true });
         removed += 1;
       }
     }
@@ -71,7 +705,7 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
 function appendJsonl(dir, filename, line, retentionDays, nowMs) {
   try {
     fs2.mkdirSync(dir, { recursive: true, mode: 448 });
-    const target = path2.join(dir, filename);
+    const target = path3.join(dir, filename);
     const isNewFile = !fs2.existsSync(target);
     fs2.appendFileSync(target, `${line}
 `, { encoding: "utf8", mode: 384 });
@@ -96,7 +730,7 @@ function recordTrace(input, options = {}) {
     plugin: input.plugin,
     cmd: input.cmd,
     host: input.host ?? detectTraceHost(env),
-    repo: repoRoot ? path2.basename(path2.resolve(repoRoot)) : "(unknown)",
+    repo: repoRoot ? path3.basename(path3.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
     metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
@@ -131,15 +765,15 @@ async function runTool(name, strings, flags, handler) {
     for (const key of ["json", "help", ...flags]) options[key] = { type: "boolean" };
     const { values, positionals } = parseArgs({ options, allowPositionals: true });
     root = fs3.realpathSync(values.root || root);
-    const git = (...args) => execFileSync("git", args, {
+    const git2 = (...args) => execFileSync2("git", args, {
       cwd: root,
       encoding: "utf8",
       timeout: 3e4,
       stdio: ["ignore", "pipe", "pipe"],
       maxBuffer: 16 * 1024 * 1024
     }).trimEnd();
-    const resolveRef = (ref) => git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}");
-    result = await handler({ root, git, resolveRef, args: positionals, opts: values });
+    const resolveRef = (ref2) => git2("rev-parse", "--verify", "--end-of-options", ref2 + "^{commit}");
+    result = await handler({ root, git: git2, resolveRef, args: positionals, opts: values });
     process.exitCode = result.code ?? 0;
     process.stdout.write((values.json ? JSON.stringify(result) : result.text ?? JSON.stringify(result, null, 2)) + "\n");
   } catch (error) {
@@ -156,12 +790,12 @@ async function runTool(name, strings, flags, handler) {
   });
 }
 function safePath(root, file) {
-  const full = path3.resolve(root, file);
-  const rel = path3.relative(root, full);
-  requireInput(rel && !rel.startsWith("..") && !path3.isAbsolute(rel) && !rel.split(path3.sep).includes(".git"), "unsafe path");
+  const full = path4.resolve(root, file);
+  const rel = path4.relative(root, full);
+  requireInput(rel && !rel.startsWith("..") && !path4.isAbsolute(rel) && !rel.split(path4.sep).includes(".git"), "unsafe path");
   let cursor = root;
-  for (const part of rel.split(path3.sep)) {
-    cursor = path3.join(cursor, part);
+  for (const part of rel.split(path4.sep)) {
+    cursor = path4.join(cursor, part);
     requireInput(!fs3.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink(), "symlink not allowed");
   }
   return full;
@@ -211,10 +845,10 @@ async function probe(action, opts, dockerSocket = "/var/run/docker.sock") {
   } else {
     const port = Number(opts.port);
     requireInput(Number.isInteger(port) && port >= 1 && port <= 65535, "Expected a single local port");
-    const path7 = opts.path ?? "/health";
-    requireInput(["/health", "/healthz", "/ready", "/readyz", "/livez"].includes(path7), "Unsupported health endpoint");
+    const path8 = opts.path ?? "/health";
+    requireInput(["/health", "/healthz", "/ready", "/readyz", "/livez"].includes(path8), "Unsupported health endpoint");
     target = { host: "127.0.0.1", port };
-    if (action === "http") target.path = path7;
+    if (action === "http") target.path = path8;
   }
   const start = performance.now();
   let request;
@@ -371,9 +1005,9 @@ function metricLinks(input, lookup) {
 }
 
 // craft-super-code/scripts/lib/span-summary.mjs
-import { createHash as createHash2 } from "node:crypto";
+import { createHash as createHash3 } from "node:crypto";
 function reference(...values) {
-  return createHash2("sha256").update(JSON.stringify(values)).digest("hex").slice(0, 24);
+  return createHash3("sha256").update(JSON.stringify(values)).digest("hex").slice(0, 24);
 }
 function scopedTrace(traceId, environment2) {
   return environment2 === void 0 ? traceId : [environment2, traceId];
@@ -490,14 +1124,14 @@ function spans(input, evidence, records) {
 
 // craft-super-code/scripts/lib/runtime.mjs
 import fs4 from "node:fs";
-import { isUtf8 } from "node:buffer";
+import { isUtf8 as isUtf82 } from "node:buffer";
 import { spawnSync } from "node:child_process";
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 var limit = 1024 * 1024;
 var causes = /* @__PURE__ */ new Set(["timeout", "connection", "permission", "validation", "exception", "configuration", "inconsistency", "backlog", "retry", "dependency"]);
-var fingerprint = (text) => createHash3("sha256").update(text).digest("hex").slice(0, 16);
+var fingerprint = (text) => createHash4("sha256").update(text).digest("hex").slice(0, 16);
 function decode(data) {
-  return isUtf8(data) ? { text: data.toString("utf8") } : { status: "invalid" };
+  return isUtf82(data) ? { text: data.toString("utf8") } : { status: "invalid" };
 }
 function validRevision(value) {
   return value === void 0 || typeof value === "string" && value.length > 0 && value.trim() === value;
@@ -640,7 +1274,11 @@ function runtime(root, action, opts, scrub2) {
   try {
     if (action === "trace") {
       const evidence = opts.evidence && read(root, opts.evidence);
-      return spans(read(root, opts.log), evidence, opts.logs && read(root, opts.logs));
+      const report = spans(read(root, opts.log), evidence, opts.logs && read(root, opts.logs));
+      if (report.failures) {
+        report.sourceMap = process.env.SC_RUNTIME_SOURCE === "off" ? { status: "disabled" } : traceSourceMap(report, root);
+      }
+      return report;
     }
     if (action === "local") return local(root, opts);
     const crossEnvironment = action === "environments";
@@ -848,7 +1486,7 @@ var Sanitizer = class {
 
 // craft-super-code/scripts/craft-diagnose.mjs
 import fs7 from "node:fs";
-import path6 from "node:path";
+import path7 from "node:path";
 import { randomUUID as randomUUID2 } from "node:crypto";
 
 // ../craft-common/craft-common-base/dist/craft-config.js
@@ -1061,15 +1699,15 @@ function loadCraftConfig(repoRoot) {
 
 // craft-super-code/scripts/lib/task-state.mjs
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import fs6 from "node:fs";
-import path5 from "node:path";
+import path6 from "node:path";
 
 // craft-super-code/scripts/lib/diff-fingerprint.mjs
 import { spawnSync as spawnSync2 } from "node:child_process";
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 import fs5 from "node:fs";
-import path4 from "node:path";
+import path5 from "node:path";
 var DEFAULT_MAX_FILE_BYTES = 4 * 1024 * 1024;
 
 // craft-super-code/scripts/lib/task-state.mjs
@@ -1102,7 +1740,7 @@ function getCurrentBranch(root) {
 function getTaskDir(root, taskId) {
   let cursor = root;
   for (const part of [".craft", "tmp", "tasks", sanitizeTaskId(taskId)]) {
-    cursor = path5.join(cursor, part);
+    cursor = path6.join(cursor, part);
     if (fs6.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
   }
   return cursor;
@@ -1127,26 +1765,26 @@ function evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs }) {
   return { stale, staleReasons, planChanged, effectiveApproved };
 }
 function readTaskState(root, options = {}) {
-  const resolvedRoot = path5.resolve(root);
+  const resolvedRoot = path6.resolve(root);
   const nowMs = options.nowMs ?? Date.now();
   const ttlMs = options.ttlMs ?? TASK_TTL_MS;
   const currentBranch = options.currentBranch !== void 0 ? options.currentBranch : getCurrentBranch(resolvedRoot);
-  const tmpDir = path5.join(resolvedRoot, ".craft", "tmp");
+  const tmpDir = path6.join(resolvedRoot, ".craft", "tmp");
   let task = null;
   let source = "none";
   let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
   if (taskId) {
-    task = readJsonSafe(path5.join(getTaskDir(resolvedRoot, taskId), "state.json"));
+    task = readJsonSafe(path6.join(getTaskDir(resolvedRoot, taskId), "state.json"));
     if (task) source = "task";
   } else {
-    const active = readJsonSafe(path5.join(tmpDir, "active-task.json"));
+    const active = readJsonSafe(path6.join(tmpDir, "active-task.json"));
     if (active && typeof active.taskId === "string" && active.taskId.trim()) {
       taskId = sanitizeTaskId(active.taskId);
-      task = readJsonSafe(path5.join(getTaskDir(resolvedRoot, taskId), "state.json"));
+      task = readJsonSafe(path6.join(getTaskDir(resolvedRoot, taskId), "state.json"));
       if (task) source = "task";
     }
     if (!task) {
-      const legacy = readJsonSafe(path5.join(tmpDir, "task-gate.json"));
+      const legacy = readJsonSafe(path6.join(tmpDir, "task-gate.json"));
       if (legacy) {
         task = legacy;
         source = "legacy";
@@ -1212,8 +1850,8 @@ function analyze(root, text) {
   for (const item of events) {
     const frames = [];
     for (const [name, line] of item.frames) {
-      const rel = path6.relative(root, path6.resolve(root, name));
-      if (rel.startsWith("..") || rel.includes("node_modules/") || !fs7.existsSync(path6.join(root, rel))) continue;
+      const rel = path7.relative(root, path7.resolve(root, name));
+      if (rel.startsWith("..") || rel.includes("node_modules/") || !fs7.existsSync(path7.join(root, rel))) continue;
       frames.push({ file: rel, line: Number(line) });
     }
     const errorSig = item.type + (frames.length ? ":" + frames[0].file : "");
@@ -1234,9 +1872,9 @@ function environment(root) {
   }
   const lsp = {};
   for (const [lang, spec] of Object.entries(loadCraftConfig(root).codebase.lsp ?? {})) {
-    lsp[lang] = process.env.PATH.split(path6.delimiter).some((dir2) => {
+    lsp[lang] = process.env.PATH.split(path7.delimiter).some((dir2) => {
       try {
-        fs7.accessSync(path6.resolve(dir2, spec.command), fs7.constants.X_OK);
+        fs7.accessSync(path7.resolve(dir2, spec.command), fs7.constants.X_OK);
         return true;
       } catch {
         return false;
@@ -1246,7 +1884,7 @@ function environment(root) {
   const dir = safePath(root, ".craft/tmp");
   let tmpBytes = 0;
   if (fs7.existsSync(dir)) for (const d of fs7.readdirSync(dir, { recursive: true, withFileTypes: true })) {
-    if (d.isFile()) tmpBytes += fs7.statSync(path6.join(d.parentPath, d.name)).size;
+    if (d.isFile()) tmpBytes += fs7.statSync(path7.join(d.parentPath, d.name)).size;
   }
   return {
     node: process.version,
@@ -1265,7 +1903,7 @@ runTool("diagnose", ["log", "logs", "pid", "before-port", "before-revision", "po
   const taskId = opts["task-id"] || readTaskState(root).taskId;
   const dir = taskId && safePath(root, getTaskDir(root, taskId));
   if (cmd === "analyze") {
-    if (opts.log) return analyze(root, fs7.readFileSync(path6.resolve(root, opts.log), "utf8"));
+    if (opts.log) return analyze(root, fs7.readFileSync(path7.resolve(root, opts.log), "utf8"));
     const input = process.stdin.isTTY ? "" : fs7.readFileSync(0, "utf8");
     if (input.trim()) return analyze(root, input);
     const logs = dir && fs7.existsSync(dir) ? fs7.readdirSync(dir).filter((f) => /^verify-.*\.log$/.test(f)).sort() : [];

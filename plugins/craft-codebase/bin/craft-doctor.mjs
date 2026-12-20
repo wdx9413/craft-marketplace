@@ -63,6 +63,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group) {
     const counts = Object.fromEntries(Object.entries(values).filter(([, n]) => typeof n === "number" && valid(n)));
     signals.usage = { source: "local", counts };
   }
+  let unknownExpansionCost = false;
   function add(role, metric, n) {
     if (Object.hasOwn(config, role) || !valid(n)) return;
     const counts = signals[role].counts ?? {};
@@ -107,7 +108,17 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group) {
               case "craft-slim":
                 if (event.cmd === "expand") {
                   add("compression", "expansions", 1);
-                  add("compression", "expandedChars", m.expanded_chars);
+                  if (!Object.hasOwn(config, "compression") && !unknownExpansionCost) {
+                    const counts = signals.compression.counts;
+                    const amount = m.expanded_chars;
+                    if (valid(amount) && valid((counts.expandedChars ?? 0) + amount)) {
+                      add("compression", "expandedChars", amount);
+                    } else {
+                      unknownExpansionCost = true;
+                      summary.incomplete = true;
+                      delete counts.expandedChars;
+                    }
+                  }
                 }
                 add("compression", "rawChars", m.raw_chars);
                 add("compression", "savedChars", m.saved_chars);

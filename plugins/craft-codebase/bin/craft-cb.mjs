@@ -551,15 +551,15 @@ function readReport(file) {
 function git(root, args, maxBuffer) {
   return execFileSync("git", ["--no-replace-objects", ...args], {
     cwd: root,
-    env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+    env: { PATH: process.env.PATH, GIT_NO_LAZY_FETCH: "1" },
     timeout: 1500,
     stdio: ["ignore", "pipe", "ignore"],
     maxBuffer,
     encoding: "utf8"
   });
 }
-function repository(root) {
-  const commit = git(root, ["rev-parse", "--verify", "HEAD^{commit}"], 128).trim();
+function repository(root, pinned) {
+  const commit = pinned ?? git(root, ["rev-parse", "--verify", "HEAD^{commit}"], 128).trim();
   const tree = git(root, ["ls-tree", "--full-tree", "-rz", commit], 4194304);
   const files = /* @__PURE__ */ new Map();
   for (const row of tree.split("\0")) {
@@ -595,7 +595,9 @@ function identifier(value) {
   return typeof value === "string" && /^[a-f0-9]{24}$/u.test(value);
 }
 function runtimePath(file, roots) {
-  const report = readReport(file);
+  return mapReport(readReport(file), roots);
+}
+function mapReport(report, roots, pinned) {
   const frames = report.timeline;
   if (!Array.isArray(frames) || frames.length > 50 || roots.length > 8 || new Set(frames.map((item) => item.span)).size !== frames.length) throw Error("Invalid trace bounds");
   const parents = new Map(frames.map((frame) => [frame.span, frame.parent]));
@@ -609,7 +611,7 @@ function runtimePath(file, roots) {
     }
   }
   const repos = new Map(roots.map((root) => {
-    const repo = repository(root);
+    const repo = repository(root, pinned);
     return [ref(repo.commit), repo];
   }));
   const nodes = [];
