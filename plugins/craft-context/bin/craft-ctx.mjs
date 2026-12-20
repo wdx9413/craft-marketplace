@@ -1780,6 +1780,7 @@ var CraftContextStore = class {
       const counterExamples = [];
       for (const ev of events) {
         if (ev.type !== "feedback" || ev.entryId !== id || revokedIds.has(ev.eventId)) continue;
+        if (ev.revision !== void 0 && ev.revision !== revision) continue;
         if (ev.outcome === "hit") {
           hitCount += 1;
           consecutiveFails = 0;
@@ -2952,7 +2953,7 @@ var CraftContextStore = class {
    *   - Optional boundary narrowing & split-scenario creation preserving unaffected scope
    *   - Auto-demotion to `stale` after `staleFailThreshold` consecutive failures
    */
-  feedback(id, outcome, nowIso = (/* @__PURE__ */ new Date()).toISOString(), options = {}) {
+  feedback(id, reportedOutcome, nowIso = (/* @__PURE__ */ new Date()).toISOString(), options = {}) {
     const found = this.findEntryAcrossTiers(id);
     if (!found) {
       return { ok: false, demoted: false, message: `note not found: ${id}` };
@@ -2961,11 +2962,12 @@ var CraftContextStore = class {
     const current = normalizeEntry(found.entry);
     const currentRev = current.revision ?? 1;
     const targetRev = options.revision ?? currentRev;
+    const outcome = options.counterExample?.trim() ? "misleading" : reportedOutcome;
     if (options.evidenceId) {
       const events = this.readLocalEvents();
       const revokedIds = new Set(events.filter((e) => e.type === "revoke" && e.revokedEventId).map((e) => e.revokedEventId));
       const duplicate = events.some(
-        (e) => e.type === "feedback" && !revokedIds.has(e.eventId) && e.entryId === current.id && (e.revision ?? 1) === targetRev && (e.taskId ?? "") === (options.taskId ?? "") && e.evidenceId === options.evidenceId
+        (e) => e.type === "feedback" && !revokedIds.has(e.eventId) && e.entryId === current.id && (e.revision ?? 1) === targetRev && (e.taskId ?? "") === (options.taskId ?? "") && e.evidenceId === options.evidenceId && (outcome !== "misleading" || e.outcome === "misleading")
       );
       const repeatedHit = outcome === "hit" && !options.counterExample && current.evidenceRefs?.some((ref) => ref.evidenceId === options.evidenceId || options.taskId && ref.taskId === options.taskId);
       if (duplicate || repeatedHit) {
@@ -3011,7 +3013,7 @@ var CraftContextStore = class {
         message: `FEEDBACK | ${current.id}@r${currentRev} | outcome=unknown (neutral; hits=${current.hitCount} fails=${current.failCount})`
       };
     }
-    const hasCounterExample = outcome === "misleading" || Boolean(options.counterExample);
+    const hasCounterExample = outcome === "misleading";
     const nextEvidenceRefs = [...current.evidenceRefs ?? []];
     if (options.evidenceId && options.evidenceId !== options.useId && outcome === "hit") {
       const dupEv = nextEvidenceRefs.some((e) => e.evidenceId === options.evidenceId && (e.taskId ?? "") === (options.taskId ?? ""));
