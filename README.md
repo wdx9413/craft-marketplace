@@ -6,6 +6,17 @@
 
 获批任务的 run 和 drive 会自动查询[项目知识](plugins/craft-super-code/skills/craft-super-code/references/knowledge.md)、分析作用范围内的调用关系并选取上下文。用 `craft-delivery session --json` 核对当前会话近期的 Datasec 事件。参见[调度与运行边界](plugins/craft-super-code/skills/craft-super-code/references/dispatch.md)、[隔离试验](plugins/craft-super-code/skills/craft-super-code/references/experiment.md)和[跨仓分工](plugins/craft-super-code/skills/craft-super-code/references/coordination.md)。
 
+在目标仓库执行 `node <plugin_root>/bin/craft-delivery.mjs run --json`，可按以下字段核对本轮实际工作。这里的 `<plugin_root>` 指已安装的 Super Code 目录。
+
+| 字段 | 核对内容 |
+| --- | --- |
+| [`analysis.event.selected`](plugins/craft-super-code/skills/craft-super-code/references/events.md) | 本轮按可用插件和预算选中的工作项。已执行项见 `analysis.performed`，项目知识反馈见 `learning`。 |
+| [`impact.business.intelligence`](plugins/craft-super-code/skills/craft-super-code/references/intelligence.md) | 从已批准的文件识别技术栈、构建和环境线索，沿接口、状态和数据流定位受影响测试与缺口。设置 `SC_TEST_IMPACT=off` 可关闭影响分析。 |
+| [`assurance`](plugins/craft-super-code/skills/craft-super-code/references/assurance.md) | 检查需求映射、恢复建议和各交付阶段的证据。建议不授予权限，缺少证据的阶段不能视为已完成。 |
+| [`efficiency`](plugins/craft-super-code/skills/craft-super-code/references/efficiency.md) | 检查上下文增量、复用位置与实际用量。复用数不能直接换算成 Token 节省量。 |
+
+插件缺失、任务未获批、保护异常或预算受限时，部分字段可能缺失。候选测试仍需执行并核对结果。
+
 Super Code 支持带交接的「换个会话继续」。默认压缩三次后提醒，保留原工作区，新会话核验成功才移交受管租约。原生选项和自动打开取决于宿主支持。
 
 常规安装、升级和回退直接使用插件目录，无需 ZIP。Super Code 默认「手动确认」，选择「自动完成」后会在已授权范围内持续修复和验证。两种模式使用相同的验证与独立评审要求，区别在于方案和验收由谁确认。

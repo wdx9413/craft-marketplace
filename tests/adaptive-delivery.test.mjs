@@ -6,9 +6,11 @@ import path from 'node:path';
 import test from 'node:test';
 
 test('shipped packages resolve team roles, route privately and distinguish probe contexts', (t) => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'craft-roles-'));
-  t.after(() => fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }));
-  const env = { HOME: cwd, XDG_STATE_HOME: cwd, PATH: process.env.PATH };
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'craft-roles-'));
+  const cwd = path.join(home, 'repository');
+  fs.mkdirSync(cwd);
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 }));
+  const env = { HOME: home, XDG_STATE_HOME: home, PATH: process.env.PATH };
   const plugins = path.resolve(import.meta.dirname, '../plugins');
   const run = (plugin, name, data, ...args) => {
     const input = JSON.stringify(data);
@@ -59,6 +61,7 @@ test('shipped packages resolve team roles, route privately and distinguish probe
   const context = run(sc, 'context-monitor.mjs', event).hookSpecificOutput.additionalContext;
   assert.match(context, /branches/u);
   assert.match(context, /call/u);
+  assert.ok(fs.readdirSync(path.join(home, 'craft/rollover')).some((file) => file.endsWith('.json')));
   const step = delivery('run');
   assert.equal(step.action, 'map');
   assert.ok(step.analysis.performed.includes('knowledge'));
@@ -66,4 +69,71 @@ test('shipped packages resolve team roles, route privately and distinguish probe
   assert.ok(step.impact.business.semantic.edges.some((edge) => edge.kind === 'call'));
   assert.equal(step.analysis.health.status, 'observed');
   assert.equal(step.analysis.experiment.status, 'absent');
+});
+
+const plugin = path.resolve(import.meta.dirname, '../plugins/craft-super-code');
+
+test('marketplace includes the adaptive delivery guides', () => {
+  for (const name of ['events', 'intelligence', 'assurance', 'efficiency']) {
+    const guide = path.join(plugin, 'skills/craft-super-code/references', `${name}.md`);
+    assert.ok(fs.statSync(guide).size > 0);
+  }
+});
+
+test('approved delivery identifies affected tests and reuses unchanged evidence', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'adaptive-delivery-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const env = {
+    PATH: process.env.PATH,
+    HOME: path.join(root, '.craft', 'home'),
+    SC_TASK_ID: 'orders',
+    SC_SESSION_ID: 'dev',
+  };
+  const exec = (cmd, ...args) => execFileSync(cmd, args, { cwd: root, env, encoding: 'utf8' });
+  const write = (name, text) => fs.writeFileSync(path.join(root, name), text);
+  const run = (name, ...args) => {
+    const script = path.join(plugin, 'bin', `craft-${name}.mjs`);
+    const raw = exec(process.execPath, script, ...args, '--json');
+    assert.doesNotMatch(raw, /PRIVATE_MARKER/);
+    return JSON.parse(raw);
+  };
+  exec('git', 'init', '-q', '-b', 'feature');
+  write('orders.ts', 'export function order() {}\n');
+  write('orders.test.ts', 'import { order } from "./orders";\norder();\n');
+  write('package.json', JSON.stringify({ scripts: { test: 'PRIVATE_MARKER' } }));
+  exec('git', 'add', '.');
+  exec('git', '-c', 'user.name=Test', '-c', 'user.email=local', 'commit', '-qm', 'base');
+  run('classify', '--mode', 'manual', '--gate', 'plan', '--approve-plan',
+    '--files', 'orders.ts,orders.test.ts,package.json', '--acceptance', 'validate',
+    '--plan-summary', '修复接口代码并验证测试');
+  write('orders.ts', `export function order() {
+  let status = "OPEN";
+  if (status === "OPEN") {
+    status = "PRIVATE_MARKER";
+  }
+  return status;
+}
+`);
+  const first = run('delivery', 'run');
+  assert.equal(first.action, 'map');
+  const { selected } = first.analysis.event;
+  assert.ok(Array.isArray(selected) && selected.length > 0);
+  for (const id of selected) assert.equal(typeof id, 'string');
+  const { projects, transitions, tests } = first.impact.business.intelligence;
+  assert.ok(projects[0].stack.includes('typescript'));
+  assert.ok(projects[0].build.includes('node'));
+  assert.ok(transitions.some((edge) => edge.guarded));
+  assert.ok(tests.some((item) => item.index === 1));
+  assert.deepEqual(first.assurance.authority.grants, []);
+  assert.equal(first.assurance.resume.action, 'start');
+  assert.equal(first.learning.advisory, true);
+  assert.equal(first.learning.refresh, true);
+  assert.equal(first.efficiency.usage.causal, false);
+  assert.ok(first.efficiency.cache.delta.length > 0);
+  const second = run('delivery', 'run');
+  assert.ok(second.efficiency.cache.reuse.length > 0);
+  env.SC_TEST_IMPACT = 'off';
+  const disabled = run('delivery', 'run');
+  assert.equal(disabled.impact.status, 'disabled');
+  assert.equal(disabled.efficiency.cache, undefined);
 });
