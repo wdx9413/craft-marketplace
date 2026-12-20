@@ -5,6 +5,8 @@ description: Read-only token usage, cost estimation, cache-break & expensive-pro
 
 # craft-usage
 
+See references/experiment.md for input and verification rules.
+
 Invoke directly from this plugin's root (`../../bin/craft-usage.mjs`):
 
 ```bash
