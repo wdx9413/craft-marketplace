@@ -267,11 +267,57 @@ function deployment(attributes) {
   }
   return tags[0]?.value.stringValue;
 }
+function resourceIdentity({ attributes }) {
+  function tag(key) {
+    const matches = attributes.filter((attr) => attr.key === key);
+    if (matches.length > 1) throw new Error("Duplicate resource identity");
+    if (!matches.length) return void 0;
+    const value = matches[0].value.stringValue;
+    if (typeof value !== "string" || !value || value.trim() !== value) throw new Error("Invalid resource tag");
+    return value;
+  }
+  const service = tag("service.name");
+  const revision = tag("service.version");
+  if (!service) throw new Error("Missing service");
+  return { service, revision, environment: deployment(attributes) };
+}
+function logLinks(input, lookup) {
+  if (input.status) return { status: input.status };
+  const logs = { linked: 0, unmatched: 0, invalid: 0, links: [] };
+  try {
+    for (const group of JSON.parse(input.text).resourceLogs) {
+      const identity = resourceIdentity(group.resource);
+      for (const scope of group.scopeLogs) {
+        for (const event of scope.logRecords) {
+          const { traceId, spanId, timeUnixNano, severityNumber } = event;
+          if (typeof timeUnixNano !== "string" || !/^\d{1,20}$/u.test(timeUnixNano)) {
+            logs.invalid++;
+            continue;
+          }
+          const link = lookup(traceId, spanId, identity, BigInt(timeUnixNano));
+          if (!link) {
+            logs.unmatched++;
+            continue;
+          }
+          logs.linked++;
+          const valid = Number.isInteger(severityNumber) && severityNumber >= 1 && severityNumber <= 24;
+          const severity = valid ? severityNumber : null;
+          if (logs.links.length < 50) logs.links.push({ ...link, severity });
+        }
+      }
+    }
+  } catch {
+    return { status: "invalid" };
+  }
+  let status = logs.linked ? "observed" : "no-match";
+  if (logs.invalid || logs.unmatched) status = "partial";
+  return { ...logs, status };
+}
 function metricLinks(input, lookup) {
   if (input.status) return { status: input.status };
   const result = { linked: 0, unmatched: 0, unsupported: 0, invalid: 0, duplicates: 0, links: [] };
   const seen = /* @__PURE__ */ new Set();
-  function collect(metric, service, environment2) {
+  function collect(metric, identity) {
     const series = metric.histogram ?? metric.exponentialHistogram ?? metric.gauge;
     if (!durations.has(metric.name) || !["s", "ms"].includes(metric.unit) || !Array.isArray(series?.dataPoints)) {
       result.unsupported++;
@@ -291,7 +337,7 @@ function metricLinks(input, lookup) {
           result.invalid++;
           continue;
         }
-        const link = lookup(traceId, spanId, service, BigInt(timeUnixNano), environment2);
+        const link = lookup(traceId, spanId, identity, BigInt(timeUnixNano));
         if (!link) {
           result.unmatched++;
           continue;
@@ -309,10 +355,9 @@ function metricLinks(input, lookup) {
   }
   try {
     for (const group of JSON.parse(input.text).resourceMetrics) {
-      const service = group.resource.attributes.find((attr) => attr.key === "service.name").value.stringValue;
-      const environment2 = deployment(group.resource.attributes);
+      const identity = resourceIdentity(group.resource);
       for (const scope of group.scopeMetrics) {
-        for (const metric of scope.metrics) collect(metric, service, environment2);
+        for (const metric of scope.metrics) collect(metric, identity);
       }
     }
   } catch {
@@ -331,7 +376,15 @@ function reference(...values) {
 function scopedTrace(traceId, environment2) {
   return environment2 === void 0 ? traceId : [environment2, traceId];
 }
-function span(service, raw, environment2) {
+function sourceLocation(attributes = []) {
+  const paths = attributes.filter((attr) => attr.key === "code.file.path");
+  const lines = attributes.filter((attr) => attr.key === "code.line.number");
+  const file = paths[0]?.value.stringValue;
+  const line = lines[0]?.value.intValue;
+  if (paths.length !== 1 || lines.length !== 1 || typeof file !== "string" || typeof line !== "string" || !/^[1-9]\d{0,6}$/u.test(line)) return null;
+  return { path: reference(file), line: Number(line) };
+}
+function span({ service, revision, environment: environment2 }, raw) {
   const { traceId, spanId, parentSpanId, startTimeUnixNano, endTimeUnixNano } = raw;
   if (![traceId, spanId].every((id) => typeof id === "string" && id.trim()) || ![startTimeUnixNano, endTimeUnixNano].every((n) => typeof n === "string" && /^\d{1,20}$/u.test(n))) return null;
   const scope = scopedTrace(traceId, environment2);
@@ -343,12 +396,15 @@ function span(service, raw, environment2) {
     span: reference(scope, spanId),
     parent: parentSpanId ? reference(scope, parentSpanId) : null,
     service: reference(service),
+    environment: environment2 && reference(environment2),
+    revision: revision && reference(revision),
+    source: sourceLocation(raw.attributes),
     startMs: Number(BigInt(startTimeUnixNano) / 1000000n),
     durationMs: Number(duration) / 1e6,
     outcome: status.get(raw.status?.code) ?? "unknown"
   };
 }
-function spans(input, evidence) {
+function spans(input, evidence, records) {
   if (input.status) return { status: input.status, code: 3 };
   const index = /* @__PURE__ */ new Map();
   const windows = /* @__PURE__ */ new Map();
@@ -359,12 +415,11 @@ function spans(input, evidence) {
   let seen = 0;
   try {
     for (const resource of JSON.parse(input.text).resourceSpans) {
-      const service = resource.resource.attributes.find((a) => a.key === "service.name").value.stringValue;
-      const environment2 = deployment(resource.resource.attributes);
+      const identity = resourceIdentity(resource.resource);
       for (const scope of resource.scopeSpans) {
         for (const raw of scope.spans) {
           if (++seen > 5e3) return { status: "truncated", code: 3 };
-          const item = span(service, raw, environment2);
+          const item = span(identity, raw);
           if (!item) {
             invalid++;
             continue;
@@ -397,22 +452,26 @@ function spans(input, evidence) {
   const unknown = ordered.filter((s) => s.outcome === "unknown").length;
   let status = seen ? "observed" : "no-match";
   if (conflicts || invalid || orphans || unknown) status = "partial";
-  let metrics;
+  function lookup(traceId, spanId, { service, revision, environment: environment2 }, time) {
+    if (typeof traceId !== "string" || typeof spanId !== "string") return null;
+    const entry = index.get(reference(scopedTrace(traceId, environment2), spanId));
+    const build = revision && reference(revision);
+    if (!entry || entry.service !== reference(service) || entry.revision !== build) return null;
+    const [start, end] = windows.get(entry.span);
+    if (time < start || time > end) return null;
+    return { trace: entry.trace, span: entry.span, service: entry.service };
+  }
+  const metrics = evidence && metricLinks(evidence, lookup);
+  const logs = records && logLinks(records, lookup);
   let code;
-  if (evidence) {
-    metrics = metricLinks(evidence, (traceId, spanId, service, time, environment2) => {
-      const entry = index.get(reference(scopedTrace(traceId, environment2), spanId));
-      if (!service || !entry || entry.service !== reference(service)) return null;
-      const [start, end] = windows.get(entry.span);
-      if (time < start || time > end) return null;
-      return { trace: entry.trace, span: entry.span, service: entry.service };
-    });
-    if (metrics.status !== "observed") status = "partial";
-    if (["invalid", "truncated"].includes(metrics.status)) code = 3;
+  for (const signal of [metrics, logs].filter(Boolean)) {
+    if (signal.status !== "observed") status = "partial";
+    if (["invalid", "truncated"].includes(signal.status)) code = 3;
   }
   return {
     status,
     metrics,
+    logs,
     code,
     spans: ordered.length,
     failures,
@@ -559,7 +618,10 @@ function runtime(root, action, opts, scrub2) {
   if (["http", "container", "port"].includes(action)) return probe(action, opts);
   requireInput(action === "trace" || action === "local" || action === "observe" || action === "compare" && opts.before && opts.log, "Expected local, observe or compare --before FILE --log FILE");
   try {
-    if (action === "trace") return spans(read(root, opts.log), opts.evidence && read(root, opts.evidence));
+    if (action === "trace") {
+      const evidence = opts.evidence && read(root, opts.evidence);
+      return spans(read(root, opts.log), evidence, opts.logs && read(root, opts.logs));
+    }
     if (action === "local") return local(root, opts);
     const { rows, ...current } = sample(root, opts.log, opts, scrub2);
     if (!rows) return { ...current, code: 3 };
@@ -1148,9 +1210,9 @@ function environment(root) {
     hookTrust: "unknown: verify Codex /hooks and observe a real invocation"
   };
 }
-runTool("diagnose", ["log", "pid", "before-port", "before-revision", "port", "path", "container", "timeout-ms", "before", "total", "revision", "text", "id", "evidence", "error"], [], ({ root, args, opts }) => {
+runTool("diagnose", ["log", "logs", "pid", "before-port", "before-revision", "port", "path", "container", "timeout-ms", "before", "total", "revision", "text", "id", "evidence", "error"], [], ({ root, args, opts }) => {
   const [cmd, action] = args;
-  if (opts.help) return { text: "craft-diagnose env | runtime local [--pid PID] | runtime observe [--log FILE] [--revision SHA] [--total N] | runtime compare --before FILE --log FILE [--before-revision OLD --revision NEW] | runtime replay --before-port A --before-revision OLD --port B --revision NEW | runtime trace [--log FILE] | runtime http|port --port N [--path /health] | runtime container --container ID | analyze [--log FILE] | hypothesis add|list|confirm|reject|clear --task-id ID" };
+  if (opts.help) return { text: "craft-diagnose env | runtime local [--pid PID] | runtime observe [--log FILE] [--revision SHA] [--total N] | runtime compare --before FILE --log FILE [--before-revision OLD --revision NEW] | runtime replay --before-port A --before-revision OLD --port B --revision NEW | runtime trace [--log FILE] [--evidence METRICS] [--logs LOGS] | runtime http|port --port N [--path /health] | runtime container --container ID | analyze [--log FILE] | hypothesis add|list|confirm|reject|clear --task-id ID" };
   if (cmd === "env") return environment(root);
   if (cmd === "runtime") return runtime(root, action, opts, scrub);
   const taskId = opts["task-id"] || readTaskState(root).taskId;

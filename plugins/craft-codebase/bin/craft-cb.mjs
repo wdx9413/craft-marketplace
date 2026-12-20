@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 
-// craft-codebase/history.ts
+// craft-codebase/runtime-path.ts
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { isUtf8 } from "node:buffer";
 
 // craft-codebase/structural-parser.ts
 import path from "node:path";
@@ -530,7 +532,108 @@ var defaultStructuralBackend = {
   parse: (filePath, content, language) => parseSourceStructure(filePath, content, language)
 };
 
+// craft-codebase/runtime-path.ts
+function ref(value) {
+  return createHash("sha256").update(JSON.stringify([value])).digest("hex").slice(0, 24);
+}
+function readReport(file) {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 1048576) throw Error("Expected regular report up to 1 MiB");
+    const data = Buffer.alloc(stat.size);
+    if (readSync(fd, data) !== data.length || !isUtf8(data)) throw Error("Unreadable report");
+    return JSON.parse(data.toString());
+  } finally {
+    closeSync(fd);
+  }
+}
+function git(root, args, maxBuffer) {
+  return execFileSync("git", ["--no-replace-objects", ...args], {
+    cwd: root,
+    env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+    timeout: 1500,
+    stdio: ["ignore", "pipe", "ignore"],
+    maxBuffer,
+    encoding: "utf8"
+  });
+}
+function repository(root) {
+  const commit = git(root, ["rev-parse", "--verify", "HEAD^{commit}"], 128).trim();
+  const tree = git(root, ["ls-tree", "--full-tree", "-rz", commit], 4194304);
+  const files = /* @__PURE__ */ new Map();
+  for (const row of tree.split("\0")) {
+    const match = /^100(?:644|755) blob ([a-f0-9]+)\t([^\r\n]+)$/u.exec(row);
+    if (match && detectLanguage(match[2])) {
+      files.set(ref(match[2]), { blob: match[1], file: match[2] });
+    }
+  }
+  return { root, commit, files };
+}
+function locate(frame, repos) {
+  const repo = repos.get(frame.revision);
+  const { source } = frame;
+  if (!repo || !source || !Number.isSafeInteger(source.line)) return null;
+  const entry = repo.files.get(source.path);
+  if (!entry) return null;
+  const text = git(repo.root, ["cat-file", "blob", entry.blob], 131072);
+  const lines = text.split("\n");
+  if (lines.some((line) => line.length > 4096)) return null;
+  const parsed = parseSourceStructure(entry.file, text);
+  const symbols = parsed.symbols.filter((symbol) => symbol.startLine <= source.line && source.line <= symbol.endLine);
+  if (!symbols.length) return null;
+  return {
+    span: frame.span,
+    commit: repo.commit,
+    file: entry.file,
+    language: parsed.language,
+    line: source.line,
+    declarations: symbols.map(({ name, startLine, endLine }) => ({ name, startLine, endLine }))
+  };
+}
+function identifier(value) {
+  return typeof value === "string" && /^[a-f0-9]{24}$/u.test(value);
+}
+function runtimePath(file, roots) {
+  const report = readReport(file);
+  const frames = report.timeline;
+  if (!Array.isArray(frames) || frames.length > 50 || roots.length > 8 || new Set(frames.map((item) => item.span)).size !== frames.length) throw Error("Invalid trace bounds");
+  const parents = new Map(frames.map((frame) => [frame.span, frame.parent]));
+  for (const frame of frames) {
+    let cursor = frame.parent;
+    const visited = /* @__PURE__ */ new Set();
+    while (cursor && parents.has(cursor)) {
+      if (visited.has(cursor)) throw Error("Circular trace");
+      visited.add(cursor);
+      cursor = parents.get(cursor);
+    }
+  }
+  const repos = new Map(roots.map((root) => {
+    const repo = repository(root);
+    return [ref(repo.commit), repo];
+  }));
+  const nodes = [];
+  const edges = [];
+  for (const frame of frames) {
+    if (![frame.trace, frame.span, frame.service, frame.environment].every(identifier)) continue;
+    const node = locate(frame, repos);
+    if (node) nodes.push(node);
+  }
+  const connected = new Set(nodes.map((node) => node.span));
+  for (const frame of frames) {
+    const parent = frames.find((other) => other.span === frame.parent);
+    if (!parent || !connected.has(frame.span) || !connected.has(parent.span) || frame.environment !== parent.environment || frame.trace !== parent.trace) continue;
+    const crossService = frame.service !== parent.service;
+    edges.push({ from: parent.span, to: frame.span, crossService });
+  }
+  const unresolved = frames.length - nodes.length;
+  const complete = report.status === "observed" && report.omitted === 0 && nodes.length > 0 && !unresolved && edges.length === frames.filter((frame) => frame.parent !== null).length;
+  return { status: complete ? "mapped" : "partial", nodes, edges, unresolved };
+}
+
 // craft-codebase/history.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { createHash as createHash2 } from "node:crypto";
 function symbolHistory(root, target, revisions) {
   if (process.env.CRAFT_CB_GRAPH === "off") return { status: "disabled" };
   if (!detectLanguage(target)) return { status: "unsupported" };
@@ -540,7 +643,7 @@ function symbolHistory(root, target, revisions) {
   for (const item of revisions.slice(0, 11).reverse()) {
     const commit = item.split(" ")[0];
     try {
-      const source = execFileSync(
+      const source = execFileSync2(
         "git",
         ["cat-file", "blob", `${commit}:${target}`],
         { cwd: root, encoding: "utf8", timeout: 1e3, maxBuffer: 262144, stdio: ["ignore", "pipe", "ignore"] }
@@ -552,7 +655,7 @@ function symbolHistory(root, target, revisions) {
       if (symbols.length > 512) throw Error("Symbol budget exceeded");
       for (const { name, startLine, endLine } of symbols) {
         const body = lines.slice(startLine - 1, endLine).join("\n");
-        current.set(name, createHash("sha256").update(current.get(name) ?? "").update(body).digest("hex"));
+        current.set(name, createHash2("sha256").update(current.get(name) ?? "").update(body).digest("hex"));
       }
       if (previous) {
         const base = previous;
@@ -701,13 +804,13 @@ function consumerBindings(entry, affected, after, removed, limit) {
 }
 
 // craft-codebase/contracts.ts
-import { execFileSync as execFileSync3 } from "node:child_process";
+import { execFileSync as execFileSync4 } from "node:child_process";
 import { existsSync as existsSync2 } from "node:fs";
 import { join as join2, posix } from "node:path";
 
 // craft-codebase/repository-files.ts
-import { execFileSync as execFileSync2 } from "node:child_process";
-import { createHash as createHash2 } from "node:crypto";
+import { execFileSync as execFileSync3 } from "node:child_process";
+import { createHash as createHash3 } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { extname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
@@ -763,7 +866,7 @@ var MAX_TOTAL_BYTES = REPOSITORY_SELECTION_LIMITS.maxTotalBytes;
 var GO_CONTEXT_FILES = /* @__PURE__ */ new Set(["go.mod", "go.sum", "go.work", "go.work.sum"]);
 var MAX_CONTEXT_FILE_BYTES = 512 * 1024;
 var MAX_CONTEXT_TOTAL_BYTES = 1024 * 1024;
-var git = (root, args, input) => execFileSync2("git", ["-C", root, ...args], { encoding: "utf8", input, timeout: 5e3, maxBuffer: 8 * 1024 * 1024, stdio: ["pipe", "pipe", "ignore"] });
+var git2 = (root, args, input) => execFileSync3("git", ["-C", root, ...args], { encoding: "utf8", input, timeout: 5e3, maxBuffer: 8 * 1024 * 1024, stdio: ["pipe", "pipe", "ignore"] });
 var fileVersion = (stat) => [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
 function hasSymlinkPath(root, path8) {
   let current = root;
@@ -777,7 +880,7 @@ function hasSymlinkPath(root, path8) {
   }
   return false;
 }
-function repositoryFiles(root, _query = "", runGit = git, includeManifests = false) {
+function repositoryFiles(root, _query = "", runGit = git2, includeManifests = false) {
   if (typeof _query !== "string") throw new Error("Expected text query");
   root = realpathSync(root);
   const configPath = join(root, ".craft-codebase.json");
@@ -821,7 +924,7 @@ function repositoryFiles(root, _query = "", runGit = git, includeManifests = fal
       continue;
     }
     contextFilesBytes += stat.size;
-    context_files.push({ path: path8, content, digest: createHash2("sha256").update(content).digest("hex"), file_version: fileVersion(stat) });
+    context_files.push({ path: path8, content, digest: createHash3("sha256").update(content).digest("hex"), file_version: fileVersion(stat) });
   }
   const candidates = /* @__PURE__ */ new Map();
   const omitted_by_language = {};
@@ -878,7 +981,7 @@ function repositoryFiles(root, _query = "", runGit = git, includeManifests = fal
         continue;
       }
       bytes += candidate.size;
-      files.push({ path: candidate.path, content, digest: createHash2("sha256").update(content).digest("hex"), language: candidate.extension.slice(1), file_version: candidate.file_version });
+      files.push({ path: candidate.path, content, digest: createHash3("sha256").update(content).digest("hex"), language: candidate.extension.slice(1), file_version: candidate.file_version });
     }
   }
   for (const [group, queue] of candidates) {
@@ -983,7 +1086,7 @@ function compareContract(root, file, base, peers, limit = 50) {
   if (base.startsWith("-") || !/\.(?:proto|graphql|gql|sql|json)$/.test(file) || !Number.isInteger(limit) || limit < 1 || limit > 500) return unresolved;
   try {
     if (!current) {
-      const deleted = execFileSync3("git", [
+      const deleted = execFileSync4("git", [
         "--literal-pathspecs",
         "diff",
         "--no-ext-diff",
@@ -1002,7 +1105,7 @@ function compareContract(root, file, base, peers, limit = 50) {
       });
       if (deleted !== file + "\0" || existsSync2(join2(root, file))) return unresolved;
     }
-    const old = execFileSync3("git", ["cat-file", "blob", base + ":" + file], {
+    const old = execFileSync4("git", ["cat-file", "blob", base + ":" + file], {
       cwd: root,
       timeout: 3e3,
       encoding: "utf8",
@@ -1016,7 +1119,7 @@ function compareContract(root, file, base, peers, limit = 50) {
     };
     const before = fields(file, old, (name) => {
       load(name);
-      return execFileSync3("git", ["cat-file", "blob", base + ":" + name], {
+      return execFileSync4("git", ["cat-file", "blob", base + ":" + name], {
         cwd: root,
         timeout: 3e3,
         encoding: "utf8",
@@ -1090,12 +1193,12 @@ function compareContract(root, file, base, peers, limit = 50) {
 
 // craft-codebase/profile.ts
 import { posix as posix2 } from "node:path";
-import { execFileSync as execFileSync4 } from "node:child_process";
+import { execFileSync as execFileSync5 } from "node:child_process";
 function inspectProject(root, command, target, limit = 50) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error("expected --max 1..500");
   if (command === "history") {
     if (!target || target.startsWith("/") || target.split("/").includes("..")) throw new Error("expected relative file");
-    return execFileSync4(
+    return execFileSync5(
       "git",
       ["--literal-pathspecs", "log", "-n", String(limit), "--format=%H %as", "--", target],
       { cwd: root, encoding: "utf8", timeout: 3e3 }
@@ -1404,12 +1507,12 @@ function loadCraftConfig(repoRoot) {
 }
 
 // ../craft-common/craft-common-base/dist/task-signals.js
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 import fs from "node:fs";
 import path2 from "node:path";
 function taskHash(root, taskId, group) {
   const scope = group?.trim() ? ["group", group, taskId] : [path2.resolve(root), taskId];
-  return createHash3("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+  return createHash4("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
@@ -1509,8 +1612,8 @@ function recordTrace(input, options = {}) {
 }
 
 // craft-codebase/behavior-index.ts
-import { createHash as createHash4 } from "node:crypto";
-var hash = (text) => createHash4("sha256").update(text).digest("hex");
+import { createHash as createHash5 } from "node:crypto";
+var hash = (text) => createHash5("sha256").update(text).digest("hex");
 var links = [
   ["implements", /\b(?:implements|extends)\s+([\w$]+)/u],
   ["injection", /\b(?:Autowired|Inject|Resource)\s+(?:(?:private|protected|public|final)\s+)*([\w$]+)/u],
@@ -1827,8 +1930,8 @@ function behavior(db, root, mode, target, limit = 50) {
 }
 
 // craft-codebase/structural-index.ts
-import { execFileSync as execFileSync5 } from "node:child_process";
-import { createHash as createHash5 } from "node:crypto";
+import { execFileSync as execFileSync6 } from "node:child_process";
+import { createHash as createHash6 } from "node:crypto";
 import fs3 from "node:fs";
 import path4 from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -2174,7 +2277,7 @@ var StructuralCodebaseIndex = class {
           continue;
         }
         const content = fs3.readFileSync(full, "utf8");
-        const sha = createHash5("sha256").update(content, "utf8").digest("hex");
+        const sha = createHash6("sha256").update(content, "utf8").digest("hex");
         const language = detectLanguage(rel);
         if (existing && existing.imports_indexed === 1 && existing.sha256 === sha) {
           upsertFile.run(rel, language, st.mtimeMs, st.size, sha);
@@ -2189,8 +2292,8 @@ var StructuralCodebaseIndex = class {
         for (const sym of result.symbols) {
           insertSymbol.run(rel, sym.name, sym.kind, sym.startLine, sym.endLine, sym.docStartLine, sym.signature);
         }
-        for (const ref of result.references) {
-          insertRef.run(rel, ref.symbolName, ref.line, ref.snippet);
+        for (const ref2 of result.references) {
+          insertRef.run(rel, ref2.symbolName, ref2.line, ref2.snippet);
         }
         for (const imp of result.imports) {
           insertImport.run(rel, imp.target, imp.kind, imp.line);
@@ -2402,15 +2505,15 @@ var StructuralCodebaseIndex = class {
     };
   }
   readGitText(args) {
-    return execFileSync5("git", [...args], {
+    return execFileSync6("git", [...args], {
       cwd: this.repoRoot,
       encoding: "utf8",
       stdio: ["pipe", "pipe", "pipe"]
     });
   }
-  readOldFileAtRef(ref, relPath) {
+  readOldFileAtRef(ref2, relPath) {
     try {
-      return this.readGitText(["show", `${ref}:${relPath}`]);
+      return this.readGitText(["show", `${ref2}:${relPath}`]);
     } catch {
       return null;
     }
@@ -3170,7 +3273,7 @@ function scanArchHotspots(repoRoot, options = {}) {
   const hasGlossary = fs5.existsSync(path6.join(absRoot, "GLOSSARY.md"));
   const adrDir = path6.join(absRoot, "docs", "adr");
   const adrCount = fs5.existsSync(adrDir) && fs5.statSync(adrDir).isDirectory() ? fs5.readdirSync(adrDir).filter((f) => f.endsWith(".md")).length : 0;
-  const git2 = spawnSync("git", ["log", `-n`, String(maxCommits), "--name-only", "--pretty=format:"], {
+  const git3 = spawnSync("git", ["log", `-n`, String(maxCommits), "--name-only", "--pretty=format:"], {
     cwd: absRoot,
     encoding: "utf8",
     timeout: 5e3,
@@ -3179,8 +3282,8 @@ function scanArchHotspots(repoRoot, options = {}) {
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }
   });
   const freq = /* @__PURE__ */ new Map();
-  if (git2.status === 0 && git2.stdout) {
-    for (const rawLine of git2.stdout.split(/\r?\n/u)) {
+  if (git3.status === 0 && git3.stdout) {
+    for (const rawLine of git3.stdout.split(/\r?\n/u)) {
       const rel = rawLine.trim().replace(/\\/gu, "/");
       if (!rel || !detectLanguage(rel)) continue;
       if (/(?:^|\/)(?:tests?|__tests__|fixtures?)\/|(?:\.test\.|\.spec\.|_test\.)/iu.test(rel)) continue;
@@ -3271,13 +3374,18 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
   if (opts.help) {
     return {
       exitCode: 0,
-      output: "Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|config-impact|architecture> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]"
+      output: "Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|config-impact|architecture|runtime-path> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]"
     };
   }
   const cmd = opts.positional[0];
   const target = opts.positional[1] ?? (cmd === "diff-impact" ? opts.baseRef : "");
-  if (["profile", "map", "onboard", "field", "history", "contracts"].includes(cmd) || cmd === "architecture" && target) {
+  if (["profile", "map", "onboard", "field", "history", "contracts", "runtime-path"].includes(cmd) || cmd === "architecture" && target) {
     try {
+      if (cmd === "runtime-path") {
+        const roots = [opts.root, ...opts.positional.slice(2)];
+        const result = runtimePath(path7.resolve(opts.root, target), roots);
+        return { exitCode: 0, output: JSON.stringify(result) };
+      }
       if (cmd === "architecture") {
         const result = boundary(opts.root, target, opts.positional[2], opts.maxItems);
         return { exitCode: 0, output: JSON.stringify(result) };
@@ -3293,6 +3401,7 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
       });
       return { exitCode: 0, output: JSON.stringify(reports, null, 2) };
     } catch (error) {
+      if (cmd === "runtime-path") return { exitCode: 1, output: "Invalid trace or unavailable Git source" };
       return { exitCode: 1, output: error.message };
     }
   }
@@ -3311,7 +3420,7 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
     return { exitCode: 0, output };
   }
   if (!cmd || !target) {
-    return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|config-impact|architecture> and <target>" };
+    return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|config-impact|architecture|runtime-path> and <target>" };
   }
   const started = performance.now();
   const index = new StructuralCodebaseIndex(opts.root);
