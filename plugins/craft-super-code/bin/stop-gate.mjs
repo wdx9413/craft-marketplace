@@ -22,6 +22,7 @@ function taskHash(root, taskId, group) {
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
+import { randomUUID } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -91,6 +92,7 @@ function recordTrace(input, options = {}) {
   const now2 = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event2 = {
+    eventId: randomUUID(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now2.toISOString(),
     plugin: input.plugin,
@@ -176,7 +178,7 @@ import fs10 from "node:fs";
 // craft-super-code/scripts/lib/worktree-snapshot.mjs
 import fs7 from "node:fs";
 import path6 from "node:path";
-import { createHash as createHash3, randomUUID } from "node:crypto";
+import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
 import { execFileSync as execFileSync2 } from "node:child_process";
 var digest = (data) => createHash3("sha256").update(data).digest("hex");
 function git(root, ...args) {
@@ -195,7 +197,7 @@ function directory(parent, name, create = true) {
   return dir;
 }
 function atomic(file, data) {
-  const temp = `${file}.${randomUUID()}`;
+  const temp = `${file}.${randomUUID2()}`;
   fs7.writeFileSync(temp, data, { flag: "wx", mode: 384, flush: true });
   fs7.renameSync(temp, file);
 }
@@ -1727,7 +1729,7 @@ if (invokedDirectly) {
 // craft-super-code/scripts/lib/continuity.mjs
 import path14 from "node:path";
 import fs15 from "node:fs";
-import { randomUUID as randomUUID2 } from "node:crypto";
+import { randomUUID as randomUUID3 } from "node:crypto";
 var now = () => (/* @__PURE__ */ new Date()).toISOString();
 var text = (value) => sensitive(String(value)) ? "[redacted]" : String(value || "").replace(/[\r\n\x00-\x1f]+/gu, " ").trim().slice(0, 320);
 var active = (tasks, branch) => tasks.find((t) => t.branch === branch && !t.archivedAt);
@@ -1774,7 +1776,7 @@ function event(task, kind) {
 }
 function fresh(root, branch, worktreePath, opts) {
   const head = git(root, "rev-parse", "--verify", `refs/heads/${branch}`);
-  const taskId = `task-${randomUUID2().slice(0, 12)}`;
+  const taskId = `task-${randomUUID3().slice(0, 12)}`;
   return {
     taskId,
     branch,

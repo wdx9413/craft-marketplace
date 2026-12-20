@@ -25,6 +25,7 @@ function taskHash(root, taskId, group) {
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
+import { randomUUID } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -94,6 +95,7 @@ function recordTrace(input, options = {}) {
   const now = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event = {
+    eventId: randomUUID(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now.toISOString(),
     plugin: input.plugin,
@@ -179,7 +181,7 @@ import fs10 from "node:fs";
 // craft-super-code/scripts/lib/worktree-snapshot.mjs
 import fs7 from "node:fs";
 import path6 from "node:path";
-import { createHash as createHash3, randomUUID } from "node:crypto";
+import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
 import { execFileSync as execFileSync2 } from "node:child_process";
 var digest = (data) => createHash3("sha256").update(data).digest("hex");
 function git(root, ...args) {
@@ -1146,7 +1148,7 @@ function productStatus(root, taskId, fp) {
 // craft-super-code/scripts/lib/continuity.mjs
 import path11 from "node:path";
 import fs12 from "node:fs";
-import { randomUUID as randomUUID2 } from "node:crypto";
+import { randomUUID as randomUUID3 } from "node:crypto";
 var active = (tasks, branch) => tasks.find((t) => t.branch === branch && !t.archivedAt);
 var common = (root) => fs12.realpathSync(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
 var storePath = (root, write) => directory(common(root), "craft", write);

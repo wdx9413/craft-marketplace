@@ -5,12 +5,12 @@ function opaqueAttachments(payload) {
   let remaining = 4096;
   function inspect(value, depth) {
     if (--remaining < 0 || depth > 24) return true;
-    if (typeof value === "string") return /\bdata:(?:(?:image|audio|video)\/|application\/(?:pdf|octet-stream)|[^,\s]{0,128};base64,)/iu.test(value);
+    if (typeof value === "string") return /\bdata:(?:(?:image|audio|video)\/|application\/(?:pdf|octet-stream|zip|gzip|x-7z-compressed|vnd\.|msword)|[^,\s]{0,128};base64,)/iu.test(value);
     if (!value || typeof value !== "object") return false;
     const envelope = value;
     if (typeof envelope.type === "string" && /^(?:(?:input|output)_)?(?:image|audio|video|document|file|image_url|base64)$/iu.test(envelope.type) && ["data", "source", "url", "file_id", "file_url", "image_url", "bytes"].some((key) => key in envelope)) return true;
     const mime = envelope.mimeType ?? envelope.mime_type;
-    if (typeof mime === "string" && /^(?:(?:audio|video|image)\/|application\/(?:pdf|octet-stream))/iu.test(mime) && ["bytes", "data", "blob", "base64"].some((key) => key in envelope)) return true;
+    if (typeof mime === "string" && /^(?:(?:audio|video|image)\/|application\/(?:pdf|octet-stream|zip|gzip|x-7z-compressed|vnd\.|msword))/iu.test(mime) && ["bytes", "data", "blob", "base64"].some((key) => key in envelope)) return true;
     if ("blob" in envelope && ("mimeType" in envelope || "uri" in envelope)) return true;
     for (const key of Object.keys(envelope)) {
       const child = envelope[key];
@@ -176,6 +176,7 @@ function taskHash(root, taskId, group) {
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
+import { randomUUID } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -245,6 +246,7 @@ function recordTrace(input, options = {}) {
   const now = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event = {
+    eventId: randomUUID(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now.toISOString(),
     plugin: input.plugin,
@@ -769,6 +771,26 @@ function changedLines(root, previous, lines, maxLines) {
     ...lines.slice(Math.max(0, start - 2), end + 2)
   ].join("\n");
 }
+function failureSummary(lines, redacted) {
+  const failures = [];
+  let complete = !redacted;
+  for (const [index, line] of lines.entries()) {
+    const exits = [...line.matchAll(/\bexit(?:ed)?(?:[ _-]+(?:with )?(?:code|status))?[ :=]+(-?\d+)(?=$|[,;\s])/giu)];
+    if (!isFailureLine(line) && !exits.some((match) => Number(match[1]) !== 0)) continue;
+    const modules = [...line.matchAll(/\bmodule[ :=]+([\w@./-]{1,128})(?=$|[,;\s])/giu)];
+    const module = modules.length === 1 ? modules[0][1] : null;
+    const code = exits.length === 1 ? Number(exits[0][1]) : null;
+    const exitCode = Number.isSafeInteger(code) && code !== 0 ? code : null;
+    if (!module || !exitCode) complete = false;
+    failures.push({ line: index + 1, module, exitCode });
+  }
+  complete = complete && failures.length > 0;
+  const text = [
+    complete ? "complete" : "incomplete: check missing or ambiguous module / exit code",
+    ...failures.map((row) => `L${row.line} module=${row.module ?? "?"} exit=${row.exitCode ?? "?"}`)
+  ].join("\n");
+  return { text, failures, complete, rawPath: null };
+}
 function compressOutput(rawText, options = {}) {
   const started = performance.now();
   const scan = new Sanitizer(DEFAULT_RULES, () => "[REDACTED]");
@@ -782,6 +804,7 @@ function compressOutput(rawText, options = {}) {
   } catch {
     return { text: "[craft-slim] Output withheld: sensitivity scan failed", compressed: false, rawPath: null };
   }
+  if (options.failures) return failureSummary(clean.split(/\r?\n/u), scan.count > 0);
   const pressurePct = Number(options.contextUsagePct ?? process.env.CRAFT_SLIM_CONTEXT_PCT ?? 0);
   const pressureScale = Number.isFinite(pressurePct) && pressurePct >= 70 ? 0.55 : 1;
   const baseMaxLines = Math.max(10, Number(options.maxLines || DEFAULT_MAX_LINES));
@@ -1016,7 +1039,8 @@ function parseSlimArgs(argv) {
       args.command = argv.slice(i + 1);
       break;
     }
-    if (tok === "--hint") args.hint = argv[++i] || "";
+    if (tok === "--failures") args.failures = true;
+    else if (tok === "--hint") args.hint = argv[++i] || "";
     else if (tok === "--max-lines") args.maxLines = Number(argv[++i]);
     else if (tok === "--max-chars") args.maxChars = Number(argv[++i]);
     else if (tok === "--root") args.root = argv[++i] || process.cwd();
@@ -1062,7 +1086,7 @@ async function main(argv = process.argv.slice(2), io = {}) {
     return 2;
   }
   if (args.help) {
-    stdout.write("Usage: craft-slim [--expand PATH [--lines START:END|--errors|--file NAME|--contains TEXT]] [--hint auto|diff|status|grep|list|json|log] [--max-lines N] [--max-chars N] [--root DIR] [--no-save] [--json] [-- <command...>]\n");
+    stdout.write("Usage: craft-slim [--failures] [--expand PATH [--lines START:END|--errors|--file NAME|--contains TEXT]] [--hint auto|diff|status|grep|list|json|log] [--max-lines N] [--max-chars N] [--root DIR] [--no-save] [--json] [-- <command...>]\n");
     return 0;
   }
   if (Object.hasOwn(args, "expand")) {

@@ -15,6 +15,7 @@ function taskHash(root, taskId, group) {
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
+import { randomUUID } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -84,6 +85,7 @@ function recordTrace(input, options2 = {}) {
   const now = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options2.repoRoot;
   const event = {
+    eventId: randomUUID(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now.toISOString(),
     plugin: input.plugin,
@@ -115,12 +117,12 @@ function opaqueAttachments(payload) {
   let remaining = 4096;
   function inspect(value, depth) {
     if (--remaining < 0 || depth > 24) return true;
-    if (typeof value === "string") return /\bdata:(?:(?:image|audio|video)\/|application\/(?:pdf|octet-stream)|[^,\s]{0,128};base64,)/iu.test(value);
+    if (typeof value === "string") return /\bdata:(?:(?:image|audio|video)\/|application\/(?:pdf|octet-stream|zip|gzip|x-7z-compressed|vnd\.|msword)|[^,\s]{0,128};base64,)/iu.test(value);
     if (!value || typeof value !== "object") return false;
     const envelope = value;
     if (typeof envelope.type === "string" && /^(?:(?:input|output)_)?(?:image|audio|video|document|file|image_url|base64)$/iu.test(envelope.type) && ["data", "source", "url", "file_id", "file_url", "image_url", "bytes"].some((key) => key in envelope)) return true;
     const mime = envelope.mimeType ?? envelope.mime_type;
-    if (typeof mime === "string" && /^(?:(?:audio|video|image)\/|application\/(?:pdf|octet-stream))/iu.test(mime) && ["bytes", "data", "blob", "base64"].some((key) => key in envelope)) return true;
+    if (typeof mime === "string" && /^(?:(?:audio|video|image)\/|application\/(?:pdf|octet-stream|zip|gzip|x-7z-compressed|vnd\.|msword))/iu.test(mime) && ["bytes", "data", "blob", "base64"].some((key) => key in envelope)) return true;
     if ("blob" in envelope && ("mimeType" in envelope || "uri" in envelope)) return true;
     for (const key of Object.keys(envelope)) {
       const child2 = envelope[key];
@@ -1276,25 +1278,32 @@ function runDataSecCli(args, raw, env = process.env) {
   const mode = resolveMode(env);
   if (cmd === "flow") {
     const target = args[1];
-    const targets = ["input", "arguments", "success", "failure", "timeout", "attachment", "temporary", "memory", "report"];
-    if (!targets.includes(target) || raw.includes("\0")) return { exitCode: 2, stderr: "Unsupported target or input\n" };
+    const protectedTargets = ["memory", "report", "temporary", "attachment", "external", "cache", "subagent", "context", "evaluation", "handoff"];
+    const targets = ["input", "arguments", "success", "failure", "timeout", ...protectedTargets];
+    if (!targets.includes(target)) return { exitCode: 2, stderr: "Unsupported target or input\n" };
     const rules = resolveActiveRules(process.cwd(), env);
     const scan = new Sanitizer(rules, () => "[REDACTED]", () => false);
     if (args[2] === "--ocr" && args.length === 4) return inspectImage(target, args[3], rules);
     const structured = new Sanitizer(rules, () => "[REDACTED]", () => false);
     try {
+      if (raw.includes("\0")) throw new Error("Binary input");
       if (args.length > 2) raw = localText(["flow", ...args.slice(2)], BINARY_EXT);
       scan.text(raw);
       if (args[3]?.endsWith(".jsonl")) {
         for (const line of raw.split("\n")) inspectStructured(line, structured);
       } else inspectStructured(raw, structured);
     } catch {
-      return { exitCode: 2, stderr: "Incomplete structured inspection\n" };
+      return {
+        exitCode: 2,
+        stdout: `${JSON.stringify({ target, decision: "uninspectable", recommendation: "block", enforced: false })}
+`,
+        stderr: "Incomplete structured inspection\n"
+      };
     }
     const count = Math.max(scan.count, structured.count);
     const categories = [.../* @__PURE__ */ new Set([...scan.names, ...structured.names])];
     const restricted = categories.some((name) => !["email", "phone"].includes(name));
-    const durable = ["memory", "report", "temporary", "attachment"].includes(target);
+    const durable = protectedTargets.includes(target);
     const action = restricted || durable ? "block" : "redact";
     const decision = count ? action : "clear";
     return {

@@ -1516,6 +1516,7 @@ function taskHash(root, taskId, group) {
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
+import { randomUUID } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path3 from "node:path";
@@ -1585,6 +1586,7 @@ function recordTrace(input, options = {}) {
   const now = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event = {
+    eventId: randomUUID(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now.toISOString(),
     plugin: input.plugin,
@@ -1829,9 +1831,22 @@ var rules = [
   ["return", /\breturn\b/u],
   ["dynamic", /\b(?:getattr|invoke|Reflect|MethodByName)\b/u]
 ];
+var domainRules = [
+  ["permission", /permission|authorize|hasRole|canAccess|accessDenied/iu],
+  ["approval", /approv|reject|audit|review/iu],
+  ["idempotency", /idempoten|dedup|putIfAbsent|setnx/iu],
+  ["recovery", /retry|rollback|compensat|backoff/iu],
+  ["consistency", /transaction|commit|compareAndSet|for update/iu],
+  ["feature", /featureFlag|toggle|enabled|rollout|experiment/iu],
+  ["calculation", /(?:amount|price|quantity|count|total|fee).*[+*/%-]/iu],
+  ...rules.slice(2, 4),
+  rules[5]
+];
 function behavior(db, root, mode, target, limit = 50) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw Error("Invalid traversal limit");
   if (!/^[\w$-]{1,128}(?:\.[\w$-]{1,128}){0,7}$/u.test(target)) throw Error("Expected a field or symbol");
+  const domain = mode === "domain";
+  const trackStates = domain || mode === "state";
   const repo = repositoryFiles(root);
   const { byName, report } = behaviorIndex(db, repo.files, target, limit);
   const calls = [];
@@ -1861,7 +1876,8 @@ function behavior(db, root, mode, target, limit = 50) {
       }
       const source = raw[0].trim();
       if (/^(?:\/\/|#|\/\*|\*)/u.test(source)) continue;
-      const entry = declaration.exec(source);
+      const code = domain ? source.replace(/"[^"]*"|'[^']*'|\x60[^\x60]*\x60|\/\/.*|#.*/gu, " ") : source;
+      const entry = declaration.exec(code);
       if (entry) {
         aliases.clear();
         guardLine = void 0;
@@ -1869,12 +1885,12 @@ function behavior(db, root, mode, target, limit = 50) {
         inFunction = mode === "flow" && (entry[1] || entry[2]) === target;
       }
       const assign = assignment.exec(source);
-      const tokens = source.match(identifiers) ?? [];
+      const tokens = code.match(identifiers) ?? [];
       const direct = tokens.some((token) => token === target || token.endsWith(`.${target}`)) || mode === "config-impact" && source.split(/[:=]/u, 1)[0].trim() === target;
       const rhs = assign ? assign[2].match(identifiers) ?? [] : tokens;
       const origin = rhs.map((token) => aliases.get(token)).find((value) => value !== void 0);
       if (assign) aliases.delete(assign[1]);
-      const rule = rules.find(([, regex]) => regex.test(source))?.[0];
+      const rule = rules.find(([, regex]) => regex.test(code))?.[0];
       if (!direct && !origin && !(inFunction && rule)) continue;
       if (events.length >= limit) {
         truncated = true;
@@ -1899,8 +1915,8 @@ function behavior(db, root, mode, target, limit = 50) {
       let kind = rule ?? "reference";
       if (entry) kind = "entry";
       else if (configs.has(file.language)) kind = "configuration";
-      else if (assign && !rule) kind = mode === "state" ? "transition" : "transform";
-      if (mode === "state") {
+      else if (assign && !rule) kind = trackStates ? "transition" : "transform";
+      if (trackStates) {
         const change = stateChange.exec(source);
         if (change && (change[1] === target || change[1].endsWith(`.${target}`))) {
           const key = `${change[1]}:${change[3]}`;
@@ -1911,7 +1927,12 @@ function behavior(db, root, mode, target, limit = 50) {
         }
       }
       if (testPath.test(file.path)) tests.add(file.path);
-      events.push({ path: file.path, line, kind, originLine, guardLine });
+      const event = { path: file.path, line, kind, originLine, guardLine };
+      if (domain) {
+        event.fields = [...new Set(tokens.filter((token) => token === target || token.endsWith("." + target)))];
+        event.rules = domainRules.filter(([, pattern]) => pattern.test(code)).map(([name]) => name);
+      }
+      events.push(event);
     }
   }
   const edges = parameterHops(repo.files, byName, calls, limit);
@@ -2377,6 +2398,9 @@ var StructuralCodebaseIndex = class {
   callers(target, testsOnly, limit = DEFAULT_MAX_IMPACT_ITEMS) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error("Invalid traversal limit");
     this.sync();
+    return this.traceCallers(target, testsOnly, limit);
+  }
+  traceCallers(target, testsOnly, limit) {
     const refs = this.#db.prepare("SELECT rel_path, line FROM refs WHERE symbol_name = ? ORDER BY rel_path, line LIMIT ?");
     const enclosing = this.#db.prepare("SELECT name FROM symbols WHERE rel_path = ? AND start_line <= ? AND end_line >= ? ORDER BY start_line DESC, end_line LIMIT 1");
     const queue = [[target]];
@@ -2439,6 +2463,7 @@ var StructuralCodebaseIndex = class {
       lines: bounded.lines,
       callerCount,
       testCount: testFiles.size,
+      verification: options.traceTests ? this.traceCallers(symbolName, true, Math.min(500, options.maxItems ?? DEFAULT_MAX_IMPACT_ITEMS)) : void 0,
       escalate: callerCount > 5,
       truncated: bounded.truncated,
       summary: bounded.summary
@@ -3374,7 +3399,7 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
   if (opts.help) {
     return {
       exitCode: 0,
-      output: "Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|config-impact|architecture|runtime-path> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]"
+      output: "Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|domain|config-impact|architecture|runtime-path> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]"
     };
   }
   const cmd = opts.positional[0];
@@ -3420,7 +3445,7 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
     return { exitCode: 0, output };
   }
   if (!cmd || !target) {
-    return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|config-impact|architecture|runtime-path> and <target>" };
+    return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|domain|config-impact|architecture|runtime-path> and <target>" };
   }
   const started = performance.now();
   const index = new StructuralCodebaseIndex(opts.root);
@@ -3478,7 +3503,7 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
       });
       return { exitCode: 0, output };
     }
-    if (["dataflow", "state", "config-impact"].includes(cmd)) {
+    if (["dataflow", "domain", "state", "config-impact"].includes(cmd)) {
       const report = index.behavior(cmd, target, opts.maxItems);
       return { exitCode: 0, output: JSON.stringify(report) };
     }
@@ -3491,7 +3516,7 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
       return { exitCode: 0, output: JSON.stringify(index.callers(target, cmd === "tests", opts.maxItems)) };
     }
     if (cmd === "impact") {
-      const res = index.impact(target, { maxItems: opts.maxItems });
+      const res = index.impact(target, { maxItems: opts.maxItems, traceTests: opts.json });
       const lines = [...res.lines];
       if (res.escalate) lines.push(`ESCALATE | callers=${res.callerCount} (>5), check affected callers and regression tests`);
       const output = opts.json ? JSON.stringify(res) : lines.join("\n") || "(no callers)";

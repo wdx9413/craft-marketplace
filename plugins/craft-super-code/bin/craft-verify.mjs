@@ -22,6 +22,7 @@ function taskHash(root, taskId, group) {
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
+import { randomUUID } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -91,6 +92,7 @@ function recordTrace(input, options = {}) {
   const now = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event = {
+    eventId: randomUUID(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now.toISOString(),
     plugin: input.plugin,
@@ -754,11 +756,11 @@ function formatBreakerDiagnosis(state, limit = DEFAULT_STRIKE_LIMIT) {
 // craft-super-code/scripts/lib/worktree-snapshot.mjs
 import fs7 from "node:fs";
 import path7 from "node:path";
-import { createHash as createHash3, randomUUID } from "node:crypto";
+import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
 import { execFileSync as execFileSync2 } from "node:child_process";
 var digest = (data) => createHash3("sha256").update(data).digest("hex");
 function atomic(file, data) {
-  const temp = `${file}.${randomUUID()}`;
+  const temp = `${file}.${randomUUID2()}`;
   fs7.writeFileSync(temp, data, { flag: "wx", mode: 384, flush: true });
   fs7.renameSync(temp, file);
 }
@@ -3529,6 +3531,10 @@ function appendRecoveryDraft(repoRoot, failureEntry, commands, nowIso, taskId) {
 }
 function runVerify(options, deps = {}) {
   const repoRoot = path18.resolve(options.root);
+  const saveOutcome = (...args) => {
+    deps.beforePersist?.();
+    return persistVerifyOutcome(...args);
+  };
   const execFn = deps.exec ?? defaultExec;
   const craftConfig = loadCraftConfig(repoRoot);
   const strikeLimit = craftConfig.verify.circuitBreakerLimit ?? DEFAULT_STRIKE_LIMIT;
@@ -3546,7 +3552,7 @@ function runVerify(options, deps = {}) {
   const preState = readBreakerState(breakerRoot);
   if (preState.tripped) {
     const snap = computeTargetFingerprint(repoRoot, { scope, baseRef });
-    persistVerifyOutcome(repoRoot, {
+    saveOutcome(repoRoot, {
       at: (/* @__PURE__ */ new Date()).toISOString(),
       ok: false,
       exitCode: 3,
@@ -3598,6 +3604,7 @@ function runVerify(options, deps = {}) {
   for (const cmd of commands) {
     const res = runAntiGaming && /^node --test /u.test(cmd) ? collectAssertions(cmd, repoRoot, (directory) => execFn(cmd, repoRoot, timeoutMs, directory)) : execFn(cmd, repoRoot, timeoutMs);
     totalDurationMs += res.durationMs;
+    deps.beforePersist?.();
     const raw = [res.stdout, res.stderr, res.error].filter(Boolean).join("\n");
     if (res.exitCode === 0 && res.assertionsRun !== false && !/(?:\b[1-9]\d* (?:skipped|deselected|todo|pending|xfailed)\b|(?:ℹ|#) (?:skipped|todo|cancelled) [1-9]\d*\b|#\s*(?:skip|todo)\b(?!\s+0\b)|--- SKIP:|\[no tests to run\])/imu.test(raw) && /^(?:node --test |(?:python3? -m )?pytest |go test |(?:npx )?(?:vitest|jest) )/u.test(cmd) && !/[;&|<>\x60$\r\n]|--(?:test-name-pattern|test-skip-pattern|test-only|test-shard|grep|filter|shard|changedSince|onlyChanged|collect-only|listTests|testNamePattern)|\s-(?:[kt]|m(?!\s+pytest\b)|(?:run|skip)\b)/u.test(cmd) && /(?:\b[1-9]\d* passed\b|(?:ℹ|#) pass [1-9]\d*\b|^ok\s+\S+\s+[\d.]+s)/mu.test(raw)) {
       testCommands.push(cmd);
@@ -3618,7 +3625,7 @@ function runVerify(options, deps = {}) {
       const outLines = dehydrated.lines.length;
       const compressionPct = Math.max(0, Math.round((rawLines - outLines) / rawLines * 100));
       const afterFp2 = computeTargetFingerprint(repoRoot, { scope, baseRef });
-      persistVerifyOutcome(repoRoot, {
+      saveOutcome(repoRoot, {
         at: (/* @__PURE__ */ new Date()).toISOString(),
         ok: false,
         exitCode: breaker.tripped ? 3 : 1,
@@ -3661,7 +3668,7 @@ function runVerify(options, deps = {}) {
   if (runAntiGaming) {
     const anti = deps.antiGamingScan ? deps.antiGamingScan(repoRoot) : scanRepoAntiGaming(repoRoot);
     if (anti.error) {
-      persistVerifyOutcome(repoRoot, {
+      saveOutcome(repoRoot, {
         at: (/* @__PURE__ */ new Date()).toISOString(),
         ok: false,
         exitCode: 2,
@@ -3676,7 +3683,7 @@ function runVerify(options, deps = {}) {
     if (!anti.ok && !retirement) {
       const detail = anti.findings.slice(0, 10).map((f) => `  ${f.severity.toUpperCase()} ${f.file}:${f.line} [${f.rule}] ${f.evidence}`).join("\n");
       const afterFp2 = computeTargetFingerprint(repoRoot, { scope, baseRef });
-      persistVerifyOutcome(repoRoot, {
+      saveOutcome(repoRoot, {
         at: (/* @__PURE__ */ new Date()).toISOString(),
         ok: false,
         exitCode: 1,
@@ -3705,7 +3712,7 @@ ${detail}`, findings: anti.findings };
     const secFindings = (deps.securityScan ? deps.securityScan(repoRoot) : scanChanges(repoRoot)).filter((f) => f.action === "block");
     if (secFindings.length > 0) {
       const detail = secFindings.slice(0, 10).map((f) => `  ${f.severity} ${f.file}:${f.line} [${f.ruleName}/${f.cwe}] ${f.fixHint}`).join("\n");
-      persistVerifyOutcome(repoRoot, {
+      saveOutcome(repoRoot, {
         at: (/* @__PURE__ */ new Date()).toISOString(),
         ok: false,
         exitCode: 1,
@@ -3748,7 +3755,7 @@ ${detail}`,
     });
     if (covRes.exitCode !== 0) {
       const afterFp2 = computeTargetFingerprint(repoRoot, { scope, baseRef });
-      persistVerifyOutcome(repoRoot, {
+      saveOutcome(repoRoot, {
         at: (/* @__PURE__ */ new Date()).toISOString(),
         ok: false,
         exitCode: covRes.exitCode,
@@ -3765,7 +3772,7 @@ ${detail}`,
   const evidenceMeta = buildEvidenceMeta(beforeFp, afterFp, "pass");
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   if (evidenceMeta.mutatedDuringRun) {
-    persistVerifyOutcome(repoRoot, {
+    saveOutcome(repoRoot, {
       at: nowIso,
       ok: false,
       exitCode: 1,
@@ -3794,7 +3801,7 @@ ${detail}`,
   }
   resetBreaker(breakerRoot);
   const capturedDraft = priorFailure ? appendRecoveryDraft(repoRoot, priorFailure, commands, nowIso, taskId) : null;
-  persistVerifyOutcome(repoRoot, {
+  saveOutcome(repoRoot, {
     at: nowIso,
     ok: true,
     exitCode: 0,
