@@ -14,8 +14,8 @@ function pytestCase(report2, item) {
     ["passed", tests.length - failed]
   ]);
   if (Object.entries(report2.summary).some(([key, count]) => count !== (totals.get(key) ?? 0)) || tests.length > failed && report2.summary.passed !== tests.length - failed) return "unknown";
-  if (report2.exitcode === 1 && report2.summary.failed === 1 && target.outcome === "failed" && /^(?:AssertionError\b|assert\s)/u.test(target.call.crash?.message)) return "failed";
-  if (report2.exitcode === 0 && report2.summary.passed === tests.length && target.outcome === "passed" && /^craft-assertion:passed$/mu.test(target.call.stdout)) return "passed";
+  if (report2.exitcode === 1 && report2.summary.failed === 1 && target.outcome === "failed" && typeof target.call.crash?.message === "string" && !/craft-assertion:passed/u.test(target.call.stdout) && /^(?:AssertionError\b|assert\s)/u.test(target.call.crash?.message)) return "failed";
+  if (report2.exitcode === 0 && report2.summary.passed === tests.length && target.outcome === "passed" && !target.call.crash && typeof target.call.stdout === "string" && target.call.stdout.match(/craft-assertion:/gu)?.length === 1 && /^craft-assertion:passed$/mu.test(target.call.stdout)) return "passed";
   return "unknown";
 }
 function goCase(events, item) {
@@ -27,10 +27,11 @@ function goCase(events, item) {
   if (actions.length !== 4) return "unknown";
   const [open, start, finish, close] = actions;
   if (open.Action !== "start" || open.Test || start.Action !== "run" || !start.Test || finish.Test !== start.Test || finish.Action !== close.Action || close.Test || !["pass", "fail"].includes(close.Action)) return "unknown";
-  const markers = events.filter((event) => event.Action === "output" && event.Test === start.Test && typeof event.Output === "string" && /(?:^|\s)craft-assertion:(?:passed|failed)\s*$/u.test(event.Output));
-  if (markers.length !== 1 || events.indexOf(markers[0]) <= events.indexOf(start) || events.indexOf(markers[0]) >= events.indexOf(finish)) return "unknown";
+  const markers = events.filter((event) => event.Action === "output" && event.Test === start.Test && typeof event.Output === "string" && event.Output.includes("craft-assertion:"));
+  if (markers.length !== 1 || markers[0].Output.match(/craft-assertion:/gu).length !== 1 || events.indexOf(markers[0]) <= events.indexOf(start) || events.indexOf(markers[0]) >= events.indexOf(finish)) return "unknown";
   const expected = close.Action === "pass" ? "passed" : "failed";
-  return markers[0].Output.trim().endsWith(`craft-assertion:${expected}`) ? expected : "unknown";
+  const marker = markers[0].Output.trim().split(/\s+/u).at(-1);
+  return marker === `craft-assertion:${expected}` ? expected : "unknown";
 }
 
 // craft-super-code/scripts/lib/worktree-snapshot.mjs
@@ -64,16 +65,46 @@ var sensitive = (text4) => /-----BEGIN .*PRIVATE KEY|(?:password|secret|api[_-]?
 // craft-super-code/scripts/lib/replay.mjs
 import { isDeepStrictEqual } from "node:util";
 function check(run, item) {
-  const report2 = run?.report;
-  if (!item || run?.isolated !== true || typeof run.revision !== "string" || !run.revision.trim() || typeof run.trigger !== "string" || !run.trigger.trim() || run.fixture == null) return "unknown";
+  if (!item || run?.isolated !== true || typeof run.revision !== "string" || !run.revision || run.revision.trim() !== run.revision || typeof run.trigger !== "string" || !run.trigger.trim() || run.fixture == null) return "unknown";
+  return checkRun(run, item);
+}
+function consistentSuites(report2) {
+  if (!Array.isArray(report2?.testResults) || !report2.testResults.length || report2.wasInterrupted !== void 0 && report2.wasInterrupted !== false) return false;
+  let failures = 0;
+  let failedSuites = 0;
+  let total = 0;
+  for (const suite of report2.testResults) {
+    const entries = suite?.assertionResults;
+    if (!Array.isArray(entries) || !entries.length || suite.skipped || suite.testExecError) return false;
+    const failed = entries.filter((entry) => entry?.status === "failed").length;
+    if (suite.status !== void 0 && suite.status !== (failed ? "failed" : "passed")) return false;
+    if (entries.some((entry) => entry?.status === "passed" && ["failureMessages", "failureDetails"].some((key) => entry[key] !== void 0 && (!Array.isArray(entry[key]) || entry[key].length)))) return false;
+    total += entries.length;
+    failures += failed;
+    failedSuites += Number(failed > 0);
+  }
+  const counters = {
+    numPendingTests: 0,
+    numPendingTestSuites: 0,
+    numTodoTests: 0,
+    numRuntimeErrorTestSuites: 0,
+    numPassedTests: total - failures,
+    numFailedTestSuites: failedSuites,
+    numTotalTestSuites: report2.testResults.length,
+    numPassedTestSuites: report2.testResults.length - failedSuites
+  };
+  return Object.entries(counters).every(([key, count]) => report2[key] === void 0 || report2[key] === count);
+}
+function checkRun(run, item) {
+  const { report: report2 } = run;
   if (run.runner === "pytest") return pytestCase(report2, item);
   if (run.runner === "go") return goCase(report2, item);
-  if (!Array.isArray(report2?.testResults)) return "unknown";
+  if (!consistentSuites(report2)) return "unknown";
   const cases = report2.testResults.flatMap((suite) => suite?.assertionResults);
   const selected = cases.filter((entry) => entry?.fullName === item);
   if (cases.length !== report2.numTotalTests || selected.length !== 1 || cases.some((entry) => !["passed", "failed"].includes(entry?.status))) return "unknown";
   const target = selected[0];
-  if (report2.success === false && report2.numFailedTests === 1 && cases.filter((entry) => entry.status === "failed").length === 1 && target.status === "failed" && Array.isArray(target.failureMessages) && target.failureMessages.length === 1 && Array.isArray(target.failureDetails) && target.failureDetails.length === 1 && target.failureDetails[0]?.matcherResult?.pass === false) return "failed";
+  if (report2.success === false && report2.numFailedTests === 1 && cases.filter((entry) => entry.status === "failed").length === 1 && target.status === "failed" && Array.isArray(target.failureMessages) && target.failureMessages.length === 1 && typeof target.failureMessages[0] === "string" && target.failureMessages[0].trim() && Array.isArray(target.failureDetails) && target.failureDetails.length === 1 && target.failureDetails[0]?.matcherResult?.pass === false) return "failed";
   if (report2.success === true && report2.numFailedTests === 0 && cases.every((entry) => entry.status === "passed") && Number.isSafeInteger(target.numPassingAsserts) && target.numPassingAsserts > 0) return "passed";
   return "unknown";
 }
@@ -398,13 +429,24 @@ function safePath(root, file) {
 }
 
 // craft-super-code/scripts/lib/report.mjs
+function readEvidence(root, file, limit) {
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs5.constants;
+  const fd = fs5.openSync(safePath(root, file), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    const stat3 = fs5.fstatSync(fd);
+    requireInput(stat3.isFile() && stat3.size <= limit, "Expected bounded evidence");
+    const bytes = Buffer.alloc(stat3.size + 1);
+    const size = fs5.readSync(fd, bytes);
+    requireInput(size === stat3.size, "Incomplete evidence");
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
+  } finally {
+    fs5.closeSync(fd);
+  }
+}
 function report(root, file) {
   requireInput(file, "Expected report path");
-  const name = safePath(root, file);
   try {
-    const stat3 = fs5.lstatSync(name);
-    requireInput(stat3.isFile() && stat3.size <= 1024 * 1024, "Expected small report");
-    return JSON.parse(fs5.readFileSync(name, "utf8"));
+    return JSON.parse(readEvidence(root, file, 1024 * 1024));
   } catch {
     requireInput(false, "Expected a readable JSON file up to 1 MiB");
   }
@@ -1911,25 +1953,12 @@ function recordAcceptance(root, taskId, rows) {
   row.firstAcceptance ??= rows.every((item) => item.result === "pass");
   save();
 }
-function readEvidence(root, file, limit) {
-  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs10.constants;
-  const fd = fs10.openSync(safePath(root, file), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-  try {
-    const stat3 = fs10.fstatSync(fd);
-    requireInput(stat3.isFile() && stat3.size <= limit, "Expected bounded usage evidence");
-    const bytes = Buffer.alloc(stat3.size + 1);
-    const size = fs10.readSync(fd, bytes);
-    requireInput(size === stat3.size, "Incomplete usage evidence");
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
-  } finally {
-    fs10.closeSync(fd);
-  }
-}
 function measureUsage(root, taskId, file, host, links) {
   const { row, save } = sample(root, taskId);
   requireInput(row.attempts && ["claude", "codex", "antigravity"].includes(host), "Expected verified task and host");
   let content;
   let report2;
+  let charges;
   try {
     content = readEvidence(root, file, 8388608);
     const lines = content.split(/\r?\n/u);
@@ -1949,6 +1978,12 @@ function measureUsage(root, taskId, file, host, links) {
     else if (host === "codex") records = dedupeCodex(records);
     const history = process.env.CRAFT_PRICING_HISTORY;
     report2 = reconcileTask(taskId, records, ledger, loadPricingTable(), history);
+    if (report2.coverage === "complete") {
+      charges = ledger.requests.map(({ id, usdMicros }) => [
+        digest(JSON.stringify([host, id])),
+        usdMicros
+      ]);
+    }
   } catch {
     requireInput(false, "Invalid usage evidence, request list or pricing history");
   }
@@ -1957,7 +1992,8 @@ function measureUsage(root, taskId, file, host, links) {
   const { tokens, matched, coverage, billing, reworkTokens } = report2;
   delete row.tokens;
   delete row.source;
-  row.usage = { host, digest: digest(evidence), tokens, matched, coverage, billing, reworkTokens };
+  const receipt2 = digest(evidence);
+  row.usage = { host, digest: receipt2, tokens, matched, coverage, billing, reworkTokens, charges };
   save();
   return row;
 }
@@ -2164,11 +2200,13 @@ function inspect(root, repo) {
   try {
     const fp = computeTargetFingerprint(dir);
     const status = productStatus(dir, repo.task, fp);
-    const review = readTaskEvidence(dir, "review", readTaskState(dir, { taskId: repo.task }));
+    const state = readTaskState(dir, { taskId: repo.task });
+    const review = readTaskEvidence(dir, "review", state);
     const ready = status.ready && status.stages.codeReview === "pass" && review?.verdict === "LGTM";
     return {
       state: ready ? "accepted" : "incomplete",
       stages: status.stages,
+      plan: digest(JSON.stringify([state.task.planHash, state.task.planVersion])),
       head: fp.headSha,
       diff: fp.digest,
       verifiedAt: Date.parse(status.verification?.at),
@@ -2178,7 +2216,29 @@ function inspect(root, repo) {
     return { state: "unverified" };
   }
 }
-function joint(root, plan) {
+function verifyContract(root, file, tests, binding, evidence) {
+  if (!tests) {
+    requireInput(file === void 0, "Set contract.tests before supplying --file");
+    const attested = Boolean(evidence?.startsWith(`joint-${binding} `) && evidence.trim().length > binding.length + 6);
+    return { status: attested ? "attested" : "awaiting_qa", accepted: attested };
+  }
+  if (file === void 0) return { status: "missing_report", accepted: false };
+  const input = report(root, file);
+  if (input?.binding !== binding) return { status: "stale_report", accepted: false };
+  const { runs } = input;
+  if (!Array.isArray(runs) || runs.length !== tests.length || tests.some(({ runner, item }, i) => runs[i]?.runner !== runner || runs[i].item !== item)) {
+    return { status: "incomplete_report", accepted: false };
+  }
+  const unverified = [];
+  for (const [index, run] of runs.entries()) {
+    if (checkRun(run, run.item) !== "passed") unverified.push(index);
+  }
+  if (unverified.length) return { status: "unverified", accepted: false, unverified };
+  const qaReference = `joint-${binding} report-${digest(JSON.stringify(input))}`;
+  const accepted = evidence === qaReference;
+  return { status: accepted ? "verified" : "awaiting_qa", accepted, qaReference };
+}
+function joint(root, plan, file) {
   const pending = plan?.repositories;
   requireInput(Array.isArray(pending) && pending.length >= 2 && pending.length <= 32, "Expected 2\u201332 repositories");
   const names = /* @__PURE__ */ new Set();
@@ -2193,6 +2253,13 @@ function joint(root, plan) {
     directories.add(canonical);
   }
   requireInput(names.has(plan.contract?.repository) && typeof plan.contract.item === "string" && plan.contract.item.trim(), "Expected a joint acceptance item");
+  const { tests } = plan.contract;
+  if (tests !== void 0) {
+    requireInput(
+      Array.isArray(tests) && tests.length > 0 && tests.length <= 64 && tests.every((row) => ["jest", "pytest", "go"].includes(row?.runner) && typeof row.item === "string" && row.item.trim() && row.item.length <= 500) && new Set(tests.map(({ runner, item }) => JSON.stringify([runner, item]))).size === tests.length,
+      "Expected 1\u201364 unique contract tests with runner and item"
+    );
+  }
   const results = /* @__PURE__ */ new Map();
   const waves = [];
   while (results.size < pending.length) {
@@ -2211,15 +2278,20 @@ function joint(root, plan) {
   }
   const owner = results.get(plan.contract.repository);
   const repositories = [...results].map(([name, info]) => ({ name, ...info, items: void 0 }));
-  const binding = digest(JSON.stringify([
+  const identity = [
     plan.contract.repository,
     plan.contract.item,
     pending.map(({ name, task, needs }) => [name, task, needs]),
     repositories.map(({ name, head, diff, verifiedAt }) => [name, head, diff, verifiedAt])
-  ]));
+  ];
+  if (tests) {
+    identity.push(tests.map(({ runner, item }) => [runner, item]), repositories.map((r) => r.plan));
+  }
+  const binding = digest(JSON.stringify(identity));
   const evidence = owner.items?.get(plan.contract.item);
-  const ready = repositories.every((info) => info.state === "accepted" && info.verifiedAt <= owner.verifiedAt) && Boolean(evidence?.startsWith(`joint-${binding} `) && evidence.trim().length > binding.length + 6);
-  return { ready, binding, waves, repositories, code: ready ? 0 : 3 };
+  const contract = verifyContract(root, file, tests, binding, evidence);
+  const ready = repositories.every((info) => info.state === "accepted" && info.verifiedAt <= owner.verifiedAt) && contract.accepted;
+  return { ready, binding, waves, repositories, contract, code: ready ? 0 : 3 };
 }
 
 // craft-super-code/scripts/craft-delivery.mjs
@@ -2862,7 +2934,7 @@ runTool("delivery", ["impact", "file", "before", "item", "usage", "links", "acto
   if (opts.links !== void 0) requireInput(cmd === "measure" && opts.usage && opts.links, "Expected measure --usage FILE --links FILE");
   if (cmd === "replay") return replay(report(root, opts.before), report(root, opts.file), opts.item);
   if (cmd === "requirements") return requirements(report(root, opts.file), opts.before && report(root, opts.before));
-  if (cmd === "joint") return joint(root, JSON.parse(opts.data || "null"));
+  if (cmd === "joint") return joint(root, JSON.parse(opts.data || "null"), opts.file);
   if (cmd === "metrics") return { groups: metrics(root, opts["ctx-use-id"]) };
   const taskId = opts["task-id"] || process.env.SC_TASK_ID || readTaskState(root).taskId;
   if (cmd === "checkpoint") return checkpoint(root, taskId, opts);

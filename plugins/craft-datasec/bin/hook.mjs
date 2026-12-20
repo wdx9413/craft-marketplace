@@ -110,6 +110,40 @@ function recordTrace(input, options2 = {}) {
   return { written: false, path: null, event };
 }
 
+// craft-datasec/structured.ts
+function opaqueAttachments(payload) {
+  let remaining = 4096;
+  function inspect(value, depth) {
+    if (--remaining < 0 || depth > 24) return true;
+    if (typeof value === "string") return /\bdata:(?:(?:image|audio|video)\/|application\/(?:pdf|octet-stream)|[^,\s]{0,128};base64,)/iu.test(value);
+    if (!value || typeof value !== "object") return false;
+    const envelope = value;
+    if (typeof envelope.type === "string" && /^(?:(?:input|output)_)?(?:image|audio|video|document|file|image_url|base64)$/iu.test(envelope.type) && ["data", "source", "url", "file_id", "file_url", "image_url", "bytes"].some((key) => key in envelope)) return true;
+    const mime = envelope.mimeType ?? envelope.mime_type;
+    if (typeof mime === "string" && /^(?:(?:audio|video|image)\/|application\/(?:pdf|octet-stream))/iu.test(mime) && ["bytes", "data", "blob", "base64"].some((key) => key in envelope)) return true;
+    if ("blob" in envelope && ("mimeType" in envelope || "uri" in envelope)) return true;
+    for (const key of Object.keys(envelope)) {
+      const child = envelope[key];
+      if (/^(?:attachments?|image_url|input_audio|file_data|fileData|inlineData|inline_data)$/iu.test(key) || depth === 0 && ["images", "files"].includes(key)) {
+        if (child != null && (!Array.isArray(child) || child.length)) return true;
+      }
+      if (inspect(child, depth + 1)) return true;
+    }
+    return false;
+  }
+  return payload.tool_name === "view_image" || inspect(payload, 0);
+}
+function inspectStructured(raw, scan) {
+  function decode(text, depth) {
+    if (!/^\s*[[{"]/u.test(text)) return text;
+    if (depth > 4) throw Error("Nested encoding limit");
+    return JSON.parse(text, (_, value) => typeof value === "string" ? decode(value, depth + 1) : value);
+  }
+  const content = decode(raw, 0);
+  if (opaqueAttachments({ content })) throw new Error("Opaque content");
+  scan.value(content);
+}
+
 // craft-datasec/script-preflight.ts
 import fs3 from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -732,28 +766,6 @@ function argumentNotice(mode, count, names) {
 function blockedShell(env, name) {
   return env.CRAFT_DATASEC_BLOCK_SHELL === "1" && /^(?:Bash|PowerShell|shell|shell_command|exec|exec_command|run_command|write_stdin|send_command_input)$/iu.test(name);
 }
-function opaqueAttachments(payload) {
-  let remaining = 4096;
-  function inspect(value, depth) {
-    if (--remaining < 0 || depth > 24) return true;
-    if (typeof value === "string") return /\bdata:(?:(?:image|audio|video)\/|application\/(?:pdf|octet-stream)|[^,\s]{0,128};base64,)/iu.test(value);
-    if (!value || typeof value !== "object") return false;
-    const envelope = value;
-    if (typeof envelope.type === "string" && /^(?:(?:input|output)_)?(?:image|audio|video|document|file|image_url|base64)$/iu.test(envelope.type) && ["data", "source", "url", "file_id", "file_url", "image_url", "bytes"].some((key) => key in envelope)) return true;
-    const mime = envelope.mimeType ?? envelope.mime_type;
-    if (typeof mime === "string" && /^(?:(?:audio|video|image)\/|application\/(?:pdf|octet-stream))/iu.test(mime) && ["bytes", "data", "blob", "base64"].some((key) => key in envelope)) return true;
-    if ("blob" in envelope && ("mimeType" in envelope || "uri" in envelope)) return true;
-    for (const key of Object.keys(envelope)) {
-      const child = envelope[key];
-      if (/^(?:attachments?|image_url|input_audio|file_data|fileData|inlineData|inline_data)$/iu.test(key) || depth === 0 && ["images", "files"].includes(key)) {
-        if (child != null && (!Array.isArray(child) || child.length)) return true;
-      }
-      if (inspect(child, depth + 1)) return true;
-    }
-    return false;
-  }
-  return payload.tool_name === "view_image" || inspect(payload, 0);
-}
 function riskyShell(name, input) {
   if (!/^(Bash|PowerShell)$/iu.test(name)) return false;
   const value = input;
@@ -1035,16 +1047,6 @@ function readPauseState(root, nowMs = Date.now()) {
 
 // craft-datasec/command-output.ts
 import { spawnSync } from "node:child_process";
-function inspectStructured(raw, scan) {
-  function decode(text, depth) {
-    if (!/^\s*[[{"]/u.test(text)) return text;
-    if (depth > 4) throw Error("Nested encoding limit");
-    return JSON.parse(text, (_, value) => typeof value === "string" ? decode(value, depth + 1) : value);
-  }
-  const content = decode(raw, 0);
-  if (opaqueAttachments({ content })) throw new Error("Opaque content");
-  scan.value(content);
-}
 function protectCommand(argv, rules) {
   let exitCode = 2;
   try {

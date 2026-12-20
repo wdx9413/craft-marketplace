@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // craft-super-code/scripts/classify.mjs
-import fs12 from "node:fs";
+import fs13 from "node:fs";
 
 // craft-super-code/scripts/lib/assertion-evidence.mjs
 import fs4 from "node:fs";
@@ -169,12 +169,15 @@ import path5 from "node:path";
 // craft-usage/price-history.ts
 import { lstatSync, readFileSync } from "node:fs";
 
+// craft-super-code/scripts/lib/report.mjs
+import fs6 from "node:fs";
+
 // craft-super-code/scripts/lib/outcomes.mjs
 import path9 from "node:path";
-import fs9 from "node:fs";
+import fs10 from "node:fs";
 
 // craft-super-code/scripts/lib/worktree-snapshot.mjs
-import fs6 from "node:fs";
+import fs7 from "node:fs";
 import path6 from "node:path";
 import { createHash as createHash3, randomUUID } from "node:crypto";
 import { execFileSync as execFileSync2 } from "node:child_process";
@@ -189,8 +192,8 @@ function git(root, ...args) {
 }
 function directory(parent, name, create = true) {
   const dir = path6.join(parent, name);
-  if (create) fs6.mkdirSync(dir, { recursive: true, mode: 448 });
-  const stat3 = fs6.lstatSync(dir, { throwIfNoEntry: false });
+  if (create) fs7.mkdirSync(dir, { recursive: true, mode: 448 });
+  const stat3 = fs7.lstatSync(dir, { throwIfNoEntry: false });
   if (stat3 && !stat3.isDirectory()) throw Error("Unsafe storage directory");
   return dir;
 }
@@ -198,13 +201,13 @@ function directory(parent, name, create = true) {
 // craft-super-code/scripts/lib/task-state.mjs
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { createHash as createHash5 } from "node:crypto";
-import fs8 from "node:fs";
+import fs9 from "node:fs";
 import path8 from "node:path";
 
 // craft-super-code/scripts/lib/diff-fingerprint.mjs
 import { spawnSync } from "node:child_process";
 import { createHash as createHash4 } from "node:crypto";
-import fs7 from "node:fs";
+import fs8 from "node:fs";
 import path7 from "node:path";
 var EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 var DEFAULT_MAX_FILE_BYTES = 4 * 1024 * 1024;
@@ -433,7 +436,7 @@ function computeTargetFingerprint(root, options = {}) {
   const scope = options.scope || "workspace";
   const maxBytes = Number.isSafeInteger(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : DEFAULT_MAX_FILE_BYTES;
   const runGit = options.runGit || defaultRunGit;
-  const fsOps = options.fsOps || fs7;
+  const fsOps = options.fsOps || fs8;
   if (!VALID_SCOPES.includes(scope)) {
     return makeUnknownResult({ scope, unknownReasons: [`invalid_scope:${scope}`] });
   }
@@ -664,20 +667,20 @@ var ACTIVE_TASK_SCHEMA = "super-code.active-task.v1";
 var TASK_GATE_SCHEMA = "super-code.task-gate.v1";
 var TASK_TTL_MS = 24 * 60 * 60 * 1e3;
 function readJsonSafe(filePath) {
-  if (!fs8.existsSync(filePath)) return null;
+  if (!fs9.existsSync(filePath)) return null;
   try {
-    const parsed = JSON.parse(fs8.readFileSync(filePath, "utf8"));
+    const parsed = JSON.parse(fs9.readFileSync(filePath, "utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }
 }
 function writeJsonAtomic(filePath, data) {
-  fs8.mkdirSync(path8.dirname(filePath), { recursive: true });
+  fs9.mkdirSync(path8.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs8.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}
+  fs9.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}
 `, "utf8");
-  fs8.renameSync(tmpPath, filePath);
+  fs9.renameSync(tmpPath, filePath);
 }
 function sanitizeTaskId(taskId) {
   const id = String(taskId ?? "");
@@ -708,7 +711,7 @@ function getTaskDir(root, taskId) {
   let cursor = root;
   for (const part of [".craft", "tmp", "tasks", sanitizeTaskId(taskId)]) {
     cursor = path8.join(cursor, part);
-    if (fs8.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
+    if (fs9.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
   }
   return cursor;
 }
@@ -1089,7 +1092,7 @@ function evaluateDeliveryEvidence(root, options = {}) {
 }
 
 // craft-super-code/scripts/lib/delivery.mjs
-import fs10 from "node:fs";
+import fs11 from "node:fs";
 import path10 from "node:path";
 var hash = (data) => digest(JSON.stringify(data));
 function load(root, taskId, fp) {
@@ -1100,7 +1103,7 @@ function load(root, taskId, fp) {
   requireInput(items.length && items.length === new Set(items).size, "Plan needs distinct --acceptance items");
   const file = path10.join(getTaskDir(root, state.taskId), "delivery.json");
   const binding = hash([task.taskId, task.planHash, task.planVersion, fp.branch, fp.headSha, fp.scope, fp.digest]);
-  const existing = fs10.existsSync(file) ? JSON.parse(fs10.readFileSync(safePath(root, file), "utf8")) : {};
+  const existing = fs11.existsSync(file) ? JSON.parse(fs11.readFileSync(safePath(root, file), "utf8")) : {};
   const data = existing.binding === binding ? existing : { binding };
   const read = (kind) => {
     const receipt = readTaskEvidence(root, kind, state);
@@ -1142,24 +1145,24 @@ function productStatus(root, taskId, fp) {
 
 // craft-super-code/scripts/lib/continuity.mjs
 import path11 from "node:path";
-import fs11 from "node:fs";
+import fs12 from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 var active = (tasks, branch) => tasks.find((t) => t.branch === branch && !t.archivedAt);
-var common = (root) => fs11.realpathSync(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
+var common = (root) => fs12.realpathSync(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
 var storePath = (root, write) => directory(common(root), "craft", write);
 function load2(dir) {
   const file = path11.join(dir, "worktrees.json");
-  const stat3 = fs11.lstatSync(file, { throwIfNoEntry: false });
+  const stat3 = fs12.lstatSync(file, { throwIfNoEntry: false });
   if (!stat3) return [];
   if (!stat3.isFile()) throw Error("Unsafe registry");
-  const data = JSON.parse(fs11.readFileSync(file, "utf8"));
+  const data = JSON.parse(fs12.readFileSync(file, "utf8"));
   if (data.version !== 1 || !Array.isArray(data.tasks)) throw Error("Unsupported registry");
   return data.tasks;
 }
 function currentTaskId(root, branch) {
-  if (!branch || !fs11.existsSync(path11.join(root, ".git"))) return null;
+  if (!branch || !fs12.existsSync(path11.join(root, ".git"))) return null;
   const task = active(registry(root), branch);
-  return task?.worktreePath === fs11.realpathSync(root) ? task.taskId : null;
+  return task?.worktreePath === fs12.realpathSync(root) ? task.taskId : null;
 }
 function registry(root) {
   return load2(storePath(root, false));
@@ -1413,21 +1416,21 @@ function parseArgs2(argv) {
 }
 function exists(p) {
   try {
-    return fs12.existsSync(p);
+    return fs13.existsSync(p);
   } catch {
     return false;
   }
 }
 function isDir(p) {
   try {
-    return fs12.existsSync(p) && fs12.statSync(p).isDirectory();
+    return fs13.existsSync(p) && fs13.statSync(p).isDirectory();
   } catch {
     return false;
   }
 }
 function readJsonSafe2(p) {
   try {
-    return JSON.parse(fs12.readFileSync(p, "utf8"));
+    return JSON.parse(fs13.readFileSync(p, "utf8"));
   } catch {
     return null;
   }
@@ -1451,15 +1454,15 @@ function matchesGlobFlexible(file, glob) {
 }
 function hasMarkdown(dir) {
   if (!isDir(dir)) return false;
-  return fs12.readdirSync(dir, { withFileTypes: true }).some((entry) => entry.isFile() && /\.md$/i.test(entry.name));
+  return fs13.readdirSync(dir, { withFileTypes: true }).some((entry) => entry.isFile() && /\.md$/i.test(entry.name));
 }
 function scratchHas(scratchRoot, predicate) {
   if (!isDir(scratchRoot)) return false;
-  return fs12.readdirSync(scratchRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory()).some((entry) => predicate(path12.join(scratchRoot, entry.name)));
+  return fs13.readdirSync(scratchRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory()).some((entry) => predicate(path12.join(scratchRoot, entry.name)));
 }
 function hasConfigWithPrefix(root, prefixes) {
   if (!isDir(root)) return false;
-  return fs12.readdirSync(root, { withFileTypes: true }).some((entry) => entry.isFile() && prefixes.some((prefix) => entry.name.startsWith(prefix)));
+  return fs13.readdirSync(root, { withFileTypes: true }).some((entry) => entry.isFile() && prefixes.some((prefix) => entry.name.startsWith(prefix)));
 }
 function suggestStage(keywords) {
   for (const keyword of keywords) {
@@ -1739,7 +1742,7 @@ function main(argv = process.argv.slice(2)) {
   else console.log(formatText(report));
   return report.ok ? 0 : 1;
 }
-var invokedDirectly = fs12.existsSync(process.argv[1]) && fs12.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+var invokedDirectly = fs13.existsSync(process.argv[1]) && fs13.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   try {
     process.exitCode = main();

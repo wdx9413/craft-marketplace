@@ -20,18 +20,38 @@ function empty() {
     measured: 0,
     billedTasks: 0,
     billedMicros: 0,
+    requests: /* @__PURE__ */ new Map(),
+    legacy: 0,
+    disputed: false,
     firstPassTotal: 0,
     reworkedTotal: 0,
     firstPasses: 0,
     reworkedPasses: 0
   };
 }
+function checkedCharges(raw, count, micros) {
+  if (!Array.isArray(raw) || !raw.length || raw.length !== count) return null;
+  const seen = /* @__PURE__ */ new Set();
+  let sum = 0;
+  for (const pair of raw) {
+    if (!Array.isArray(pair) || pair.length !== 2) return null;
+    const [key, amount] = pair;
+    if (typeof key !== "string" || !/^[a-f0-9]{64}$/u.test(key) || seen.has(key) || !Number.isSafeInteger(amount) || amount < 0) return null;
+    seen.add(key);
+    sum += amount;
+  }
+  return sum === micros ? raw : null;
+}
 function summarize(bucket, incomplete) {
   const { tasks, passed, measured, observedTokens } = bucket;
   const complete = !incomplete && measured === tasks;
+  const { requests, disputed, legacy, ...counts } = bucket;
+  const reliable = !disputed && !(legacy && bucket.billedTasks > 1) && Number.isSafeInteger(bucket.billedMicros);
   return {
-    ...bucket,
-    actualUsdPerPass: !incomplete && passed && bucket.billedTasks === tasks ? bucket.billedMicros / 1e6 / passed : null,
+    ...counts,
+    uniqueRequests: legacy || disputed ? null : requests.size,
+    billedMicros: reliable ? bucket.billedMicros : null,
+    actualUsdPerPass: reliable && !incomplete && passed && bucket.billedTasks === tasks ? bucket.billedMicros / 1e6 / passed : null,
     firstPassTokens: complete && bucket.firstPasses ? bucket.firstPassTotal / bucket.firstPasses : null,
     reworkedPassTokens: complete && bucket.reworkedPasses ? bucket.reworkedTotal / bucket.reworkedPasses : null,
     firstPassRate: tasks ? bucket.firstPass / tasks : null,
@@ -42,6 +62,7 @@ function summarize(bucket, incomplete) {
 function outcomes(directories) {
   const roots = new Set(directories.map((dir) => fs.realpathSync(dir)));
   const total = empty();
+  const copies = /* @__PURE__ */ new Set();
   const months = /* @__PURE__ */ new Map();
   let undated = 0;
   const groups = /* @__PURE__ */ new Map();
@@ -63,10 +84,19 @@ function outcomes(directories) {
       remainingBytes -= stat3.size;
       if (!stat3.isFile() || --remainingFiles < 0 || remainingBytes < 0) throw Error("Unsafe or oversized history");
       const plans = JSON.parse(fs.readFileSync(file, "utf8"));
-      for (const row of Object.values(plans)) {
+      for (const [plan, row] of Object.entries(plans)) {
         if (!Number.isSafeInteger(row?.attempts) || row.attempts < 1 || !Array.isArray(row.uses) || typeof row.passed !== "boolean" || typeof row.firstPass !== "boolean") {
           incomplete = true;
           continue;
+        }
+        const usd = row.usage?.billing?.actualUsd;
+        const micros = Math.round(usd * 1e6);
+        const billed = row.usage?.coverage === "complete" && Number.isFinite(usd) && usd >= 0 && Number.isSafeInteger(micros);
+        const items = billed ? checkedCharges(row.usage.charges, row.usage.matched, micros) : null;
+        if (items) {
+          const copy = JSON.stringify([entry.name, plan, row]);
+          if (copies.has(copy)) continue;
+          copies.add(copy);
         }
         const mode = ["manual", "auto"].includes(row.mode) ? row.mode : "unknown";
         const key = mode + (row.uses.length ? "/used" : "/unrecorded");
@@ -85,12 +115,21 @@ function outcomes(directories) {
         } else {
           undated++;
         }
-        const usd = row.usage?.billing?.actualUsd;
-        const micros = Math.round(usd * 1e6);
         for (const bucket of buckets) {
-          if (row.usage?.coverage === "complete" && Number.isFinite(usd) && usd >= 0 && Number.isSafeInteger(bucket.billedMicros + micros)) {
+          if (billed) {
             bucket.billedTasks++;
-            bucket.billedMicros += micros;
+            if (items) {
+              for (const [id, amount] of items) {
+                const known = bucket.requests.get(id);
+                if (known === void 0) {
+                  bucket.requests.set(id, amount);
+                  bucket.billedMicros += amount;
+                } else if (known !== amount) bucket.disputed = true;
+              }
+            } else if (row.usage.charges === void 0) {
+              bucket.legacy++;
+              bucket.billedMicros += micros;
+            } else bucket.disputed = true;
           }
           bucket.tasks++;
           bucket.passed += Number(row.passed);
