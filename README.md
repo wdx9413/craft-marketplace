@@ -1,6 +1,6 @@
-# Craft Marketplace 0.35.0 候选版
+# Craft Marketplace 0.36.0
 
-[查看新增命令、保护边界和迁移回退步骤](docs/v035.md)
+[查看上一版的命令、保护边界和迁移回退步骤](docs/v035.md)
 
 团队可以在每个仓库根目录提交 [craft-branches.yaml](plugins/craft-super-code/skills/craft-super-code/references/branch-roles.md)，分别记录主干、测试、预发等角色、分支名、用途和依据。在目标仓库运行 `node <plugin_root>/bin/craft-worktree.mjs topology --json` 核对来源和保护范围。未声明的测试、预发环境不会自动加入推广流程。合并、推送和部署仍需单独授权。
 

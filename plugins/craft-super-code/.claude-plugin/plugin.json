@@ -1,6 +1,6 @@
 {
   "name": "craft-super-code",
-  "version": "0.35.0",
+  "version": "0.36.0",
   "description": "Manual approval by default, task-scoped auto mode, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
   "author": {
     "name": "wdx9413"
