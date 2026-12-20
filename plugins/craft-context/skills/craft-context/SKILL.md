@@ -23,3 +23,4 @@ node "<plugin_root>/bin/craft-ctx.mjs" explain ID [QUERY] [--task ID] [--path FI
 - Self-evolution & governance: `feedback --from-verify [--ids <a,b>]` / `feedback --from-session --outcome <hit|fail>`; `distill` (3-layer Raw->Fact->Knowledge confidence grading without auto-writing); `audit-docs [--root DIR] [--json]` (6-dimension AGENTS.md/CLAUDE.md quality score); `validate-scout --input '<json>' [--root DIR]` (anti-injection strict contract for external PR/commit scouts); `maintain [--stale-days 180] [--apply]` (auto-detects deleted Git branches, removed worktrees, changed target files, and unused stale notes); `check`; `migrate --from ~/.craft_data --scope global`.
 
 检查插件健康时运行 node ../../bin/craft-doctor.mjs all。配置检查不能证明宿主实际执行。设置 SC_TASK_ID 后从工作区运行同一命令查看任务联动摘要。外部统计仅用于参考，不能批准操作或替代验证。
+任务有相关证据时按 references/advice.md 使用 node ../../bin/craft-context-advice.mjs，仅读取标准输入，不替代授权与验收。

@@ -68,6 +68,10 @@
     {
       "name": "craft-handoff",
       "path": "./bin/craft-handoff.mjs"
+    },
+    {
+      "name": "craft-super-code-advice",
+      "path": "./bin/craft-super-code-advice.mjs"
     }
   ],
   "interface": {

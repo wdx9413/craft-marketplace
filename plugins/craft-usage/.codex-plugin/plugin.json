@@ -11,6 +11,10 @@
     {
       "name": "craft-usage",
       "path": "./bin/craft-usage.mjs"
+    },
+    {
+      "name": "craft-usage-advice",
+      "path": "./bin/craft-usage-advice.mjs"
     }
   ],
   "interface": {

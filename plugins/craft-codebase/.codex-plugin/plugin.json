@@ -11,6 +11,10 @@
     {
       "name": "craft-cb",
       "path": "./bin/craft-cb.mjs"
+    },
+    {
+      "name": "craft-codebase-advice",
+      "path": "./bin/craft-codebase-advice.mjs"
     }
   ],
   "interface": {
