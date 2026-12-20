@@ -29,7 +29,8 @@ test('shipped packages resolve team roles, route privately and distinguish probe
   const topology = run(sc, 'craft-worktree.mjs', {}, 'topology', '--json');
   assert.equal(topology.mainBranch, 'stable');
   assert.ok(topology.protectedBranches.includes('deploy/candidate'));
-  for (const doc of ['branch-roles', 'discovery', 'business-impact', 'feedback']) {
+  for (const doc of ['branch-roles', 'discovery', 'business-impact', 'feedback',
+    'dispatch', 'experiment', 'knowledge', 'coordination', 'semantic']) {
     assert.ok(fs.statSync(path.join(plugins, sc, 'skills', sc, 'references', `${doc}.md`)).size > 0);
   }
   const event = { hook_event_name: 'UserPromptSubmit', prompt: '修复代码 privateMarker', session_id: 's' };
@@ -40,4 +41,29 @@ test('shipped packages resolve team roles, route privately and distinguish probe
     { task: 't', revision: 'r', now: 1, host: 'codex', probe });
   assert.equal(result.reviewedPrompt, 'observed_block');
   assert.equal(result.dailyEnforcement, 'unknown');
+
+  execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=local',
+    'commit', '--allow-empty', '-qm', 'start'], { cwd, env });
+  env.CODEX_THREAD_ID = event.session_id;
+  env.SC_TASK_ID = 'checkout';
+  env.CRAFT_TRACE_DIR = path.join(cwd, '.craft/tmp/events');
+  const delivery = (...args) => run(sc, 'craft-delivery.mjs', {}, ...args, '--json');
+  assert.equal(delivery('session').status, 'unknown');
+  run('craft-datasec', 'hook.mjs', { ...event, cwd }, 'codex', 'UserPromptSubmit');
+  assert.equal(delivery('session').events.UserPromptSubmit, 'ok');
+  run(sc, 'craft-classify.mjs', {}, '--gate', 'plan', '--approve-plan', '--task-id', env.SC_TASK_ID,
+    '--mode', 'manual', '--files', 'craft-branches.yaml,calc.ts,calc.test.ts',
+    '--acceptance', 'orders', '--plan-summary', '修复接口', '--json');
+  fs.writeFileSync(path.join(cwd, 'calc.ts'), 'function calculate() {return 1;}');
+  fs.writeFileSync(path.join(cwd, 'calc.test.ts'), 'calculate();');
+  const context = run(sc, 'context-monitor.mjs', event).hookSpecificOutput.additionalContext;
+  assert.match(context, /branches/u);
+  assert.match(context, /call/u);
+  const step = delivery('run');
+  assert.equal(step.action, 'map');
+  assert.ok(step.analysis.performed.includes('knowledge'));
+  assert.ok(step.impact.business.focus.selected.length);
+  assert.ok(step.impact.business.semantic.edges.some((edge) => edge.kind === 'call'));
+  assert.equal(step.analysis.health.status, 'observed');
+  assert.equal(step.analysis.experiment.status, 'absent');
 });

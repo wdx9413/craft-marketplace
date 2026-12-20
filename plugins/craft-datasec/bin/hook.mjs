@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 // craft-datasec/cli.ts
+import { realpathSync as realpathSync3 } from "node:fs";
 import { homedir } from "node:os";
 import { extname as extname2, join as join4, resolve as resolve4 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1360,6 +1361,14 @@ function localText(args, binary) {
 }
 
 // craft-datasec/cli.ts
+function sessionMetric(cwd, session) {
+  if (typeof session !== "string" || !session) return "";
+  try {
+    return taskHash(realpathSync3(cwd || process.cwd()), session);
+  } catch {
+    return "";
+  }
+}
 var CLAUDE_CODEX_EVENTS = ["PreToolUse", "PostToolUse", "UserPromptSubmit", "SessionEnd"];
 var ANTIGRAVITY_EVENTS = ["PreToolUse", "PreInvocation", "PostToolUse", "Stop"];
 var BINARY_EXT = /\.(?:xls[xmb]?|xlt[xm]|pdf|png|jpe?g|gif|webp|bmp|svg|ico|zip|gz|tar|7z|docx?|pptx?|mp[34]|wav)$/i;
@@ -1597,7 +1606,11 @@ function runDataSecCli(args, raw, env = process.env) {
       outcome,
       repoRoot: process.cwd(),
       durationMs: performance.now() - started,
-      metrics: { mode: effectiveMode, decision: stopRequested ? "stop_requested" : perm || (hso?.updatedToolOutput !== void 0 ? "redacted" : "allow") }
+      metrics: {
+        session_hash: sessionMetric(repoRoot, input.session_id),
+        mode: effectiveMode,
+        decision: stopRequested ? "stop_requested" : perm || (hso?.updatedToolOutput !== void 0 ? "redacted" : "allow")
+      }
     }, { env });
     return { exitCode: 0, stdout: `${JSON.stringify(output)}
 ` };

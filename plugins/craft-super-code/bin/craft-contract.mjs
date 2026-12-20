@@ -154,7 +154,10 @@ async function runTool(name, strings, flags, handler) {
     outcome: process.exitCode ? "error" : "ok",
     repoRoot: root,
     durationMs: performance.now() - start,
-    metrics: { exit_code: process.exitCode }
+    metrics: {
+      exit_code: process.exitCode,
+      ...result?.analysis?.performed ? { local_analyses: result.analysis.performed } : {}
+    }
   });
 }
 function safePath(root, file) {

@@ -57,6 +57,137 @@ function resolveClaims({ revision, claims = [] }) {
   return claims.map(({ id, kind }) => ({ id, kind, state: resolve(id) }));
 }
 
+// craft-context/knowledge.mjs
+import { createHash } from "node:crypto";
+var sources = [
+  "personal",
+  "team",
+  "project",
+  "repository",
+  "task",
+  "branches",
+  "config",
+  "localConfig"
+];
+var kinds = ["workflow", "branch", "contract", "domain", "preference", "lesson", "constraint"];
+var readable = /* @__PURE__ */ new Set([
+  "trunk",
+  "test",
+  "staging",
+  "release",
+  "checks",
+  "style",
+  "unit",
+  "integration",
+  "contract",
+  "manual",
+  "review",
+  "required",
+  "optional",
+  "node",
+  "python",
+  "go",
+  "java",
+  "typescript",
+  "lint",
+  "build",
+  "format"
+]);
+var ageLimit = 30 * 864e5;
+var hash = (text) => createHash("sha256").update(text).digest("hex");
+function validText(value) {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= 256;
+}
+function relevant(row, source, task) {
+  if (source === "task" || row.taskId !== void 0) {
+    check(validText(row.taskId));
+    if (row.taskId !== task.taskId) return false;
+  }
+  if (row.path !== void 0) {
+    check(validText(row.path));
+    if (!task.scopeFiles.some((file) => file === row.path || file.startsWith(`${row.path}/`))) return false;
+  }
+  if (row.keyword !== void 0) {
+    check(validText(row.keyword));
+    const text = [task.planSummary, ...task.acceptanceItems, ...task.scopeFiles].join("\n");
+    if (!text.toLowerCase().includes(row.keyword.toLowerCase())) return false;
+  }
+  return true;
+}
+function normalize(row, source, index, now) {
+  check(kinds.includes(row.kind) && validText(row.key) && validText(row.value));
+  check(row.revoked === void 0 || typeof row.revoked === "boolean");
+  const verified = count(row.verifiedAt ?? 0);
+  const evidenceHash = row.evidence === void 0 ? null : hash(row.evidence);
+  const expired = row.expiresAt !== void 0 && count(row.expiresAt) <= now || verified > 0 && now - verified >= ageLimit;
+  const current = verified > 0 && verified <= now && validText(row.evidence);
+  const entry = {
+    source,
+    index,
+    kind: row.kind,
+    keyHash: hash(row.key),
+    valueHash: hash(row.value),
+    evidenceHash,
+    key: readable.has(row.key) ? row.key : null,
+    value: readable.has(row.value) ? row.value : null,
+    state: "current"
+  };
+  if (row.revoked) entry.state = "revoked";
+  else if (expired) entry.state = "expired";
+  else if (!current) entry.state = "unverified";
+  return entry;
+}
+function govern(layers, task, now, unavailable = []) {
+  count(now);
+  check(layers && typeof layers === "object" && !Array.isArray(layers));
+  const facts = [];
+  const groups = /* @__PURE__ */ new Map();
+  for (const [source, rows2] of Object.entries(layers)) {
+    check(sources.includes(source));
+    const batch = [];
+    try {
+      check(Array.isArray(rows2) && rows2.length <= 32);
+      for (const [index, row] of rows2.entries()) {
+        if (relevant(row, source, task)) batch.push(normalize(row, source, index, now));
+      }
+    } catch {
+      unavailable.push(source);
+      continue;
+    }
+    for (const fact of batch) {
+      const key = fact.kind + fact.keyHash;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(fact);
+      facts.push(fact);
+    }
+  }
+  let conflicts = 0;
+  for (const group of groups.values()) {
+    const withdrawn = group.some((item) => item.state === "revoked");
+    const live = group.filter((item) => item.state !== "expired");
+    const conflict = !withdrawn && new Set(live.map((item) => item.valueHash)).size > 1;
+    if (conflict) conflicts++;
+    for (const item of group) {
+      item.action = "revalidate";
+      if (withdrawn) item.action = "withdraw";
+      else if (conflict) item.action = "resolve_conflict";
+      else if (!unavailable.length && item.state === "current") item.action = "consult";
+      item.confidence = item.action === "consult" ? "reported" : "low";
+    }
+  }
+  const status = facts.length ? "available" : "unknown";
+  return {
+    advisory: true,
+    status: unavailable.length ? "partial" : status,
+    facts,
+    conflicts,
+    unavailable,
+    expired: facts.filter((item) => item.state === "expired").length,
+    revoked: facts.filter((item) => item.state === "revoked").length,
+    revalidate: facts.filter((item) => item.action === "revalidate").length
+  };
+}
+
 // craft-context/advice.mjs
 function advise(input) {
   const claims = resolveClaims(input);
@@ -116,7 +247,13 @@ function advise(input) {
       value: ["preference", "trial", "review_transfer"].includes(action) ? value : void 0
     });
   }
-  return { claims, suggestions };
+  const result = { claims, suggestions };
+  if (input.knowledge) {
+    const { layers, now, scopeFiles = [], acceptanceItems = [], planSummary } = input.knowledge;
+    const task = { taskId: input.task, scopeFiles, acceptanceItems, planSummary };
+    result.knowledge = govern(layers, task, now);
+  }
+  return result;
 }
 
 // craft-codebase/advice.mjs
@@ -255,8 +392,106 @@ function advise3({ reads, budget, focus = [], anchors = [] }) {
   };
 }
 
+// craft-usage/experiment.mjs
+var hash2 = (value) => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
+var roles = ["slim", "usage", "super-code", "context", "codebase", "datasec"];
+function measure(row, task, builds) {
+  for (const field of ["model_digest", "environment_digest", "task_digest"]) {
+    check(hash2(task[field]) && task[field] === row[field]);
+  }
+  const chosen = rows(row.chosen);
+  check(row.selection === "free" && row.executed === Boolean(chosen.length));
+  check(count(row.calls) >= chosen.length && new Set(chosen).size === chosen.length);
+  check(chosen.every((role) => roles.includes(role)));
+  if (chosen.length) {
+    const id = [...chosen].sort().join("/");
+    check(row.mode === "plugins" && hash2(row.tool_digest));
+    if (builds.has(id)) check(builds.get(id) === row.tool_digest);
+    builds.set(id, row.tool_digest);
+  } else check(!row.tool_digest);
+  check(typeof row.ok === "boolean" && ["passed", "rejected"].includes(row.independent_review));
+  check(Number.isSafeInteger(row.exit) && (row.exit === 0 || !row.ok));
+  check(row.ok === (row.independent_review === "passed"));
+  const accepted = row.ok;
+  if (row.usage.cached_input_tokens !== void 0) {
+    check(count(row.usage.cached_input_tokens) <= row.usage.input_tokens);
+  }
+  const tokens = count(count(row.usage.input_tokens) + count(row.usage.output_tokens));
+  check(tokens > 0 && count(row.ms) > 0);
+  return { accepted, tokens, ms: row.ms, interventions: count(row.human_interventions) };
+}
+function totals(observations) {
+  const sum = (key) => observations.reduce((total, row) => count(total + Number(row[key])), 0);
+  const accepted = sum("accepted");
+  const tokens = sum("tokens");
+  return { accepted, tokens, ms: sum("ms"), tokensPerSuccess: accepted ? tokens / accepted : null };
+}
+function compare({ manifest, rounds, strategy }) {
+  const tasks = rows(manifest);
+  check(tasks.length >= 2 && rows(rounds).length >= 3 && rounds.length <= 30);
+  check(["focus", "balanced"].includes(strategy));
+  check(new Set(tasks.map((task) => token(task.name))).size === tasks.length);
+  check(new Set(tasks.map((task) => task.task_digest)).size === tasks.length);
+  const replay = [];
+  const builds = /* @__PURE__ */ new Map();
+  const seen = /* @__PURE__ */ new Set();
+  const previous = /* @__PURE__ */ new Map();
+  const native = [];
+  const plugins = [];
+  const byRole = {};
+  let invoked = 0;
+  for (const [roundIndex, round] of rounds.entries()) {
+    check(rows(round).length === tasks.length * 2);
+    for (const [taskIndex, task] of tasks.entries()) {
+      const pair = round.filter((row) => row.name === task.name);
+      check(pair.length === 2 && previous.get(task.name) !== pair[0].mode);
+      previous.set(task.name, pair[0].mode);
+      const base = pair.find((row) => row.mode === "native");
+      const trial = pair.find((row) => row.mode === "plugins");
+      check(base && trial);
+      const before = measure(base, task, builds);
+      const after = measure(trial, task, builds);
+      const signature = JSON.stringify([taskIndex, before, after, [...trial.chosen].sort()]);
+      check(!seen.has(signature));
+      seen.add(signature);
+      native.push(before);
+      plugins.push(after);
+      if (trial.executed) {
+        check(trial.strategy === strategy);
+        invoked++;
+      }
+      const saved = before.tokens - after.tokens;
+      for (const role of trial.chosen) {
+        byRole[role] ??= { observed: 0, accepted: 0, pairedTokenDelta: 0 };
+        const group = byRole[role];
+        group.observed++;
+        group.accepted += Number(after.accepted);
+        group.pairedTokenDelta -= saved;
+      }
+      if (!after.accepted || saved < 0 || after.ms > before.ms || after.interventions > before.interventions) replay.push([roundIndex, taskIndex]);
+    }
+  }
+  const baseline = totals(native);
+  const candidate = totals(plugins);
+  const adoption = invoked / plugins.length;
+  const eligible = !replay.length && adoption === 1 && candidate.tokens < baseline.tokens;
+  return {
+    native: baseline,
+    plugins: candidate,
+    adoption,
+    byRole,
+    replay,
+    eligible,
+    causal: false
+  };
+}
+
 // craft-usage/advice.mjs
-function advise4({ attempts, budget, workload }) {
+function advise4({ attempts, budget, workload, paired }) {
+  if (paired !== void 0) {
+    check(attempts === void 0);
+    return { paired: compare(paired), reconsider: [], trial: null };
+  }
   const groups = /* @__PURE__ */ new Map();
   const failures = /* @__PURE__ */ new Map();
   const seen = /* @__PURE__ */ new Set();
@@ -371,11 +606,11 @@ function advise6(input) {
   }
   const analysis = {};
   const unavailable = [];
-  const sources = input.sources ?? {};
+  const sources2 = input.sources ?? {};
   for (const [role, evaluate] of Object.entries({ context: advise, codebase: advise2, slim: advise3, usage: advise4, datasec: advise5 })) {
-    if (!Object.hasOwn(sources, role) || providers.has(role)) continue;
+    if (!Object.hasOwn(sources2, role) || providers.has(role)) continue;
     try {
-      const source = sources[role];
+      const source = sources2[role];
       check(source.task === input.task && source.revision === input.revision);
       analysis[role] = evaluate({ ...source, claims: input.claims });
       providers.set(role, "local");
