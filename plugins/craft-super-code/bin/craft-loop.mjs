@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // craft-super-code/scripts/craft-loop.mjs
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 import fs3 from "node:fs";
 import path3 from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,9 +10,12 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+function taskHash(root, taskId, group) {
+  const scope = group?.trim() ? ["group", group, taskId] : [path.resolve(root), taskId];
+  return createHash("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+}
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash2 } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -90,7 +93,7 @@ function recordTrace(input, options = {}) {
     repo: repoRoot ? path2.basename(path2.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: repoRoot && env.SC_TASK_ID && !input.metrics?.task_hash ? { ...input.metrics, task_hash: createHash2("sha256").update(JSON.stringify([path2.resolve(repoRoot), env.SC_TASK_ID])).digest("hex").slice(0, 24) } : input.metrics ?? {}
+    metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
   };
   const day = formatDayUtc(now);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -235,7 +238,7 @@ function startLoop(root, { prompt, max = DEFAULT_MAX_ITERATIONS, promise = null,
     throw new UsageError(`--max must be an integer between 1 and ${HARD_MAX_ITERATIONS}`);
   }
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const runId = `sha256:${createHash3("sha256").update(`${path3.resolve(root)}|${cleanPrompt}|${nowIso}`).digest("hex").slice(0, 16)}`;
+  const runId = `sha256:${createHash2("sha256").update(`${path3.resolve(root)}|${cleanPrompt}|${nowIso}`).digest("hex").slice(0, 16)}`;
   const normalizedFeatures = features.map((text) => String(text).trim()).filter(Boolean).map((title, idx) => ({ id: `F${idx + 1}`, title, done: false }));
   const state = {
     schema: "super-code.loop.v1",

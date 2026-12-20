@@ -1,846 +1,13 @@
 #!/usr/bin/env node
 
-// craft-codebase/contracts.ts
-import { execFileSync as execFileSync2 } from "node:child_process";
-import { existsSync as existsSync2 } from "node:fs";
-import { join as join2, posix } from "node:path";
-
-// craft-codebase/repository-files.ts
+// craft-codebase/history.ts
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
-import { extname, isAbsolute, join, resolve } from "node:path";
-import { homedir } from "node:os";
-var LANGUAGE_EXTENSIONS = Object.freeze({
-  "typescript-javascript": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
-  python: [".py"],
-  java: [".java"],
-  go: [".go"],
-  rust: [".rs"],
-  "c-cpp": [".c", ".h", ".cc", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".cpp", ".mm", ".m"],
-  csharp: [".cs"],
-  ruby: [".rb"],
-  php: [".php"],
-  jvm: [".kt", ".kts", ".scala", ".sc", ".groovy"],
-  swift: [".swift"],
-  dart: [".dart"],
-  lua: [".lua"],
-  shell: [".sh", ".bash"],
-  elixir: [".ex", ".exs"],
-  haskell: [".hs", ".lhs"],
-  ocaml: [".ml", ".mli"],
-  clojure: [".clj", ".cljs", ".cljc", ".edn"],
-  perl: [".pl", ".pm"],
-  r: [".r"],
-  julia: [".jl"],
-  zig: [".zig"],
-  elm: [".elm"],
-  erlang: [".erl", ".hrl"],
-  fsharp: [".fs", ".fsi", ".fsx"],
-  solidity: [".sol"],
-  terraform: [".tf", ".tfvars", ".hcl"],
-  nix: [".nix"],
-  web: [".vue", ".svelte", ".astro", ".html", ".css", ".scss", ".sass", ".less"],
-  sql: [".sql"],
-  powershell: [".ps1", ".psm1"],
-  graphql: [".graphql", ".gql"],
-  protobuf: [".proto"],
-  config: [".toml", ".yaml", ".yml"]
-});
-var LANGUAGE_GROUPS = Object.freeze(Object.fromEntries(
-  Object.entries(LANGUAGE_EXTENSIONS).flatMap(([group, extensions]) => extensions.map((extension) => [extension, group]))
-));
-var EXTENSIONS = new Set(Object.keys(LANGUAGE_GROUPS));
-var GENERATED = /(^|\/)(?:node_modules|vendor|dist|build|target|\.git|\.craft_data|\.next|venv|\.venv|virtualenv|__pycache__)(\/|$)/u;
-var REPOSITORY_SELECTION_LIMITS = Object.freeze({
-  maxFiles: 1500,
-  maxFileBytes: 1024 * 1024,
-  maxTotalBytes: 24 * 1024 * 1024
-});
-var MAX_FILES = REPOSITORY_SELECTION_LIMITS.maxFiles;
-var MAX_FILE_BYTES = REPOSITORY_SELECTION_LIMITS.maxFileBytes;
-var MAX_TOTAL_BYTES = REPOSITORY_SELECTION_LIMITS.maxTotalBytes;
-var GO_CONTEXT_FILES = /* @__PURE__ */ new Set(["go.mod", "go.sum", "go.work", "go.work.sum"]);
-var MAX_CONTEXT_FILE_BYTES = 512 * 1024;
-var MAX_CONTEXT_TOTAL_BYTES = 1024 * 1024;
-var git = (root, args, input) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", input, timeout: 5e3, maxBuffer: 8 * 1024 * 1024, stdio: ["pipe", "pipe", "ignore"] });
-var fileVersion = (stat) => [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
-function hasSymlinkPath(root, path8) {
-  let current = root;
-  for (const component of path8.split("/")) {
-    current = join(current, component);
-    try {
-      if (lstatSync(current).isSymbolicLink()) return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-function repositoryFiles(root, _query = "", runGit = git, includeManifests = false) {
-  if (typeof _query !== "string") throw new Error("Expected text query");
-  root = realpathSync(root);
-  const configPath = join(root, ".craft-codebase.json");
-  if (existsSync(configPath) && lstatSync(configPath).isSymbolicLink()) throw new Error("Repository config must be a regular file");
-  const config = existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : {};
-  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("Invalid .craft-codebase.json");
-  if (config.enabled !== void 0 && typeof config.enabled !== "boolean") throw new Error("enabled must be boolean");
-  const excludes = config.exclude_paths ?? [];
-  if (!Array.isArray(excludes) || excludes.some((p) => typeof p !== "string" || !p || isAbsolute(p) || p.includes("\\") || p.split("/").includes(".."))) throw new Error("exclude_paths must contain repository-relative paths");
-  if (config.enabled === false || process.env.CRAFT_CODEBASE_AUTO_INDEX === "0") return { root, state: "disabled", files: [], context_files: [], context_files_omitted: 0, omitted: 0, omitted_by_language: {}, omitted_by_reason: {} };
-  const paths = [...new Set(runGit(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean))].sort();
-  const symlinkPaths = new Set(paths.filter((path8) => {
-    const extension = extname(path8).toLowerCase();
-    return EXTENSIONS.has(extension) && !GENERATED.test(path8) && !excludes.some((p) => path8 === p || path8.startsWith(`${String(p).replace(/\/$/u, "")}/`)) && hasSymlinkPath(root, path8);
-  }));
-  let ignored = "";
-  try {
-    ignored = runGit(root, ["check-ignore", "--no-index", "-z", "--stdin"], paths.filter((path8) => !symlinkPaths.has(path8)).map((path8) => `${path8}\0`).join(""));
-  } catch (error) {
-    if (error.status !== 1) throw error;
-  }
-  const ignoredPaths = new Set(ignored.split("\0"));
-  const context_files = [];
-  let contextFilesBytes = 0, context_files_omitted = 0;
-  for (const path8 of paths) {
-    const manifest = includeManifests && /(?:^|\/)(?:package\.json|pom\.xml|pyproject\.toml|Cargo\.toml|.*\.schema\.json|(?:openapi|swagger)\.json)$/i.test(path8);
-    if (!manifest && !GO_CONTEXT_FILES.has(path8.split("/").pop()) || ignoredPaths.has(path8) || GENERATED.test(path8) || excludes.some((p) => path8 === p || path8.startsWith(`${String(p).replace(/\/$/u, "")}/`))) continue;
-    const absolute = join(root, path8);
-    if (!existsSync(absolute) || hasSymlinkPath(root, path8)) {
-      context_files_omitted++;
-      continue;
-    }
-    const stat = lstatSync(absolute);
-    if (!stat.isFile() || stat.size > MAX_CONTEXT_FILE_BYTES || contextFilesBytes + stat.size > MAX_CONTEXT_TOTAL_BYTES) {
-      context_files_omitted++;
-      continue;
-    }
-    const content = readFileSync(absolute, "utf8");
-    if (content.includes("\0")) {
-      context_files_omitted++;
-      continue;
-    }
-    contextFilesBytes += stat.size;
-    context_files.push({ path: path8, content, digest: createHash("sha256").update(content).digest("hex"), file_version: fileVersion(stat) });
-  }
-  const candidates = /* @__PURE__ */ new Map();
-  const omitted_by_language = {};
-  const omitted_by_reason = {};
-  const omit = (extension, reason = "unspecified") => {
-    const group = LANGUAGE_GROUPS[extension];
-    omitted_by_language[group] = (omitted_by_language[group] ?? 0) + 1;
-    omitted_by_reason[reason] = (omitted_by_reason[reason] ?? 0) + 1;
-  };
-  for (const path8 of paths) {
-    const extension = extname(path8).toLowerCase();
-    if (ignoredPaths.has(path8) || !EXTENSIONS.has(extension) || GENERATED.test(path8) || excludes.some((p) => path8 === p || path8.startsWith(`${String(p).replace(/\/$/u, "")}/`))) continue;
-    const absolute = join(root, path8);
-    if (!existsSync(absolute)) {
-      if (symlinkPaths.has(path8)) omit(extension, "symlink");
-      continue;
-    }
-    const stat = lstatSync(absolute);
-    if (!stat.isFile() || hasSymlinkPath(root, path8)) {
-      omit(extension, "symlink");
-      continue;
-    }
-    if (stat.size > MAX_FILE_BYTES) {
-      omit(extension, "too_large");
-      continue;
-    }
-    const group = LANGUAGE_GROUPS[extension];
-    const queue = candidates.get(group) ?? [];
-    queue.push({ path: path8, absolute, size: stat.size, extension, file_version: fileVersion(stat) });
-    candidates.set(group, queue);
-  }
-  const groups = [...candidates.keys()].sort();
-  const cursors = new Map(groups.map((group) => [group, 0]));
-  const files = [];
-  let bytes = 0;
-  let progressed = true;
-  while (files.length < MAX_FILES && bytes < MAX_TOTAL_BYTES && progressed) {
-    progressed = false;
-    for (const group of groups) {
-      if (bytes >= MAX_TOTAL_BYTES) break;
-      const queue = candidates.get(group);
-      const cursor = cursors.get(group);
-      if (cursor >= queue.length) continue;
-      progressed = true;
-      const candidate = queue[cursor];
-      cursors.set(group, cursor + 1);
-      if (bytes + candidate.size > MAX_TOTAL_BYTES) {
-        omit(candidate.extension, "total_budget");
-        continue;
-      }
-      const content = readFileSync(candidate.absolute, "utf8");
-      if (content.includes("\0")) {
-        omit(candidate.extension, "binary");
-        continue;
-      }
-      bytes += candidate.size;
-      files.push({ path: candidate.path, content, digest: createHash("sha256").update(content).digest("hex"), language: candidate.extension.slice(1), file_version: candidate.file_version });
-    }
-  }
-  for (const [group, queue] of candidates) {
-    const remaining = queue.length - cursors.get(group);
-    if (remaining > 0) {
-      omitted_by_language[group] = (omitted_by_language[group] ?? 0) + remaining;
-      const reason = bytes >= MAX_TOTAL_BYTES ? "total_budget" : "file_budget";
-      omitted_by_reason[reason] = (omitted_by_reason[reason] ?? 0) + remaining;
-    }
-  }
-  files.sort((left, right) => left.path < right.path ? -1 : 1);
-  const omitted = Object.values(omitted_by_language).reduce((sum, count) => sum + count, 0);
-  return { root, state: "ready", files, context_files, context_files_omitted, omitted, omitted_by_language, omitted_by_reason };
-}
-
-// craft-codebase/contracts.ts
-function fields(file, text, load) {
-  const result = /* @__PURE__ */ new Map();
-  const add = (owner, name, type, required) => {
-    const id = owner + "." + name;
-    if (result.has(id)) throw new Error("Ambiguous field");
-    result.set(id, { name, type, required });
-  };
-  if (file.endsWith(".json")) {
-    const doc = JSON.parse(text);
-    const schemas = doc.components?.schemas ?? doc.definitions ?? doc.$defs ?? { root: doc };
-    const documents = /* @__PURE__ */ new Map([[file, doc]]);
-    let budget = 5e3;
-    const resolve2 = (schema, source = file, depth = 0) => {
-      if (--budget < 0 || depth > 24 || schema.oneOf || schema.anyOf) throw Error("Unsupported or cyclic schema");
-      if (schema.$ref) {
-        const [relative, pointer] = schema.$ref.split("#");
-        if (!/^\/(?:[\w.-]+\/)*[\w.-]+$/u.test(pointer || "") || !/^[\w./-]*$/u.test(relative) || relative.startsWith("/") || relative.split("/").includes("..")) throw Error("Unsafe reference");
-        const target = relative ? posix.join(posix.dirname(source), relative) : source;
-        if (!documents.has(target)) {
-          if (documents.size >= 16) throw Error("Reference budget exceeded");
-          documents.set(target, JSON.parse(load(target)));
-        }
-        let value = documents.get(target);
-        for (const key of pointer.slice(1).split("/")) {
-          if (!Object.hasOwn(value, key)) throw Error("Missing reference");
-          value = value[key];
-        }
-        return resolve2(value, target, depth + 1);
-      }
-      if (schema.allOf) {
-        const properties = /* @__PURE__ */ Object.create(null);
-        const required = /* @__PURE__ */ new Set();
-        for (const part of [...schema.allOf, { properties: schema.properties, required: schema.required }]) {
-          const item = resolve2(part, source, depth + 1);
-          for (const name of item.required ?? []) required.add(name);
-          for (const [name, value] of Object.entries(item.properties ?? {})) {
-            if (name in properties) throw Error("Overlapping composition");
-            properties[name] = value;
-          }
-        }
-        return { properties, required: [...required] };
-      }
-      if (schema.type === "array") return { ...schema, items: resolve2(schema.items, source, depth + 1) };
-      if (!schema.properties) return schema;
-      return {
-        ...schema,
-        properties: Object.fromEntries(Object.entries(schema.properties).map(([name, value]) => [name, resolve2(value, source, depth + 1)]))
-      };
-    };
-    const visit = (owner, schema) => {
-      if (schema.required !== void 0 && !Array.isArray(schema.required)) throw new Error("Invalid required list");
-      for (const [name, field] of Object.entries(schema.properties)) {
-        const item = field.type === "array" ? field.items : field;
-        const type = item.type ?? (item.properties && "object");
-        if (typeof type !== "string") throw new Error("Unresolved schema");
-        const array = field.type === "array";
-        add(owner, name, array ? "array/" + type : type, Boolean(schema.required?.includes(name)));
-        if (item.properties) visit(owner + "." + name + (array ? "[]" : ""), item);
-      }
-    };
-    for (const [key, schema] of Object.entries(schemas)) visit(key, resolve2(schema));
-    if ((doc.definitions || doc.$defs) && doc.properties) visit("root", resolve2(doc));
-  } else {
-    const source = text.replace(/\/\*[\s\S]*?\*\/|(?:\/\/|#|--).*$/gm, "");
-    for (const [, owner, body] of source.matchAll(/\bmessage\s+(\w+)\s*\{([^{}]*)\}/g)) {
-      for (const [, label, type, name, tag] of body.matchAll(/(?:(required|repeated|optional)\s+)?([\w.]+)\s+(\w+)\s*=\s*(\d+)/g)) {
-        add(owner, name, [label === "repeated", type, tag].join("/"), label === "required");
-      }
-    }
-    for (const [, owner, body] of source.matchAll(/\b(?:type|input)\s+(\w+)\s*\{([^{}]*)\}/g)) {
-      for (const [, name, type, required] of body.matchAll(/(\w+)\s*:\s*(\w+|\[\w+!?\])(!?)/g)) add(owner, name, type, !!required);
-    }
-    for (const [, owner, body] of source.matchAll(/\bCREATE\s+TABLE\s+(\w+)\s*\(([^;]+)\)/gi)) {
-      for (const row of body.split(",")) {
-        const col = /^\s*(\w+)\s+(\w+)/.exec(row);
-        if (col) add(owner, col[1], col[2].toLowerCase(), /not\s+null/i.test(row));
-      }
-    }
-  }
-  return result;
-}
-function compareContract(root, file, base, peers, limit = 50) {
-  const unresolved = { status: "unresolved", file };
-  const repo = repositoryFiles(root, "", void 0, true);
-  const current = [...repo.files, ...repo.context_files].find((f) => f.path === file);
-  if (base.startsWith("-") || !/\.(?:proto|graphql|gql|sql|json)$/.test(file) || !Number.isInteger(limit) || limit < 1 || limit > 500) return unresolved;
-  try {
-    if (!current) {
-      const deleted = execFileSync2("git", [
-        "--literal-pathspecs",
-        "diff",
-        "--no-ext-diff",
-        "--no-renames",
-        "--name-only",
-        "--diff-filter=D",
-        "-z",
-        base,
-        "--",
-        file
-      ], {
-        cwd: root,
-        timeout: 3e3,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"]
-      });
-      if (deleted !== file + "\0" || existsSync2(join2(root, file))) return unresolved;
-    }
-    const old = execFileSync2("git", ["cat-file", "blob", base + ":" + file], {
-      cwd: root,
-      timeout: 3e3,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
-    });
-    const indexed = new Map(repo.context_files.map((entry) => [entry.path, entry.content]));
-    const load = (name) => {
-      const content = indexed.get(name);
-      if (content === void 0 || !name.endsWith(".schema.json")) throw Error("Unavailable schema");
-      return content;
-    };
-    const before = fields(file, old, (name) => {
-      load(name);
-      return execFileSync2("git", ["cat-file", "blob", base + ":" + name], {
-        cwd: root,
-        timeout: 3e3,
-        encoding: "utf8",
-        maxBuffer: 524288,
-        stdio: ["ignore", "pipe", "ignore"]
-      });
-    });
-    const after = current ? fields(file, current.content, load) : /* @__PURE__ */ new Map();
-    if (!before.size || current && !after.size && !file.endsWith(".json")) return { ...unresolved, reason: "no-supported-fields" };
-    const changes = [];
-    for (const [field, prior] of before) {
-      const next = after.get(field);
-      if (!next) changes.push({ field, name: prior.name, issue: "removed" });
-      else {
-        if (next.type !== prior.type) changes.push({ field, name: prior.name, issue: "type-or-tag" });
-        if (next.required !== prior.required) changes.push({ field, name: prior.name, issue: "required-changed" });
-      }
-    }
-    for (const [field, next] of after) {
-      if (next.required && !before.has(field)) changes.push({ field, name: next.name, issue: "new-required" });
-    }
-    const affected = new Set(changes.map((change) => change.name));
-    const consumers = peers.map((peer) => {
-      const files = repositoryFiles(peer);
-      const matches = [];
-      let truncated = false;
-      for (const entry of files.files) {
-        const names = /* @__PURE__ */ new Set();
-        for (const token of entry.content.matchAll(/\w+/g)) if (affected.has(token[0])) names.add(token[0]);
-        if (names.size > limit) truncated = true;
-        if (names.size) matches.push({ path: entry.path, fields: [...names].slice(0, limit) });
-      }
-      const tests = matches.filter((item) => /(?:^|\/)(?:tests?\/|test[-_])|[.-](?:test|spec)\./iu.test(item.path));
-      return { peer: files.root, tests: tests.slice(0, limit).map((item) => item.path), state: files.state, omitted: files.omitted, candidates: matches.slice(0, limit), truncated: truncated || matches.length > limit };
-    });
-    return {
-      status: "partial",
-      provider: file,
-      deleted: !current,
-      base,
-      changes: changes.slice(0, limit),
-      truncated: changes.length > limit,
-      consumers,
-      confidence: "structural-subset-and-text-candidates"
-    };
-  } catch {
-    return { ...unresolved, reason: "unsupported-or-unavailable-contract" };
-  }
-}
-
-// craft-codebase/profile.ts
-import { posix as posix2 } from "node:path";
-import { execFileSync as execFileSync3 } from "node:child_process";
-function inspectProject(root, command, target, limit = 50) {
-  if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error("expected --max 1..500");
-  if (command === "history") {
-    if (!target || target.startsWith("/") || target.split("/").includes("..")) throw new Error("expected relative file");
-    return execFileSync3(
-      "git",
-      ["--literal-pathspecs", "log", "-n", String(limit), "--format=%H %as", "--", target],
-      { cwd: root, encoding: "utf8", timeout: 3e3 }
-    ).trim().split("\n").filter(Boolean);
-  }
-  const repo = repositoryFiles(root, "", void 0, true);
-  const languages = /* @__PURE__ */ new Map();
-  const modules = /* @__PURE__ */ new Map();
-  const contracts = [];
-  const entries = [];
-  const matches = [];
-  if (command === "field" && !/^[a-zA-Z_$][\w$]{0,127}$/.test(target)) throw new Error("expected field identifier");
-  const pattern = command !== "field" ? /(?:)/ : new RegExp(`(?<![\\w$])${target.replaceAll("$", "\\$")}(?![\\w$])`);
-  const manifests = repo.context_files.map((file) => {
-    if (!/(^|\/)package\.json$/.test(file.path)) return { path: file.path };
-    try {
-      const pkg = JSON.parse(file.content);
-      return { path: file.path, scripts: Object.keys(pkg.scripts ?? {}), dependencies: Object.keys(pkg.dependencies ?? {}) };
-    } catch {
-      return { path: file.path, unresolved: true };
-    }
-  });
-  for (const file of [...repo.files, ...repo.context_files.map((f) => ({ ...f, language: "manifest" }))]) {
-    languages.set(file.language, (languages.get(file.language) ?? 0) + 1);
-    const module = file.path.includes("/") ? file.path.split("/")[0] : ".";
-    modules.set(module, (modules.get(module) ?? 0) + 1);
-    if (/\.(proto|graphql|gql|sql|schema\.json)$|(?:openapi|swagger)\./i.test(file.path)) contracts.push(file.path);
-    if (/(?:^|\/)(?:main|index|app|server|cli|__main__)\./i.test(file.path)) entries.push(file.path);
-    if (command !== "field" || matches.length > limit) continue;
-    let line = 0;
-    for (const text of file.content.split("\n")) {
-      line++;
-      const match = pattern.exec(text);
-      if (!match) continue;
-      const tail = text.slice(match.index + target.length);
-      let kind = "reference";
-      if (/^\s*=(?!=|>)/.test(tail)) kind = "possible-write";
-      else if (/^\s*\??:/.test(tail)) kind = "possible-definition";
-      matches.push({ file: file.path, line, kind });
-      if (matches.length > limit) break;
-    }
-  }
-  const candidates = command === "field" ? matches : contracts;
-  const coverage = {
-    state: repo.state,
-    scanned: repo.files.length + manifests.length,
-    omitted: repo.omitted + repo.context_files_omitted,
-    reasons: repo.omitted_by_reason,
-    confidence: "text-candidates",
-    truncated: candidates.length > limit
-  };
-  if (command === "field" || command === "contracts") return { ...coverage, candidates: candidates.slice(0, limit) };
-  return {
-    ...coverage,
-    manifests,
-    languages: Object.fromEntries(languages),
-    modules: Object.fromEntries(modules),
-    entries: entries.slice(0, limit),
-    contracts: contracts.slice(0, limit),
-    truncated: coverage.truncated || entries.length > limit
-  };
-}
-function boundary(root, from, to, limit = 50) {
-  if (![from, to].every((dir) => dir && /^[\w.-]+(?:\/[\w.-]+)*$/u.test(dir) && !dir.split("/").some((segment) => segment === "." || segment === "..")) || !Number.isInteger(limit) || limit < 1 || limit > 500) throw Error("Expected two repo-relative directories and --max 1..500");
-  const repo = repositoryFiles(root);
-  const candidates = [];
-  let scanned = 0;
-  let unresolved = 0;
-  for (const file of repo.files) {
-    if (!file.path.startsWith(from + "/")) continue;
-    if (!/^[cm]?[jt]sx?$/u.test(file.language)) {
-      unresolved++;
-      continue;
-    }
-    scanned++;
-    const imports = /(?:\bfrom\s+|\b(?:import|require)\s*\(?\s*)['"](\.{1,2}\/[^'"\r\n]+)['"]/gu;
-    for (const match of file.content.matchAll(imports)) {
-      const target = posix2.join(posix2.dirname(file.path), match[1]);
-      if (!target.startsWith(to + "/")) continue;
-      if (candidates.length <= limit) candidates.push({ file: file.path, target });
-    }
-  }
-  return {
-    from,
-    to,
-    scanned,
-    unresolved,
-    omitted: repo.omitted,
-    state: repo.state,
-    confidence: "relative-import-candidates",
-    truncated: candidates.length > limit,
-    candidates: candidates.slice(0, limit)
-  };
-}
-
-// craft-codebase/cli.ts
-import path7 from "node:path";
-import { fileURLToPath as fileURLToPath2 } from "node:url";
-
-// ../craft-common/craft-common-base/dist/craft-config.js
-import { existsSync as existsSync3, readFileSync as readFileSync2 } from "node:fs";
-import { join as join3 } from "node:path";
-function stripInlineComment(raw) {
-  let quote = null;
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (quote) {
-      if (ch === "\\" && i + 1 < raw.length) {
-        i += 1;
-        continue;
-      }
-      if (ch === quote)
-        quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === "#" && (i === 0 || /\s/u.test(raw[i - 1])))
-      return raw.slice(0, i).trimEnd();
-  }
-  return raw.trimEnd();
-}
-function parseScalar(raw) {
-  const trimmed = raw.trim();
-  if (trimmed === "" || trimmed === "null" || trimmed === "~")
-    return null;
-  if (trimmed === "true")
-    return true;
-  if (trimmed === "false")
-    return false;
-  if (/^-?\d+(?:\.\d+)?$/u.test(trimmed))
-    return Number(trimmed);
-  if (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'")) {
-    const inner = trimmed.slice(1, -1);
-    return trimmed.startsWith('"') ? inner.replace(/\\(["\\])/gu, "$1") : inner;
-  }
-  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-    const body = trimmed.slice(1, -1).trim();
-    if (!body)
-      return [];
-    const parts = [];
-    let current = "";
-    let quote = null;
-    for (let i = 0; i < body.length; i += 1) {
-      const ch = body[i];
-      if (quote) {
-        current += ch;
-        if (ch === quote && body[i - 1] !== "\\")
-          quote = null;
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        quote = ch;
-        current += ch;
-        continue;
-      }
-      if (ch === ",") {
-        parts.push(current);
-        current = "";
-        continue;
-      }
-      current += ch;
-    }
-    parts.push(current);
-    return parts.map(parseScalar);
-  }
-  return trimmed;
-}
-function parseSimpleYaml(text) {
-  const lines = text.replace(/\r\n/gu, "\n").split("\n").map(stripInlineComment).filter((line) => line.trim().length > 0 && !line.trim().startsWith("#"));
-  const root = {};
-  const stack = [
-    { indent: -1, container: root }
-  ];
-  for (let idx = 0; idx < lines.length; idx += 1) {
-    const line = lines[idx];
-    const indent = line.length - line.trimStart().length;
-    const trimmed = line.trim();
-    while (stack.length > 1 && indent <= stack[stack.length - 1].indent)
-      stack.pop();
-    const top = stack[stack.length - 1];
-    if (trimmed.startsWith("- ")) {
-      if (!Array.isArray(top.container))
-        throw new Error(`unexpected YAML list item at line ${idx + 1}`);
-      top.container.push(parseScalar(trimmed.slice(2)));
-      continue;
-    }
-    const colon = trimmed.indexOf(":");
-    if (colon <= 0)
-      throw new Error(`invalid YAML entry at line ${idx + 1}: ${trimmed}`);
-    const key = trimmed.slice(0, colon).trim();
-    const rest = trimmed.slice(colon + 1).trim();
-    if (Array.isArray(top.container))
-      throw new Error(`unexpected YAML mapping inside list at line ${idx + 1}`);
-    if (rest.length > 0) {
-      top.container[key] = parseScalar(rest);
-    } else {
-      const next = lines[idx + 1];
-      const nextTrimmed = next ? next.trim() : "";
-      const nextIndent = next ? next.length - next.trimStart().length : -1;
-      if (next && nextIndent > indent && nextTrimmed.startsWith("- ")) {
-        const arr = [];
-        top.container[key] = arr;
-        stack.push({ indent, container: arr, parentObj: top.container, key });
-      } else {
-        const child = {};
-        top.container[key] = child;
-        stack.push({ indent, container: child, parentObj: top.container, key });
-      }
-    }
-  }
-  return root;
-}
-function asObject(value) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
-}
-function asString(value) {
-  return typeof value === "string" && value.trim() ? value.trim() : void 0;
-}
-function asPositiveInt(value) {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : void 0;
-}
-function asBoolean(value) {
-  return typeof value === "boolean" ? value : void 0;
-}
-function asStringArray(value) {
-  if (!Array.isArray(value))
-    return void 0;
-  const items = value.filter((item) => typeof item === "string" && item.trim().length > 0).map((item) => item.trim());
-  return items.length > 0 ? items : void 0;
-}
-function parseLspConfig(raw) {
-  const obj = asObject(raw);
-  const out = {};
-  for (const [lang, entry] of Object.entries(obj)) {
-    const rec = asObject(entry);
-    const command = asString(rec.command);
-    if (!command)
-      continue;
-    const args = asStringArray(rec.args);
-    const idleTimeoutMs = asPositiveInt(rec.idleTimeoutMs ?? rec.idle_timeout_ms);
-    const queryTimeoutMs = asPositiveInt(rec.queryTimeoutMs ?? rec.query_timeout_ms);
-    out[lang.toLowerCase()] = {
-      command,
-      ...args ? { args } : {},
-      ...idleTimeoutMs ? { idleTimeoutMs } : {},
-      ...queryTimeoutMs ? { queryTimeoutMs } : {}
-    };
-  }
-  return Object.keys(out).length > 0 ? out : void 0;
-}
-function normalizeConfig(raw, sourcePath) {
-  const v = asObject(raw.verify);
-  const cb = asObject(raw.codebase);
-  const ctx = asObject(raw.context);
-  const rev = asObject(raw.review);
-  const protocolRaw = asString(rev.protocol);
-  const protocol = protocolRaw === "anthropic" || protocolRaw === "openai-compatible" ? protocolRaw : void 0;
-  return {
-    sourcePath,
-    verify: {
-      ...asString(v.build) ? { build: asString(v.build) } : {},
-      ...asString(v.lint) ? { lint: asString(v.lint) } : {},
-      ...asString(v.typecheck) ? { typecheck: asString(v.typecheck) } : {},
-      ...asString(v.test) ? { test: asString(v.test) } : {},
-      ...asStringArray(v.all) ? { all: asStringArray(v.all) } : {},
-      ...asPositiveInt(v.timeoutMs ?? v.timeout_ms) ? { timeoutMs: asPositiveInt(v.timeoutMs ?? v.timeout_ms) } : {},
-      ...asPositiveInt(v.maxLogLines ?? v.max_log_lines) ? { maxLogLines: asPositiveInt(v.maxLogLines ?? v.max_log_lines) } : {},
-      ...asBoolean(v.antiGaming ?? v.anti_gaming) !== void 0 ? { antiGaming: asBoolean(v.antiGaming ?? v.anti_gaming) } : {},
-      ...asPositiveInt(v.circuitBreakerLimit ?? v.circuit_breaker_limit) ? { circuitBreakerLimit: asPositiveInt(v.circuitBreakerLimit ?? v.circuit_breaker_limit) } : {}
-    },
-    codebase: {
-      ...asStringArray(cb.exclude) ? { exclude: asStringArray(cb.exclude) } : {},
-      ...asPositiveInt(cb.maxImpactItems ?? cb.max_impact_items) ? { maxImpactItems: asPositiveInt(cb.maxImpactItems ?? cb.max_impact_items) } : {},
-      ...parseLspConfig(cb.lsp) ? { lsp: parseLspConfig(cb.lsp) } : {}
-    },
-    context: {
-      ...asPositiveInt(ctx.maxItems ?? ctx.max_items) ? { maxItems: asPositiveInt(ctx.maxItems ?? ctx.max_items) } : {},
-      ...asPositiveInt(ctx.maxChars ?? ctx.max_chars) ? { maxChars: asPositiveInt(ctx.maxChars ?? ctx.max_chars) } : {},
-      ...asString(ctx.globalDir ?? ctx.global_dir) ? { globalDir: asString(ctx.globalDir ?? ctx.global_dir) } : {},
-      ...asPositiveInt(ctx.staleFailThreshold ?? ctx.stale_fail_threshold) ? { staleFailThreshold: asPositiveInt(ctx.staleFailThreshold ?? ctx.stale_fail_threshold) } : {}
-    },
-    review: {
-      ...asString(rev.provider) ? { provider: asString(rev.provider) } : {},
-      ...asString(rev.model) ? { model: asString(rev.model) } : {},
-      ...asString(rev.baseUrl ?? rev.base_url) ? { baseUrl: asString(rev.baseUrl ?? rev.base_url) } : {},
-      ...asString(rev.apiKeyEnv ?? rev.api_key_env) ? { apiKeyEnv: asString(rev.apiKeyEnv ?? rev.api_key_env) } : {},
-      ...protocol ? { protocol } : {},
-      ...asPositiveInt(rev.maxDiffBytes ?? rev.max_diff_bytes) ? { maxDiffBytes: asPositiveInt(rev.maxDiffBytes ?? rev.max_diff_bytes) } : {}
-    }
-  };
-}
-var CONFIG_CANDIDATES = [".craft/config.yaml", ".craft/config.yml", ".craft/config.json"];
-function loadCraftConfig(repoRoot) {
-  for (const rel of CONFIG_CANDIDATES) {
-    const full = join3(repoRoot, rel);
-    if (!existsSync3(full))
-      continue;
-    const rawText = readFileSync2(full, "utf8");
-    const parsed = rel.endsWith(".json") ? JSON.parse(rawText) : parseSimpleYaml(rawText);
-    return normalizeConfig(asObject(parsed), full);
-  }
-  return normalizeConfig({}, null);
-}
-
-// ../craft-common/craft-common-base/dist/task-signals.js
-import { createHash as createHash2 } from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
-
-// ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash3 } from "node:crypto";
-import fs2 from "node:fs";
-import os from "node:os";
-import path2 from "node:path";
-var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
-var DEFAULT_TRACE_RETENTION_DAYS = 30;
-function detectTraceHost(env = process.env) {
-  const explicit = String(env.CRAFT_TRACE_HOST ?? "").trim().toLowerCase();
-  if (explicit === "claude" || explicit === "codex" || explicit === "antigravity" || explicit === "cli") {
-    return explicit;
-  }
-  if (env.CLAUDE_PLUGIN_ROOT || env.CLAUDECODE)
-    return "claude";
-  if (env.CODEX_SANDBOX || env.CODEX_THREAD_ID)
-    return "codex";
-  if (env.ANTIGRAVITY_DATA_DIR || env.PLUGIN_DATA)
-    return "antigravity";
-  return "cli";
-}
-function resolveTraceDirs(options = {}) {
-  const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path2.join(os.homedir(), ".craft-traces");
-  const primaryDir = path2.resolve(rawPrimary.startsWith("~/") ? path2.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
-  const fallbackDir = options.repoRoot ? path2.join(path2.resolve(options.repoRoot), ".craft", "tmp") : null;
-  return { primaryDir, fallbackDir };
-}
-function formatDayUtc(date) {
-  return date.toISOString().slice(0, 10);
-}
-function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs = Date.now()) {
-  const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
-  let removed = 0;
-  try {
-    for (const name of fs2.readdirSync(dir)) {
-      const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
-      if (!m)
-        continue;
-      const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
-      if (fileMs < cutoffMs) {
-        fs2.rmSync(path2.join(dir, name), { force: true });
-        removed += 1;
-      }
-    }
-  } catch {
-    return removed;
-  }
-  return removed;
-}
-function appendJsonl(dir, filename, line, retentionDays, nowMs) {
-  try {
-    fs2.mkdirSync(dir, { recursive: true, mode: 448 });
-    const target = path2.join(dir, filename);
-    const isNewFile = !fs2.existsSync(target);
-    fs2.appendFileSync(target, `${line}
-`, { encoding: "utf8", mode: 384 });
-    if (isNewFile)
-      pruneOldTraces(dir, retentionDays, nowMs);
-    return target;
-  } catch {
-    return null;
-  }
-}
-function recordTrace(input, options = {}) {
-  const env = options.env ?? process.env;
-  if (String(env.CRAFT_TRACE ?? "").trim().toLowerCase() === "off") {
-    return { written: false, path: null, event: null };
-  }
-  const now = input.now ?? /* @__PURE__ */ new Date();
-  const repoRoot = input.repoRoot ?? options.repoRoot;
-  const event = {
-    schema: CRAFT_TRACE_SCHEMA,
-    at: now.toISOString(),
-    plugin: input.plugin,
-    cmd: input.cmd,
-    host: input.host ?? detectTraceHost(env),
-    repo: repoRoot ? path2.basename(path2.resolve(repoRoot)) : "(unknown)",
-    duration_ms: Math.max(0, Math.round(input.durationMs)),
-    outcome: input.outcome,
-    metrics: repoRoot && env.SC_TASK_ID && !input.metrics?.task_hash ? { ...input.metrics, task_hash: createHash3("sha256").update(JSON.stringify([path2.resolve(repoRoot), env.SC_TASK_ID])).digest("hex").slice(0, 24) } : input.metrics ?? {}
-  };
-  const day = formatDayUtc(now);
-  const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
-  const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
-  const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
-  const line = JSON.stringify(event);
-  const primaryWritten = appendJsonl(primaryDir, `events-${day}.jsonl`, line, retentionDays, now.getTime());
-  if (primaryWritten)
-    return { written: true, path: primaryWritten, event };
-  if (fallbackDir) {
-    const fallbackWritten = appendJsonl(fallbackDir, `trace-${day}.jsonl`, line, retentionDays, now.getTime());
-    if (fallbackWritten)
-      return { written: true, path: fallbackWritten, event };
-  }
-  return { written: false, path: null, event };
-}
-
-// craft-codebase/structural-index.ts
-import { execFileSync as execFileSync4 } from "node:child_process";
-import { createHash as createHash4 } from "node:crypto";
-import fs3 from "node:fs";
-import path4 from "node:path";
-import { DatabaseSync } from "node:sqlite";
-
-// ../craft-common/craft-common-base/dist/compact-output.js
-var DEFAULT_MAX_IMPACT_ITEMS = 15;
-var HARD_MAX_IMPACT_ITEMS = 20;
-var DEFAULT_MAX_OUTPUT_LINES = 150;
-function formatPipeLine(location, kind, detail) {
-  const cleanDetail = detail.replace(/\s+/gu, " ").trim();
-  return `${location.trim()} | ${kind.trim()} | ${cleanDetail}`;
-}
-function directoryBucket(filePath, depth) {
-  const normalized = filePath.replace(/\\/gu, "/").replace(/^\.\//u, "");
-  const parts = normalized.split("/").filter(Boolean);
-  if (parts.length <= 1)
-    return "./";
-  const dirParts = parts.slice(0, Math.min(depth, parts.length - 1));
-  return `${dirParts.join("/")}/`;
-}
-function formatBoundedList(items, options = {}) {
-  const rawMax = options.maxItems ?? DEFAULT_MAX_IMPACT_ITEMS;
-  const maxItems = Math.max(1, Math.min(HARD_MAX_IMPACT_ITEMS, rawMax));
-  const dirDepth = Math.max(1, options.dirDepth ?? 1);
-  if (items.length <= maxItems) {
-    return { lines: items.map((item) => item.line), total: items.length, truncated: false, summary: null };
-  }
-  const counts = /* @__PURE__ */ new Map();
-  for (const item of items) {
-    const bucket = directoryBucket(item.path, dirDepth);
-    counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
-  }
-  const breakdown = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([dir, count]) => `${dir} (${count})`).join(", ");
-  const summary = `\u5171 ${items.length} \u5904\uFF1A${breakdown}`;
-  return {
-    lines: [...items.slice(0, maxItems).map((item) => item.line), summary],
-    total: items.length,
-    truncated: true,
-    summary
-  };
-}
-function capOutputLines(lines, maxLines = DEFAULT_MAX_OUTPUT_LINES) {
-  const limit = Math.max(1, maxLines);
-  if (lines.length <= limit)
-    return [...lines];
-  const kept = lines.slice(0, Math.max(1, limit - 1));
-  kept.push(`... truncated ${lines.length - kept.length} lines (limit ${limit})`);
-  return kept;
-}
 
 // craft-codebase/structural-parser.ts
-import path3 from "node:path";
+import path from "node:path";
 function detectLanguage(filePath) {
-  const ext = path3.extname(filePath).toLowerCase();
+  const ext = path.extname(filePath).toLowerCase();
   if (ext === ".java") return "java";
   if (ext === ".ts" || ext === ".tsx" || ext === ".mts" || ext === ".cts") return "typescript";
   if (ext === ".js" || ext === ".jsx" || ext === ".mjs" || ext === ".cjs") return "javascript";
@@ -1363,6 +530,1227 @@ var defaultStructuralBackend = {
   parse: (filePath, content, language) => parseSourceStructure(filePath, content, language)
 };
 
+// craft-codebase/history.ts
+function symbolHistory(root, target, revisions) {
+  if (process.env.CRAFT_CB_GRAPH === "off") return { status: "disabled" };
+  if (!detectLanguage(target)) return { status: "unsupported" };
+  const changes = [];
+  let previous;
+  let skipped = 0;
+  for (const item of revisions.slice(0, 11).reverse()) {
+    const commit = item.split(" ")[0];
+    try {
+      const source = execFileSync(
+        "git",
+        ["cat-file", "blob", `${commit}:${target}`],
+        { cwd: root, encoding: "utf8", timeout: 1e3, maxBuffer: 262144, stdio: ["ignore", "pipe", "ignore"] }
+      );
+      const lines = source.split("\n");
+      if (lines.some((line) => line.length > 4096)) throw Error("Oversized source line");
+      const current = /* @__PURE__ */ new Map();
+      const { symbols } = parseSourceStructure(target, source);
+      if (symbols.length > 512) throw Error("Symbol budget exceeded");
+      for (const { name, startLine, endLine } of symbols) {
+        const body = lines.slice(startLine - 1, endLine).join("\n");
+        current.set(name, createHash("sha256").update(current.get(name) ?? "").update(body).digest("hex"));
+      }
+      if (previous) {
+        const base = previous;
+        changes.unshift({
+          commit,
+          added: [...current.keys()].filter((name) => !base.has(name)),
+          removed: [...base.keys()].filter((name) => !current.has(name)),
+          modified: [...current.keys()].filter((name) => base.has(name) && base.get(name) !== current.get(name))
+        });
+      }
+      previous = current;
+    } catch {
+      previous = void 0;
+      skipped++;
+    }
+  }
+  return { status: "partial", changes, skipped, truncated: revisions.length > 11 };
+}
+
+// craft-codebase/consumer-bindings.ts
+var primitives = /* @__PURE__ */ new Map([
+  ["string", "string"],
+  ["number", "number"],
+  ["boolean", "boolean"],
+  ["float64", "number"],
+  ["bool", "boolean"],
+  ["String", "string"],
+  ["str", "string"],
+  ["Boolean", "boolean"],
+  ["float", "number"],
+  ["Double", "number"],
+  ["double", "number"],
+  ["Integer", "integer"],
+  ["int", "integer"]
+]);
+function consumerBindings(entry, affected, after, removed, limit) {
+  const bindings = [];
+  const go = entry.language === "go";
+  const java = entry.language === "java";
+  const python = entry.language === "py";
+  if (!go && !java && !python && !/^[cm]?tsx?$/u.test(entry.language)) return bindings;
+  let alias = "";
+  let line = 0;
+  for (const raw of entry.content.split("\n")) {
+    line++;
+    let match;
+    if (java) {
+      const property = /^\s*@JsonProperty\("([\w-]+)"\)\s*$/u.exec(raw);
+      if (property) {
+        alias = property[1];
+        continue;
+      }
+      const field = /^\s*(?:private|public|protected)\s+(\w+)\s+(\w+);\s*$/u.exec(raw);
+      if (field) match = ["", field[2], "", field[1], alias];
+      alias = "";
+    } else if (python) {
+      const field = /^\s*(\w+)\s*:\s*(\w+)(\s*\|\s*None)?(?:\s*=\s*Field\(alias=["']([\w-]+)["']\))?\s*$/u.exec(raw);
+      if (field) match = ["", field[1], field[3], field[2], field[4]];
+    } else if (go) {
+      match = /^\s*(\w+)\s+(\w+)\s+`json:"(\w+)(,omitempty)?"`/u.exec(raw);
+    } else {
+      match = /^\s*(\w+)(\??)\s*:\s*(\w+)\s*[,;]?\s*$/u.exec(raw);
+    }
+    if (!match) continue;
+    const wire = go ? match[3] : match[4] || match[1];
+    if (!affected.has(wire)) continue;
+    const memberType = go ? match[2] : match[3];
+    const expected = primitives.get(memberType);
+    const key = `root.${wire}`;
+    const provider = after.get(key);
+    let risk = "unknown";
+    if (removed.has(key)) risk = "removed";
+    else if (expected && provider) {
+      const compatible = expected === provider.type || expected === "number" && provider.type === "integer";
+      risk = compatible ? "shape-match" : "type-mismatch";
+    }
+    const optional = Boolean(go ? match[4] : match[2]);
+    bindings.push({ line, member: match[1], wire, memberType, optional, risk });
+    if (bindings.length > limit) break;
+  }
+  return bindings;
+}
+
+// craft-codebase/contracts.ts
+import { execFileSync as execFileSync3 } from "node:child_process";
+import { existsSync as existsSync2 } from "node:fs";
+import { join as join2, posix } from "node:path";
+
+// craft-codebase/repository-files.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { createHash as createHash2 } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { extname, isAbsolute, join, resolve } from "node:path";
+import { homedir } from "node:os";
+var LANGUAGE_EXTENSIONS = Object.freeze({
+  "typescript-javascript": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
+  python: [".py"],
+  java: [".java"],
+  go: [".go"],
+  rust: [".rs"],
+  "c-cpp": [".c", ".h", ".cc", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".cpp", ".mm", ".m"],
+  csharp: [".cs"],
+  ruby: [".rb"],
+  php: [".php"],
+  jvm: [".kt", ".kts", ".scala", ".sc", ".groovy"],
+  swift: [".swift"],
+  dart: [".dart"],
+  lua: [".lua"],
+  shell: [".sh", ".bash"],
+  elixir: [".ex", ".exs"],
+  haskell: [".hs", ".lhs"],
+  ocaml: [".ml", ".mli"],
+  clojure: [".clj", ".cljs", ".cljc", ".edn"],
+  perl: [".pl", ".pm"],
+  r: [".r"],
+  julia: [".jl"],
+  zig: [".zig"],
+  elm: [".elm"],
+  erlang: [".erl", ".hrl"],
+  fsharp: [".fs", ".fsi", ".fsx"],
+  solidity: [".sol"],
+  terraform: [".tf", ".tfvars", ".hcl"],
+  nix: [".nix"],
+  web: [".vue", ".svelte", ".astro", ".html", ".css", ".scss", ".sass", ".less"],
+  sql: [".sql"],
+  powershell: [".ps1", ".psm1"],
+  graphql: [".graphql", ".gql"],
+  protobuf: [".proto"],
+  config: [".toml", ".yaml", ".yml"]
+});
+var LANGUAGE_GROUPS = Object.freeze(Object.fromEntries(
+  Object.entries(LANGUAGE_EXTENSIONS).flatMap(([group, extensions]) => extensions.map((extension) => [extension, group]))
+));
+var EXTENSIONS = new Set(Object.keys(LANGUAGE_GROUPS));
+var GENERATED = /(^|\/)(?:node_modules|vendor|dist|build|target|\.git|\.craft_data|\.next|venv|\.venv|virtualenv|__pycache__)(\/|$)/u;
+var REPOSITORY_SELECTION_LIMITS = Object.freeze({
+  maxFiles: 1500,
+  maxFileBytes: 1024 * 1024,
+  maxTotalBytes: 24 * 1024 * 1024
+});
+var MAX_FILES = REPOSITORY_SELECTION_LIMITS.maxFiles;
+var MAX_FILE_BYTES = REPOSITORY_SELECTION_LIMITS.maxFileBytes;
+var MAX_TOTAL_BYTES = REPOSITORY_SELECTION_LIMITS.maxTotalBytes;
+var GO_CONTEXT_FILES = /* @__PURE__ */ new Set(["go.mod", "go.sum", "go.work", "go.work.sum"]);
+var MAX_CONTEXT_FILE_BYTES = 512 * 1024;
+var MAX_CONTEXT_TOTAL_BYTES = 1024 * 1024;
+var git = (root, args, input) => execFileSync2("git", ["-C", root, ...args], { encoding: "utf8", input, timeout: 5e3, maxBuffer: 8 * 1024 * 1024, stdio: ["pipe", "pipe", "ignore"] });
+var fileVersion = (stat) => [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
+function hasSymlinkPath(root, path8) {
+  let current = root;
+  for (const component of path8.split("/")) {
+    current = join(current, component);
+    try {
+      if (lstatSync(current).isSymbolicLink()) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+function repositoryFiles(root, _query = "", runGit = git, includeManifests = false) {
+  if (typeof _query !== "string") throw new Error("Expected text query");
+  root = realpathSync(root);
+  const configPath = join(root, ".craft-codebase.json");
+  if (existsSync(configPath) && lstatSync(configPath).isSymbolicLink()) throw new Error("Repository config must be a regular file");
+  const config = existsSync(configPath) ? JSON.parse(readFileSync(configPath, "utf8")) : {};
+  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("Invalid .craft-codebase.json");
+  if (config.enabled !== void 0 && typeof config.enabled !== "boolean") throw new Error("enabled must be boolean");
+  const excludes = config.exclude_paths ?? [];
+  if (!Array.isArray(excludes) || excludes.some((p) => typeof p !== "string" || !p || isAbsolute(p) || p.includes("\\") || p.split("/").includes(".."))) throw new Error("exclude_paths must contain repository-relative paths");
+  if (config.enabled === false || process.env.CRAFT_CODEBASE_AUTO_INDEX === "0") return { root, state: "disabled", files: [], context_files: [], context_files_omitted: 0, omitted: 0, omitted_by_language: {}, omitted_by_reason: {} };
+  const paths = [...new Set(runGit(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean))].sort();
+  const symlinkPaths = new Set(paths.filter((path8) => {
+    const extension = extname(path8).toLowerCase();
+    return EXTENSIONS.has(extension) && !GENERATED.test(path8) && !excludes.some((p) => path8 === p || path8.startsWith(`${String(p).replace(/\/$/u, "")}/`)) && hasSymlinkPath(root, path8);
+  }));
+  let ignored = "";
+  try {
+    ignored = runGit(root, ["check-ignore", "--no-index", "-z", "--stdin"], paths.filter((path8) => !symlinkPaths.has(path8)).map((path8) => `${path8}\0`).join(""));
+  } catch (error) {
+    if (error.status !== 1) throw error;
+  }
+  const ignoredPaths = new Set(ignored.split("\0"));
+  const context_files = [];
+  let contextFilesBytes = 0, context_files_omitted = 0;
+  for (const path8 of paths) {
+    const manifest = includeManifests && /(?:^|\/)(?:package\.json|pom\.xml|pyproject\.toml|Cargo\.toml|.*\.schema\.json|(?:openapi|swagger)\.json)$/i.test(path8);
+    if (!manifest && !GO_CONTEXT_FILES.has(path8.split("/").pop()) || ignoredPaths.has(path8) || GENERATED.test(path8) || excludes.some((p) => path8 === p || path8.startsWith(`${String(p).replace(/\/$/u, "")}/`))) continue;
+    const absolute = join(root, path8);
+    if (!existsSync(absolute) || hasSymlinkPath(root, path8)) {
+      context_files_omitted++;
+      continue;
+    }
+    const stat = lstatSync(absolute);
+    if (!stat.isFile() || stat.size > MAX_CONTEXT_FILE_BYTES || contextFilesBytes + stat.size > MAX_CONTEXT_TOTAL_BYTES) {
+      context_files_omitted++;
+      continue;
+    }
+    const content = readFileSync(absolute, "utf8");
+    if (content.includes("\0")) {
+      context_files_omitted++;
+      continue;
+    }
+    contextFilesBytes += stat.size;
+    context_files.push({ path: path8, content, digest: createHash2("sha256").update(content).digest("hex"), file_version: fileVersion(stat) });
+  }
+  const candidates = /* @__PURE__ */ new Map();
+  const omitted_by_language = {};
+  const omitted_by_reason = {};
+  const omit = (extension, reason = "unspecified") => {
+    const group = LANGUAGE_GROUPS[extension];
+    omitted_by_language[group] = (omitted_by_language[group] ?? 0) + 1;
+    omitted_by_reason[reason] = (omitted_by_reason[reason] ?? 0) + 1;
+  };
+  for (const path8 of paths) {
+    const extension = extname(path8).toLowerCase();
+    if (ignoredPaths.has(path8) || !EXTENSIONS.has(extension) || GENERATED.test(path8) || excludes.some((p) => path8 === p || path8.startsWith(`${String(p).replace(/\/$/u, "")}/`))) continue;
+    const absolute = join(root, path8);
+    if (!existsSync(absolute)) {
+      if (symlinkPaths.has(path8)) omit(extension, "symlink");
+      continue;
+    }
+    const stat = lstatSync(absolute);
+    if (!stat.isFile() || hasSymlinkPath(root, path8)) {
+      omit(extension, "symlink");
+      continue;
+    }
+    if (stat.size > MAX_FILE_BYTES) {
+      omit(extension, "too_large");
+      continue;
+    }
+    const group = LANGUAGE_GROUPS[extension];
+    const queue = candidates.get(group) ?? [];
+    queue.push({ path: path8, absolute, size: stat.size, extension, file_version: fileVersion(stat) });
+    candidates.set(group, queue);
+  }
+  const groups = [...candidates.keys()].sort();
+  const cursors = new Map(groups.map((group) => [group, 0]));
+  const files = [];
+  let bytes = 0;
+  let progressed = true;
+  while (files.length < MAX_FILES && bytes < MAX_TOTAL_BYTES && progressed) {
+    progressed = false;
+    for (const group of groups) {
+      if (bytes >= MAX_TOTAL_BYTES) break;
+      const queue = candidates.get(group);
+      const cursor = cursors.get(group);
+      if (cursor >= queue.length) continue;
+      progressed = true;
+      const candidate = queue[cursor];
+      cursors.set(group, cursor + 1);
+      if (bytes + candidate.size > MAX_TOTAL_BYTES) {
+        omit(candidate.extension, "total_budget");
+        continue;
+      }
+      const content = readFileSync(candidate.absolute, "utf8");
+      if (content.includes("\0")) {
+        omit(candidate.extension, "binary");
+        continue;
+      }
+      bytes += candidate.size;
+      files.push({ path: candidate.path, content, digest: createHash2("sha256").update(content).digest("hex"), language: candidate.extension.slice(1), file_version: candidate.file_version });
+    }
+  }
+  for (const [group, queue] of candidates) {
+    const remaining = queue.length - cursors.get(group);
+    if (remaining > 0) {
+      omitted_by_language[group] = (omitted_by_language[group] ?? 0) + remaining;
+      const reason = bytes >= MAX_TOTAL_BYTES ? "total_budget" : "file_budget";
+      omitted_by_reason[reason] = (omitted_by_reason[reason] ?? 0) + remaining;
+    }
+  }
+  files.sort((left, right) => left.path < right.path ? -1 : 1);
+  const omitted = Object.values(omitted_by_language).reduce((sum, count) => sum + count, 0);
+  return { root, state: "ready", files, context_files, context_files_omitted, omitted, omitted_by_language, omitted_by_reason };
+}
+
+// craft-codebase/contracts.ts
+function fields(file, text, load) {
+  const result = /* @__PURE__ */ new Map();
+  const add = (owner, name, type, required) => {
+    const id = owner + "." + name;
+    if (result.has(id)) throw new Error("Ambiguous field");
+    result.set(id, { name, type, required });
+  };
+  if (file.endsWith(".json")) {
+    const doc = JSON.parse(text);
+    const schemas = doc.components?.schemas ?? doc.definitions ?? doc.$defs ?? { root: doc };
+    const documents = /* @__PURE__ */ new Map([[file, doc]]);
+    let budget = 5e3;
+    const resolve2 = (schema, source = file, depth = 0) => {
+      if (--budget < 0 || depth > 24 || schema.oneOf || schema.anyOf) throw Error("Unsupported or cyclic schema");
+      if (schema.$ref) {
+        const [relative, pointer] = schema.$ref.split("#");
+        if (!/^\/(?:[\w.-]+\/)*[\w.-]+$/u.test(pointer || "") || !/^[\w./-]*$/u.test(relative) || relative.startsWith("/") || relative.split("/").includes("..")) throw Error("Unsafe reference");
+        const target = relative ? posix.join(posix.dirname(source), relative) : source;
+        if (!documents.has(target)) {
+          if (documents.size >= 16) throw Error("Reference budget exceeded");
+          documents.set(target, JSON.parse(load(target)));
+        }
+        let value = documents.get(target);
+        for (const key of pointer.slice(1).split("/")) {
+          if (!Object.hasOwn(value, key)) throw Error("Missing reference");
+          value = value[key];
+        }
+        return resolve2(value, target, depth + 1);
+      }
+      if (schema.allOf) {
+        const properties = /* @__PURE__ */ Object.create(null);
+        const required = /* @__PURE__ */ new Set();
+        for (const part of [...schema.allOf, { properties: schema.properties, required: schema.required }]) {
+          const item = resolve2(part, source, depth + 1);
+          for (const name of item.required ?? []) required.add(name);
+          for (const [name, value] of Object.entries(item.properties ?? {})) {
+            if (name in properties) throw Error("Overlapping composition");
+            properties[name] = value;
+          }
+        }
+        return { properties, required: [...required] };
+      }
+      if (schema.type === "array") return { ...schema, items: resolve2(schema.items, source, depth + 1) };
+      if (!schema.properties) return schema;
+      return {
+        ...schema,
+        properties: Object.fromEntries(Object.entries(schema.properties).map(([name, value]) => [name, resolve2(value, source, depth + 1)]))
+      };
+    };
+    const visit = (owner, schema) => {
+      if (schema.required !== void 0 && !Array.isArray(schema.required)) throw new Error("Invalid required list");
+      for (const [name, field] of Object.entries(schema.properties)) {
+        const item = field.type === "array" ? field.items : field;
+        const type = item.type ?? (item.properties && "object");
+        if (typeof type !== "string") throw new Error("Unresolved schema");
+        const array = field.type === "array";
+        add(owner, name, array ? "array/" + type : type, Boolean(schema.required?.includes(name)));
+        if (item.properties) visit(owner + "." + name + (array ? "[]" : ""), item);
+      }
+    };
+    for (const [key, schema] of Object.entries(schemas)) visit(key, resolve2(schema));
+    if ((doc.definitions || doc.$defs) && doc.properties) visit("root", resolve2(doc));
+  } else {
+    const source = text.replace(/\/\*[\s\S]*?\*\/|(?:\/\/|#|--).*$/gm, "");
+    for (const [, owner, body] of source.matchAll(/\bmessage\s+(\w+)\s*\{([^{}]*)\}/g)) {
+      for (const [, label, type, name, tag] of body.matchAll(/(?:(required|repeated|optional)\s+)?([\w.]+)\s+(\w+)\s*=\s*(\d+)/g)) {
+        add(owner, name, [label === "repeated", type, tag].join("/"), label === "required");
+      }
+    }
+    for (const [, owner, body] of source.matchAll(/\b(?:type|input)\s+(\w+)\s*\{([^{}]*)\}/g)) {
+      for (const [, name, type, required] of body.matchAll(/(\w+)\s*:\s*(\w+|\[\w+!?\])(!?)/g)) add(owner, name, type, !!required);
+    }
+    for (const [, owner, body] of source.matchAll(/\bCREATE\s+TABLE\s+(\w+)\s*\(([^;]+)\)/gi)) {
+      for (const row of body.split(",")) {
+        const col = /^\s*(\w+)\s+(\w+)/.exec(row);
+        if (col) add(owner, col[1], col[2].toLowerCase(), /not\s+null/i.test(row));
+      }
+    }
+  }
+  return result;
+}
+function compareContract(root, file, base, peers, limit = 50) {
+  const unresolved = { status: "unresolved", file };
+  const repo = repositoryFiles(root, "", void 0, true);
+  const current = [...repo.files, ...repo.context_files].find((f) => f.path === file);
+  if (base.startsWith("-") || !/\.(?:proto|graphql|gql|sql|json)$/.test(file) || !Number.isInteger(limit) || limit < 1 || limit > 500) return unresolved;
+  try {
+    if (!current) {
+      const deleted = execFileSync3("git", [
+        "--literal-pathspecs",
+        "diff",
+        "--no-ext-diff",
+        "--no-renames",
+        "--name-only",
+        "--diff-filter=D",
+        "-z",
+        base,
+        "--",
+        file
+      ], {
+        cwd: root,
+        timeout: 3e3,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"]
+      });
+      if (deleted !== file + "\0" || existsSync2(join2(root, file))) return unresolved;
+    }
+    const old = execFileSync3("git", ["cat-file", "blob", base + ":" + file], {
+      cwd: root,
+      timeout: 3e3,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+    const indexed = new Map(repo.context_files.map((entry) => [entry.path, entry.content]));
+    const load = (name) => {
+      const content = indexed.get(name);
+      if (content === void 0 || !name.endsWith(".schema.json")) throw Error("Unavailable schema");
+      return content;
+    };
+    const before = fields(file, old, (name) => {
+      load(name);
+      return execFileSync3("git", ["cat-file", "blob", base + ":" + name], {
+        cwd: root,
+        timeout: 3e3,
+        encoding: "utf8",
+        maxBuffer: 524288,
+        stdio: ["ignore", "pipe", "ignore"]
+      });
+    });
+    const after = current ? fields(file, current.content, load) : /* @__PURE__ */ new Map();
+    if (!before.size || current && !after.size && !file.endsWith(".json")) return { ...unresolved, reason: "no-supported-fields" };
+    const changes = [];
+    for (const [field, prior] of before) {
+      const next = after.get(field);
+      if (!next) changes.push({ field, name: prior.name, issue: "removed" });
+      else {
+        if (next.type !== prior.type) changes.push({ field, name: prior.name, issue: "type-or-tag" });
+        if (next.required !== prior.required) changes.push({ field, name: prior.name, issue: "required-changed" });
+      }
+    }
+    for (const [field, next] of after) {
+      if (next.required && !before.has(field)) changes.push({ field, name: next.name, issue: "new-required" });
+    }
+    const affected = new Set(changes.map((change) => change.name));
+    const removed = new Set(changes.filter((item) => item.issue === "removed").map((item) => item.field));
+    const consumers = peers.map((peer) => {
+      const files = repositoryFiles(peer);
+      const matches = [];
+      let truncated = false;
+      for (const entry of files.files) {
+        const names = /* @__PURE__ */ new Set();
+        for (const token of entry.content.matchAll(/\w+/g)) if (affected.has(token[0])) names.add(token[0]);
+        if (names.size > limit) truncated = true;
+        if (names.size) {
+          const bindings = matches.length < limit ? consumerBindings(entry, affected, after, removed, limit) : [];
+          if (bindings.length > limit) truncated = true;
+          const affectedFields = [...names].slice(0, limit);
+          matches.push({ path: entry.path, fields: affectedFields, bindings: bindings.slice(0, limit) });
+        }
+      }
+      const tests = matches.filter((item) => /(?:^|\/)(?:tests?\/|test[-_])|[.-](?:test|spec)\./iu.test(item.path));
+      return { peer: files.root, tests: tests.slice(0, limit).map((item) => item.path), state: files.state, omitted: files.omitted, candidates: matches.slice(0, limit), truncated: truncated || matches.length > limit };
+    });
+    return {
+      status: "partial",
+      provider: file,
+      deleted: !current,
+      base,
+      changes: changes.slice(0, limit),
+      truncated: changes.length > limit,
+      consumers,
+      confidence: "structural-subset-and-text-candidates"
+    };
+  } catch {
+    return { ...unresolved, reason: "unsupported-or-unavailable-contract" };
+  }
+}
+
+// craft-codebase/profile.ts
+import { posix as posix2 } from "node:path";
+import { execFileSync as execFileSync4 } from "node:child_process";
+function inspectProject(root, command, target, limit = 50) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error("expected --max 1..500");
+  if (command === "history") {
+    if (!target || target.startsWith("/") || target.split("/").includes("..")) throw new Error("expected relative file");
+    return execFileSync4(
+      "git",
+      ["--literal-pathspecs", "log", "-n", String(limit), "--format=%H %as", "--", target],
+      { cwd: root, encoding: "utf8", timeout: 3e3 }
+    ).trim().split("\n").filter(Boolean);
+  }
+  const repo = repositoryFiles(root, "", void 0, true);
+  const languages = /* @__PURE__ */ new Map();
+  const modules = /* @__PURE__ */ new Map();
+  const contracts = [];
+  const entries = [];
+  const matches = [];
+  if (command === "field" && !/^[a-zA-Z_$][\w$]{0,127}$/.test(target)) throw new Error("expected field identifier");
+  const pattern = command !== "field" ? /(?:)/ : new RegExp(`(?<![\\w$])${target.replaceAll("$", "\\$")}(?![\\w$])`);
+  const manifests = repo.context_files.map((file) => {
+    if (!/(^|\/)package\.json$/.test(file.path)) return { path: file.path };
+    try {
+      const pkg = JSON.parse(file.content);
+      return { path: file.path, scripts: Object.keys(pkg.scripts ?? {}), dependencies: Object.keys(pkg.dependencies ?? {}) };
+    } catch {
+      return { path: file.path, unresolved: true };
+    }
+  });
+  for (const file of [...repo.files, ...repo.context_files.map((f) => ({ ...f, language: "manifest" }))]) {
+    languages.set(file.language, (languages.get(file.language) ?? 0) + 1);
+    const module = file.path.includes("/") ? file.path.split("/")[0] : ".";
+    modules.set(module, (modules.get(module) ?? 0) + 1);
+    if (/\.(proto|graphql|gql|sql|schema\.json)$|(?:openapi|swagger)\./i.test(file.path)) contracts.push(file.path);
+    if (/(?:^|\/)(?:main|index|app|server|cli|__main__)\./i.test(file.path)) entries.push(file.path);
+    if (command !== "field" || matches.length > limit) continue;
+    let line = 0;
+    for (const text of file.content.split("\n")) {
+      line++;
+      const match = pattern.exec(text);
+      if (!match) continue;
+      const tail = text.slice(match.index + target.length);
+      let kind = "reference";
+      if (/^\s*=(?!=|>)/.test(tail)) kind = "possible-write";
+      else if (/^\s*\??:/.test(tail)) kind = "possible-definition";
+      matches.push({ file: file.path, line, kind });
+      if (matches.length > limit) break;
+    }
+  }
+  const candidates = command === "field" ? matches : contracts;
+  const coverage = {
+    state: repo.state,
+    scanned: repo.files.length + manifests.length,
+    omitted: repo.omitted + repo.context_files_omitted,
+    reasons: repo.omitted_by_reason,
+    confidence: "text-candidates",
+    truncated: candidates.length > limit
+  };
+  if (command === "field" || command === "contracts") return { ...coverage, candidates: candidates.slice(0, limit) };
+  return {
+    ...coverage,
+    manifests,
+    languages: Object.fromEntries(languages),
+    modules: Object.fromEntries(modules),
+    entries: entries.slice(0, limit),
+    contracts: contracts.slice(0, limit),
+    truncated: coverage.truncated || entries.length > limit
+  };
+}
+function boundary(root, from, to, limit = 50) {
+  if (![from, to].every((dir) => dir && /^[\w.-]+(?:\/[\w.-]+)*$/u.test(dir) && !dir.split("/").some((segment) => segment === "." || segment === "..")) || !Number.isInteger(limit) || limit < 1 || limit > 500) throw Error("Expected two repo-relative directories and --max 1..500");
+  const repo = repositoryFiles(root);
+  const candidates = [];
+  let scanned = 0;
+  let unresolved = 0;
+  for (const file of repo.files) {
+    if (!file.path.startsWith(from + "/")) continue;
+    if (!/^[cm]?[jt]sx?$/u.test(file.language)) {
+      unresolved++;
+      continue;
+    }
+    scanned++;
+    const imports = /(?:\bfrom\s+|\b(?:import|require)\s*\(?\s*)['"](\.{1,2}\/[^'"\r\n]+)['"]/gu;
+    for (const match of file.content.matchAll(imports)) {
+      const target = posix2.join(posix2.dirname(file.path), match[1]);
+      if (!target.startsWith(to + "/")) continue;
+      if (candidates.length <= limit) candidates.push({ file: file.path, target });
+    }
+  }
+  return {
+    from,
+    to,
+    scanned,
+    unresolved,
+    omitted: repo.omitted,
+    state: repo.state,
+    confidence: "relative-import-candidates",
+    truncated: candidates.length > limit,
+    candidates: candidates.slice(0, limit)
+  };
+}
+
+// craft-codebase/cli.ts
+import path7 from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
+
+// ../craft-common/craft-common-base/dist/craft-config.js
+import { existsSync as existsSync3, readFileSync as readFileSync2 } from "node:fs";
+import { join as join3 } from "node:path";
+function stripInlineComment(raw) {
+  let quote = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < raw.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote)
+        quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "#" && (i === 0 || /\s/u.test(raw[i - 1])))
+      return raw.slice(0, i).trimEnd();
+  }
+  return raw.trimEnd();
+}
+function parseScalar(raw) {
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed === "null" || trimmed === "~")
+    return null;
+  if (trimmed === "true")
+    return true;
+  if (trimmed === "false")
+    return false;
+  if (/^-?\d+(?:\.\d+)?$/u.test(trimmed))
+    return Number(trimmed);
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    const inner = trimmed.slice(1, -1);
+    return trimmed.startsWith('"') ? inner.replace(/\\(["\\])/gu, "$1") : inner;
+  }
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+    const body = trimmed.slice(1, -1).trim();
+    if (!body)
+      return [];
+    const parts = [];
+    let current = "";
+    let quote = null;
+    for (let i = 0; i < body.length; i += 1) {
+      const ch = body[i];
+      if (quote) {
+        current += ch;
+        if (ch === quote && body[i - 1] !== "\\")
+          quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        current += ch;
+        continue;
+      }
+      if (ch === ",") {
+        parts.push(current);
+        current = "";
+        continue;
+      }
+      current += ch;
+    }
+    parts.push(current);
+    return parts.map(parseScalar);
+  }
+  return trimmed;
+}
+function parseSimpleYaml(text) {
+  const lines = text.replace(/\r\n/gu, "\n").split("\n").map(stripInlineComment).filter((line) => line.trim().length > 0 && !line.trim().startsWith("#"));
+  const root = {};
+  const stack = [
+    { indent: -1, container: root }
+  ];
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx];
+    const indent = line.length - line.trimStart().length;
+    const trimmed = line.trim();
+    while (stack.length > 1 && indent <= stack[stack.length - 1].indent)
+      stack.pop();
+    const top = stack[stack.length - 1];
+    if (trimmed.startsWith("- ")) {
+      if (!Array.isArray(top.container))
+        throw new Error(`unexpected YAML list item at line ${idx + 1}`);
+      top.container.push(parseScalar(trimmed.slice(2)));
+      continue;
+    }
+    const colon = trimmed.indexOf(":");
+    if (colon <= 0)
+      throw new Error(`invalid YAML entry at line ${idx + 1}: ${trimmed}`);
+    const key = trimmed.slice(0, colon).trim();
+    const rest = trimmed.slice(colon + 1).trim();
+    if (Array.isArray(top.container))
+      throw new Error(`unexpected YAML mapping inside list at line ${idx + 1}`);
+    if (rest.length > 0) {
+      top.container[key] = parseScalar(rest);
+    } else {
+      const next = lines[idx + 1];
+      const nextTrimmed = next ? next.trim() : "";
+      const nextIndent = next ? next.length - next.trimStart().length : -1;
+      if (next && nextIndent > indent && nextTrimmed.startsWith("- ")) {
+        const arr = [];
+        top.container[key] = arr;
+        stack.push({ indent, container: arr, parentObj: top.container, key });
+      } else {
+        const child = {};
+        top.container[key] = child;
+        stack.push({ indent, container: child, parentObj: top.container, key });
+      }
+    }
+  }
+  return root;
+}
+function asObject(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+function asString(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : void 0;
+}
+function asPositiveInt(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : void 0;
+}
+function asBoolean(value) {
+  return typeof value === "boolean" ? value : void 0;
+}
+function asStringArray(value) {
+  if (!Array.isArray(value))
+    return void 0;
+  const items = value.filter((item) => typeof item === "string" && item.trim().length > 0).map((item) => item.trim());
+  return items.length > 0 ? items : void 0;
+}
+function parseLspConfig(raw) {
+  const obj = asObject(raw);
+  const out = {};
+  for (const [lang, entry] of Object.entries(obj)) {
+    const rec = asObject(entry);
+    const command = asString(rec.command);
+    if (!command)
+      continue;
+    const args = asStringArray(rec.args);
+    const idleTimeoutMs = asPositiveInt(rec.idleTimeoutMs ?? rec.idle_timeout_ms);
+    const queryTimeoutMs = asPositiveInt(rec.queryTimeoutMs ?? rec.query_timeout_ms);
+    out[lang.toLowerCase()] = {
+      command,
+      ...args ? { args } : {},
+      ...idleTimeoutMs ? { idleTimeoutMs } : {},
+      ...queryTimeoutMs ? { queryTimeoutMs } : {}
+    };
+  }
+  return Object.keys(out).length > 0 ? out : void 0;
+}
+function normalizeConfig(raw, sourcePath) {
+  const v = asObject(raw.verify);
+  const cb = asObject(raw.codebase);
+  const ctx = asObject(raw.context);
+  const rev = asObject(raw.review);
+  const protocolRaw = asString(rev.protocol);
+  const protocol = protocolRaw === "anthropic" || protocolRaw === "openai-compatible" ? protocolRaw : void 0;
+  return {
+    sourcePath,
+    verify: {
+      ...asString(v.build) ? { build: asString(v.build) } : {},
+      ...asString(v.lint) ? { lint: asString(v.lint) } : {},
+      ...asString(v.typecheck) ? { typecheck: asString(v.typecheck) } : {},
+      ...asString(v.test) ? { test: asString(v.test) } : {},
+      ...asStringArray(v.all) ? { all: asStringArray(v.all) } : {},
+      ...asPositiveInt(v.timeoutMs ?? v.timeout_ms) ? { timeoutMs: asPositiveInt(v.timeoutMs ?? v.timeout_ms) } : {},
+      ...asPositiveInt(v.maxLogLines ?? v.max_log_lines) ? { maxLogLines: asPositiveInt(v.maxLogLines ?? v.max_log_lines) } : {},
+      ...asBoolean(v.antiGaming ?? v.anti_gaming) !== void 0 ? { antiGaming: asBoolean(v.antiGaming ?? v.anti_gaming) } : {},
+      ...asPositiveInt(v.circuitBreakerLimit ?? v.circuit_breaker_limit) ? { circuitBreakerLimit: asPositiveInt(v.circuitBreakerLimit ?? v.circuit_breaker_limit) } : {}
+    },
+    codebase: {
+      ...asStringArray(cb.exclude) ? { exclude: asStringArray(cb.exclude) } : {},
+      ...asPositiveInt(cb.maxImpactItems ?? cb.max_impact_items) ? { maxImpactItems: asPositiveInt(cb.maxImpactItems ?? cb.max_impact_items) } : {},
+      ...parseLspConfig(cb.lsp) ? { lsp: parseLspConfig(cb.lsp) } : {}
+    },
+    context: {
+      ...asPositiveInt(ctx.maxItems ?? ctx.max_items) ? { maxItems: asPositiveInt(ctx.maxItems ?? ctx.max_items) } : {},
+      ...asPositiveInt(ctx.maxChars ?? ctx.max_chars) ? { maxChars: asPositiveInt(ctx.maxChars ?? ctx.max_chars) } : {},
+      ...asString(ctx.globalDir ?? ctx.global_dir) ? { globalDir: asString(ctx.globalDir ?? ctx.global_dir) } : {},
+      ...asPositiveInt(ctx.staleFailThreshold ?? ctx.stale_fail_threshold) ? { staleFailThreshold: asPositiveInt(ctx.staleFailThreshold ?? ctx.stale_fail_threshold) } : {}
+    },
+    review: {
+      ...asString(rev.provider) ? { provider: asString(rev.provider) } : {},
+      ...asString(rev.model) ? { model: asString(rev.model) } : {},
+      ...asString(rev.baseUrl ?? rev.base_url) ? { baseUrl: asString(rev.baseUrl ?? rev.base_url) } : {},
+      ...asString(rev.apiKeyEnv ?? rev.api_key_env) ? { apiKeyEnv: asString(rev.apiKeyEnv ?? rev.api_key_env) } : {},
+      ...protocol ? { protocol } : {},
+      ...asPositiveInt(rev.maxDiffBytes ?? rev.max_diff_bytes) ? { maxDiffBytes: asPositiveInt(rev.maxDiffBytes ?? rev.max_diff_bytes) } : {}
+    }
+  };
+}
+var CONFIG_CANDIDATES = [".craft/config.yaml", ".craft/config.yml", ".craft/config.json"];
+function loadCraftConfig(repoRoot) {
+  for (const rel of CONFIG_CANDIDATES) {
+    const full = join3(repoRoot, rel);
+    if (!existsSync3(full))
+      continue;
+    const rawText = readFileSync2(full, "utf8");
+    const parsed = rel.endsWith(".json") ? JSON.parse(rawText) : parseSimpleYaml(rawText);
+    return normalizeConfig(asObject(parsed), full);
+  }
+  return normalizeConfig({}, null);
+}
+
+// ../craft-common/craft-common-base/dist/task-signals.js
+import { createHash as createHash3 } from "node:crypto";
+import fs from "node:fs";
+import path2 from "node:path";
+function taskHash(root, taskId, group) {
+  const scope = group?.trim() ? ["group", group, taskId] : [path2.resolve(root), taskId];
+  return createHash3("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+}
+
+// ../craft-common/craft-common-base/dist/trace.js
+import fs2 from "node:fs";
+import os from "node:os";
+import path3 from "node:path";
+var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
+var DEFAULT_TRACE_RETENTION_DAYS = 30;
+function detectTraceHost(env = process.env) {
+  const explicit = String(env.CRAFT_TRACE_HOST ?? "").trim().toLowerCase();
+  if (explicit === "claude" || explicit === "codex" || explicit === "antigravity" || explicit === "cli") {
+    return explicit;
+  }
+  if (env.CLAUDE_PLUGIN_ROOT || env.CLAUDECODE)
+    return "claude";
+  if (env.CODEX_SANDBOX || env.CODEX_THREAD_ID)
+    return "codex";
+  if (env.ANTIGRAVITY_DATA_DIR || env.PLUGIN_DATA)
+    return "antigravity";
+  return "cli";
+}
+function resolveTraceDirs(options = {}) {
+  const env = options.env ?? process.env;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path3.join(os.homedir(), ".craft-traces");
+  const primaryDir = path3.resolve(rawPrimary.startsWith("~/") ? path3.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path3.join(path3.resolve(options.repoRoot), ".craft", "tmp") : null;
+  return { primaryDir, fallbackDir };
+}
+function formatDayUtc(date) {
+  return date.toISOString().slice(0, 10);
+}
+function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs = Date.now()) {
+  const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
+  let removed = 0;
+  try {
+    for (const name of fs2.readdirSync(dir)) {
+      const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
+      if (!m)
+        continue;
+      const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
+      if (fileMs < cutoffMs) {
+        fs2.rmSync(path3.join(dir, name), { force: true });
+        removed += 1;
+      }
+    }
+  } catch {
+    return removed;
+  }
+  return removed;
+}
+function appendJsonl(dir, filename, line, retentionDays, nowMs) {
+  try {
+    fs2.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path3.join(dir, filename);
+    const isNewFile = !fs2.existsSync(target);
+    fs2.appendFileSync(target, `${line}
+`, { encoding: "utf8", mode: 384 });
+    if (isNewFile)
+      pruneOldTraces(dir, retentionDays, nowMs);
+    return target;
+  } catch {
+    return null;
+  }
+}
+function recordTrace(input, options = {}) {
+  const env = options.env ?? process.env;
+  if (String(env.CRAFT_TRACE ?? "").trim().toLowerCase() === "off") {
+    return { written: false, path: null, event: null };
+  }
+  const now = input.now ?? /* @__PURE__ */ new Date();
+  const repoRoot = input.repoRoot ?? options.repoRoot;
+  const event = {
+    schema: CRAFT_TRACE_SCHEMA,
+    at: now.toISOString(),
+    plugin: input.plugin,
+    cmd: input.cmd,
+    host: input.host ?? detectTraceHost(env),
+    repo: repoRoot ? path3.basename(path3.resolve(repoRoot)) : "(unknown)",
+    duration_ms: Math.max(0, Math.round(input.durationMs)),
+    outcome: input.outcome,
+    metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
+  };
+  const day = formatDayUtc(now);
+  const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
+  const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
+  const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
+  const line = JSON.stringify(event);
+  const primaryWritten = appendJsonl(primaryDir, `events-${day}.jsonl`, line, retentionDays, now.getTime());
+  if (primaryWritten)
+    return { written: true, path: primaryWritten, event };
+  if (fallbackDir) {
+    const fallbackWritten = appendJsonl(fallbackDir, `trace-${day}.jsonl`, line, retentionDays, now.getTime());
+    if (fallbackWritten)
+      return { written: true, path: fallbackWritten, event };
+  }
+  return { written: false, path: null, event };
+}
+
+// craft-codebase/behavior-index.ts
+import { createHash as createHash4 } from "node:crypto";
+var hash = (text) => createHash4("sha256").update(text).digest("hex");
+var links = [
+  ["implements", /\b(?:implements|extends)\s+([\w$]+)/u],
+  ["injection", /\b(?:Autowired|Inject|Resource)\s+(?:(?:private|protected|public|final)\s+)*([\w$]+)/u],
+  ["relation", /\b(?:ForeignKey|ManyToOne|OneToMany|belongsTo|hasMany)\s*\(\s*([\w$]+)/u],
+  ["dynamic", /\b(?:getattr|invoke|Reflect|MethodByName|Class\.forName)\b/u]
+];
+function extract(file) {
+  const lines = file.content.split("\n");
+  const parsed = parseSourceStructure(file.path, file.content);
+  const definitions = [];
+  const relations = [];
+  let truncated = false;
+  for (const symbol of parsed.symbols) {
+    if (definitions.length >= 256) {
+      truncated = true;
+      break;
+    }
+    const { name, startLine: start, endLine: end, docStartLine } = symbol;
+    const header = lines.slice(docStartLine - 1, start).join(" ");
+    const route = /@(?:\w+\.)?(?:route|get|post|RequestMapping|GetMapping|PostMapping)\s*\(/iu.test(header);
+    const raw = lines[start - 1].split(`${name}(`)[1]?.split(")")[0];
+    const parameters = raw ? raw.split(",").slice(0, 32).map((p) => {
+      const names = p.trim().split(/[:=]/u)[0].trim().split(/\s+/u);
+      const field = parsed.language === "java" ? names[names.length - 1] : names[0];
+      return /^[a-zA-Z_$][\w$]{0,127}$/u.test(field) ? field : "";
+    }) : [];
+    const fingerprint = hash(lines.slice(start - 1, end).join("\n").replace(/\s+/gu, " "));
+    definitions.push({ name, start, end, route, fingerprint, parameters });
+  }
+  for (let i = 0; i < lines.length; i++) {
+    if (relations.length >= 256) {
+      truncated = true;
+      break;
+    }
+    const line = lines[i].trim();
+    const text = /^@(Autowired|Inject|Resource)$/u.test(line) ? `${line} ${lines[i + 1]}` : line;
+    for (const [kind, pattern] of links) {
+      const match = pattern.exec(text);
+      if (match) relations.push({ line: i + 1, target: match[1] ?? "", kind });
+    }
+  }
+  return { definitions, relations, truncated };
+}
+function behaviorIndex(db, files, target, limit) {
+  if (process.env.CRAFT_CB_GRAPH === "off") {
+    const report = { disabled: true, truncated: false };
+    return { byName: /* @__PURE__ */ new Map(), report };
+  }
+  db.exec("CREATE TABLE IF NOT EXISTS behavior_units (path TEXT PRIMARY KEY, digest TEXT, body TEXT, checksum TEXT)");
+  const load = db.prepare("SELECT body,checksum FROM behavior_units WHERE path=? AND digest=?");
+  const put = db.prepare("INSERT OR REPLACE INTO behavior_units(path,digest,body,checksum) VALUES(?,?,?,?)");
+  const byName = /* @__PURE__ */ new Map();
+  const related = [];
+  const paths = new Set(files.map((f) => f.path));
+  let parsed = 0;
+  let reused = 0;
+  let truncated = false;
+  let count = 0;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const { path: path8 } of db.prepare("SELECT path FROM behavior_units").all()) {
+      if (!paths.has(String(path8))) db.prepare("DELETE FROM behavior_units WHERE path=?").run(path8);
+    }
+    for (const file of files) {
+      if (!detectLanguage(file.path)) continue;
+      if (count >= 16e3 || file.content.length > 262144 || file.content.split("\n").some((line) => line.length > 4096)) {
+        truncated = true;
+        continue;
+      }
+      const row = load.get(file.path, file.digest);
+      let unit;
+      if (typeof row?.body === "string" && hash(row.body) === row.checksum) {
+        unit = JSON.parse(row.body);
+        reused++;
+      } else {
+        unit = extract(file);
+        const body = JSON.stringify(unit);
+        put.run(file.path, file.digest, body, hash(body));
+        parsed++;
+      }
+      truncated ||= unit.truncated;
+      for (const symbol of unit.definitions) {
+        const sites = byName.get(symbol.name) ?? [];
+        sites.push({ ...symbol, path: file.path });
+        byName.set(symbol.name, sites);
+        count++;
+      }
+      for (const link of unit.relations) {
+        if (link.target === target || !link.target && file.content.includes(target)) {
+          if (related.length <= limit) related.push({ ...link, path: file.path });
+        }
+      }
+    }
+    db.exec("COMMIT");
+  } finally {
+    if (db.isTransaction) db.exec("ROLLBACK");
+  }
+  const symbols = byName.get(target) ?? [];
+  const groups = /* @__PURE__ */ new Map();
+  for (const site of symbols) {
+    const locations = groups.get(site.fingerprint) ?? [];
+    if (locations.length < limit + 1) locations.push(`${site.path}:${site.start}`);
+    groups.set(site.fingerprint, locations);
+  }
+  const duplicates = [...groups.values()].filter((sites) => sites.length > 1).slice(0, limit);
+  return {
+    byName,
+    report: {
+      parsed,
+      reused,
+      truncated: truncated || related.length > limit || symbols.length > limit,
+      links: related.slice(0, limit),
+      duplicates,
+      symbols: symbols.slice(0, limit)
+    }
+  };
+}
+function parameterHops(files, byName, calls, limit) {
+  const unresolved = /* @__PURE__ */ new Set();
+  const hops = [];
+  const lines = /* @__PURE__ */ new Map();
+  let truncated = calls.length > limit;
+  for (const call of calls.slice(0, limit)) {
+    const sites = byName.get(call.name)?.filter((site2) => detectLanguage(site2.path) === detectLanguage(call.path));
+    if (sites?.length !== 1 || !sites[0].parameters[call.position]) {
+      unresolved.add(call.name);
+      continue;
+    }
+    const site = sites[0];
+    const parameter = site.parameters[call.position];
+    const source = lines.get(site.path) ?? files.find((f) => f.path === site.path).content.split("\n");
+    lines.set(site.path, source);
+    const sinks = [];
+    for (let i = site.start; i < Math.min(site.end, site.start + 512); i++) {
+      const match = /\b(save|insert|persist|update|write|send|publish|emit|enqueue)\s*\(([^)]*)\)/iu.exec(source[i]);
+      if (!match || !match[2].split(/[^\w$]+/u).includes(parameter)) continue;
+      const kind = /^(send|publish|emit|enqueue)$/iu.test(match[1]) ? "message" : "storage";
+      sinks.push({ line: i + 1, kind });
+      if (sinks.length === 10) {
+        truncated = true;
+        break;
+      }
+    }
+    truncated ||= site.end > site.start + 512;
+    const edge = { from: call.path, line: call.line, to: site.path, entry: site.start };
+    hops.push({ ...edge, parameter, sinks });
+  }
+  return { hops, unresolved: [...unresolved], truncated };
+}
+
+// craft-codebase/behavior.ts
+var configs = /* @__PURE__ */ new Set(["toml", "yaml", "yml"]);
+var supported = /* @__PURE__ */ new Set(["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "py", "go", "java", ...configs]);
+var testPath = /(?:Test\.java$|\.(?:test|spec)\.[tj]sx?$|(?:^|\/)test_.*\.py$|_test\.(?:py|go)$|(?:^|\/)(?:tests?|__tests__)\/)/iu;
+var identifiers = /[\w$]+(?:\.[\w$]+)*/gu;
+var declaration = /\b(?:function|def|func)\s+([\w$]+)|^\s*(?:(?:public|private|protected|static|final|async)\s+)*[\w<>]+\s+([\w$]+)\s*\([^)]*\)\s*\{/u;
+var stateChange = /([\w$.]+)\s*(={1,3})\s*(['"]?[\w$.:-]+['"]?)/u;
+var assignment = /([\w$.]+)\s*:?=(?!=|>)(.*)/u;
+var rules = [
+  ["guard", /\b(?:if|elif|switch|case|while)\b/u],
+  ["exception", /\b(?:throw|raise|panic)\b/u],
+  ["storage", /\b(?:save|insert|persist|update|write)\s*\(/iu],
+  ["message", /\b(?:send|publish|emit|enqueue)\s*\(/iu],
+  ["return", /\breturn\b/u],
+  ["dynamic", /\b(?:getattr|invoke|Reflect|MethodByName)\b/u]
+];
+function behavior(db, root, mode, target, limit = 50) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw Error("Invalid traversal limit");
+  if (!/^[\w$-]{1,128}(?:\.[\w$-]{1,128}){0,7}$/u.test(target)) throw Error("Expected a field or symbol");
+  const repo = repositoryFiles(root);
+  const { byName, report } = behaviorIndex(db, repo.files, target, limit);
+  const calls = [];
+  const unsupported = /* @__PURE__ */ new Set();
+  const tests = /* @__PURE__ */ new Set();
+  const events = [];
+  const nodes = /* @__PURE__ */ new Map();
+  const transitions = [];
+  let truncated = false;
+  for (const file of repo.files) {
+    if (!file.content.includes(target)) continue;
+    if (!supported.has(file.language)) {
+      unsupported.add(file.language);
+      continue;
+    }
+    const aliases = /* @__PURE__ */ new Map();
+    let from;
+    let guardLine;
+    let inFunction = false;
+    let line = 0;
+    for (const raw of file.content.matchAll(/[^\n]*\n|[^\n]+$/gu)) {
+      line++;
+      if (raw[0].length > 4096) {
+        truncated = true;
+        aliases.clear();
+        continue;
+      }
+      const source = raw[0].trim();
+      if (/^(?:\/\/|#|\/\*|\*)/u.test(source)) continue;
+      const entry = declaration.exec(source);
+      if (entry) {
+        aliases.clear();
+        guardLine = void 0;
+        from = void 0;
+        inFunction = mode === "flow" && (entry[1] || entry[2]) === target;
+      }
+      const assign = assignment.exec(source);
+      const tokens = source.match(identifiers) ?? [];
+      const direct = tokens.some((token) => token === target || token.endsWith(`.${target}`)) || mode === "config-impact" && source.split(/[:=]/u, 1)[0].trim() === target;
+      const rhs = assign ? assign[2].match(identifiers) ?? [] : tokens;
+      const origin = rhs.map((token) => aliases.get(token)).find((value) => value !== void 0);
+      if (assign) aliases.delete(assign[1]);
+      const rule = rules.find(([, regex]) => regex.test(source))?.[0];
+      if (!direct && !origin && !(inFunction && rule)) continue;
+      if (events.length >= limit) {
+        truncated = true;
+        break;
+      }
+      const originLine = direct ? line : origin ?? line;
+      if (assign && mode === "dataflow" && (origin || rhs.some((token) => token === target || token.endsWith(`.${target}`)))) {
+        aliases.set(assign[1], originLine);
+      }
+      if (mode === "dataflow") {
+        for (const match of source.matchAll(/([\w$]+)\s*\(([^()]*)\)/gu)) {
+          const position = match[2].split(",").findIndex((arg) => {
+            const name = arg.trim();
+            return name === target || name.endsWith(`.${target}`) || aliases.has(name);
+          });
+          if (position >= 0 && calls.length <= limit) {
+            calls.push({ path: file.path, line, name: match[1], position });
+          }
+        }
+      }
+      if (rule === "guard") guardLine = line;
+      let kind = rule ?? "reference";
+      if (entry) kind = "entry";
+      else if (configs.has(file.language)) kind = "configuration";
+      else if (assign && !rule) kind = mode === "state" ? "transition" : "transform";
+      if (mode === "state") {
+        const change = stateChange.exec(source);
+        if (change && (change[1] === target || change[1].endsWith(`.${target}`))) {
+          const key = `${change[1]}:${change[3]}`;
+          const value = nodes.get(key) ?? nodes.size + 1;
+          nodes.set(key, value);
+          if (change[2] === "=") transitions.push({ path: file.path, line, from, to: value });
+          else from = value;
+        }
+      }
+      if (testPath.test(file.path)) tests.add(file.path);
+      events.push({ path: file.path, line, kind, originLine, guardLine });
+    }
+  }
+  const edges = parameterHops(repo.files, byName, calls, limit);
+  return {
+    transitions,
+    graph: { ...report, ...edges, truncated: report.truncated || edges.truncated },
+    status: events.length ? "partial" : "unresolved",
+    confidence: "lexical-candidate",
+    events,
+    tests: [...tests],
+    unsupported: [...unsupported],
+    truncated,
+    state: repo.state,
+    omitted: repo.omitted
+  };
+}
+
+// craft-codebase/structural-index.ts
+import { execFileSync as execFileSync5 } from "node:child_process";
+import { createHash as createHash5 } from "node:crypto";
+import fs3 from "node:fs";
+import path4 from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+// ../craft-common/craft-common-base/dist/compact-output.js
+var DEFAULT_MAX_IMPACT_ITEMS = 15;
+var HARD_MAX_IMPACT_ITEMS = 20;
+var DEFAULT_MAX_OUTPUT_LINES = 150;
+function formatPipeLine(location, kind, detail) {
+  const cleanDetail = detail.replace(/\s+/gu, " ").trim();
+  return `${location.trim()} | ${kind.trim()} | ${cleanDetail}`;
+}
+function directoryBucket(filePath, depth) {
+  const normalized = filePath.replace(/\\/gu, "/").replace(/^\.\//u, "");
+  const parts = normalized.split("/").filter(Boolean);
+  if (parts.length <= 1)
+    return "./";
+  const dirParts = parts.slice(0, Math.min(depth, parts.length - 1));
+  return `${dirParts.join("/")}/`;
+}
+function formatBoundedList(items, options = {}) {
+  const rawMax = options.maxItems ?? DEFAULT_MAX_IMPACT_ITEMS;
+  const maxItems = Math.max(1, Math.min(HARD_MAX_IMPACT_ITEMS, rawMax));
+  const dirDepth = Math.max(1, options.dirDepth ?? 1);
+  if (items.length <= maxItems) {
+    return { lines: items.map((item) => item.line), total: items.length, truncated: false, summary: null };
+  }
+  const counts = /* @__PURE__ */ new Map();
+  for (const item of items) {
+    const bucket = directoryBucket(item.path, dirDepth);
+    counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
+  }
+  const breakdown = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([dir, count]) => `${dir} (${count})`).join(", ");
+  const summary = `\u5171 ${items.length} \u5904\uFF1A${breakdown}`;
+  return {
+    lines: [...items.slice(0, maxItems).map((item) => item.line), summary],
+    total: items.length,
+    truncated: true,
+    summary
+  };
+}
+function capOutputLines(lines, maxLines = DEFAULT_MAX_OUTPUT_LINES) {
+  const limit = Math.max(1, maxLines);
+  if (lines.length <= limit)
+    return [...lines];
+  const kept = lines.slice(0, Math.max(1, limit - 1));
+  kept.push(`... truncated ${lines.length - kept.length} lines (limit ${limit})`);
+  return kept;
+}
+
 // craft-codebase/structural-index.ts
 var DEFAULT_EXCLUDES = /* @__PURE__ */ new Set([
   ".git",
@@ -1598,6 +1986,9 @@ var StructuralCodebaseIndex = class {
       this.#db.exec("ALTER TABLE files ADD COLUMN imports_indexed INTEGER NOT NULL DEFAULT 0");
     }
   }
+  behavior(mode, target, limit) {
+    return behavior(this.#db, this.repoRoot, mode, target, limit);
+  }
   close() {
     try {
       this.#db.exec("PRAGMA wal_checkpoint(PASSIVE);");
@@ -1655,7 +2046,7 @@ var StructuralCodebaseIndex = class {
           continue;
         }
         const content = fs3.readFileSync(full, "utf8");
-        const sha = createHash4("sha256").update(content, "utf8").digest("hex");
+        const sha = createHash5("sha256").update(content, "utf8").digest("hex");
         const language = detectLanguage(rel);
         if (existing && existing.imports_indexed === 1 && existing.sha256 === sha) {
           upsertFile.run(rel, language, st.mtimeMs, st.size, sha);
@@ -1883,7 +2274,7 @@ var StructuralCodebaseIndex = class {
     };
   }
   readGitText(args) {
-    return execFileSync4("git", [...args], {
+    return execFileSync5("git", [...args], {
       cwd: this.repoRoot,
       encoding: "utf8",
       stdio: ["pipe", "pipe", "pipe"]
@@ -2752,7 +3143,7 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
   if (opts.help) {
     return {
       exitCode: 0,
-      output: "Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|architecture> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]"
+      output: "Usage: craft-cb <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|config-impact|architecture> [target] [scope] [--root DIR] [--max N] [--lsp] [--json]"
     };
   }
   const cmd = opts.positional[0];
@@ -2767,10 +3158,11 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
         const report = compareContract(opts.root, target, opts.baseRef, opts.positional.slice(2), opts.maxItems);
         return { exitCode: 0, output: JSON.stringify(report) };
       }
-      const reports = [opts.root, ...opts.positional.slice(2)].map((root) => ({
-        root: path7.resolve(root),
-        result: inspectProject(root, cmd, target, opts.maxItems)
-      }));
+      const reports = [opts.root, ...opts.positional.slice(2)].map((root) => {
+        const result = inspectProject(root, cmd, target, opts.maxItems);
+        const evolution = cmd === "history" && opts.json && Array.isArray(result) ? symbolHistory(root, target, result) : void 0;
+        return { root: path7.resolve(root), result, evolution };
+      });
       return { exitCode: 0, output: JSON.stringify(reports, null, 2) };
     } catch (error) {
       return { exitCode: 1, output: error.message };
@@ -2791,7 +3183,7 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
     return { exitCode: 0, output };
   }
   if (!cmd || !target) {
-    return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|architecture> and <target>" };
+    return { exitCode: 2, output: "craft-cb: requires <outline|symbol|read|impact|deps|diff-impact|hotspots|profile|onboard|field|map|history|contracts|tests|flow|dataflow|state|config-impact|architecture> and <target>" };
   }
   const started = performance.now();
   const index = new StructuralCodebaseIndex(opts.root);
@@ -2848,6 +3240,15 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
         metrics: { lang: detectLanguage(filePart) ?? "unknown", output_lines: lines.length, output_chars: output.length }
       });
       return { exitCode: 0, output };
+    }
+    if (["dataflow", "state", "config-impact"].includes(cmd)) {
+      const report = index.behavior(cmd, target, opts.maxItems);
+      return { exitCode: 0, output: JSON.stringify(report) };
+    }
+    if (cmd === "flow" && /^[\w$]+$/u.test(target)) {
+      const callers = index.callers(target, false, opts.maxItems);
+      const report = index.behavior(cmd, target, opts.maxItems);
+      return { exitCode: 0, output: JSON.stringify({ ...callers, behavior: report }) };
     }
     if (cmd === "tests" || cmd === "flow") {
       return { exitCode: 0, output: JSON.stringify(index.callers(target, cmd === "tests", opts.maxItems)) };

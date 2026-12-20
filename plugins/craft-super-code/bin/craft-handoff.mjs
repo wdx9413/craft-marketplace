@@ -882,9 +882,12 @@ import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { createHash as createHash4 } from "node:crypto";
 import fs6 from "node:fs";
 import path6 from "node:path";
+function taskHash(root, taskId, group) {
+  const scope = group?.trim() ? ["group", group, taskId] : [path6.resolve(root), taskId];
+  return createHash4("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+}
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash5 } from "node:crypto";
 import fs7 from "node:fs";
 import os2 from "node:os";
 import path7 from "node:path";
@@ -962,7 +965,7 @@ function recordTrace(input, options = {}) {
     repo: repoRoot ? path7.basename(path7.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: repoRoot && env.SC_TASK_ID && !input.metrics?.task_hash ? { ...input.metrics, task_hash: createHash5("sha256").update(JSON.stringify([path7.resolve(repoRoot), env.SC_TASK_ID])).digest("hex").slice(0, 24) } : input.metrics ?? {}
+    metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
   };
   const day = formatDayUtc(now2);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
