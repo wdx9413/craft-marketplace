@@ -736,9 +736,12 @@ function opaqueAttachments(payload) {
   let remaining = 4096;
   function inspect(value, depth) {
     if (--remaining < 0 || depth > 24) return true;
+    if (typeof value === "string") return /\bdata:(?:(?:image|audio|video)\/|application\/(?:pdf|octet-stream)|[^,\s]{0,128};base64,)/iu.test(value);
     if (!value || typeof value !== "object") return false;
     const envelope = value;
     if (typeof envelope.type === "string" && /^(?:(?:input|output)_)?(?:image|audio|video|document|file|image_url|base64)$/iu.test(envelope.type) && ["data", "source", "url", "file_id", "file_url", "image_url", "bytes"].some((key) => key in envelope)) return true;
+    const mime = envelope.mimeType ?? envelope.mime_type;
+    if (typeof mime === "string" && /^(?:(?:audio|video|image)\/|application\/(?:pdf|octet-stream))/iu.test(mime) && ["bytes", "data", "blob", "base64"].some((key) => key in envelope)) return true;
     if ("blob" in envelope && ("mimeType" in envelope || "uri" in envelope)) return true;
     for (const key of Object.keys(envelope)) {
       const child = envelope[key];
@@ -833,7 +836,7 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
   if (event === "PostToolUseFailure") {
     if (typeof input.error === "string" && !opaqueAttachments(input)) {
       const scan = new Sanitizer(rules, () => "");
-      scan.text(input.error);
+      scan.value(input);
       if (!scan.count) return {};
     }
     return { continue: false, stopReason: "craft-datasec\uFF1A\u5DE5\u5177\u9519\u8BEF\u53EF\u80FD\u5305\u542B\u654F\u611F\u5185\u5BB9\uFF0C\u8BF7\u5728\u672C\u5730\u68C0\u67E5\u3002" };
@@ -1032,6 +1035,16 @@ function readPauseState(root, nowMs = Date.now()) {
 
 // craft-datasec/command-output.ts
 import { spawnSync } from "node:child_process";
+function inspectStructured(raw, scan) {
+  function decode(text, depth) {
+    if (!/^\s*[[{"]/u.test(text)) return text;
+    if (depth > 4) throw Error("Nested encoding limit");
+    return JSON.parse(text, (_, value) => typeof value === "string" ? decode(value, depth + 1) : value);
+  }
+  const content = decode(raw, 0);
+  if (opaqueAttachments({ content })) throw new Error("Opaque content");
+  scan.value(content);
+}
 function protectCommand(argv, rules) {
   let exitCode = 2;
   try {
@@ -1050,6 +1063,13 @@ function protectCommand(argv, rules) {
       if (bytes.includes(0)) throw new Error("Binary output");
       const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       scan.text(text);
+      if (/^\s*(?:\{|\[\s*(?:[{"[]|$)|")/u.test(text)) inspectStructured(text, scan);
+      else {
+        if (opaqueAttachments({ content: text })) throw new Error("Opaque output");
+        for (const line of text.split("\n")) {
+          if (/^\s*\{/u.test(line)) inspectStructured(line, scan);
+        }
+      }
       return text;
     };
     const stdout = decode(child.stdout);
@@ -1185,12 +1205,6 @@ function runDataSecCli(args, raw, env = process.env) {
   const root = env.CRAFT_DATASEC_DIR ?? join4(homedir(), ".craft-datasec");
   const mode = resolveMode(env);
   if (cmd === "flow") {
-    let decode2 = function(text, depth) {
-      if (!/^\s*[[{"]/u.test(text)) return text;
-      if (depth > 4) throw Error("Nested encoding limit");
-      return JSON.parse(text, (_, value) => typeof value === "string" ? decode2(value, depth + 1) : value);
-    };
-    var decode = decode2;
     const target = args[1];
     const targets = ["input", "arguments", "success", "failure", "timeout", "attachment", "temporary", "memory", "report"];
     if (!targets.includes(target) || raw.includes("\0")) return { exitCode: 2, stderr: "Unsupported target or input\n" };
@@ -1201,8 +1215,8 @@ function runDataSecCli(args, raw, env = process.env) {
       if (args.length > 2) raw = localText(["flow", ...args.slice(2)], BINARY_EXT);
       scan.text(raw);
       if (args[3]?.endsWith(".jsonl")) {
-        for (const line of raw.split("\n")) structured.value(decode2(line, 0));
-      } else structured.value(decode2(raw, 0));
+        for (const line of raw.split("\n")) inspectStructured(line, structured);
+      } else inspectStructured(raw, structured);
     } catch {
       return { exitCode: 2, stderr: "Incomplete structured inspection\n" };
     }

@@ -1911,26 +1911,60 @@ function recordAcceptance(root, taskId, rows) {
   row.firstAcceptance ??= rows.every((item) => item.result === "pass");
   save();
 }
-function measureUsage(root, taskId, file, host) {
+function readEvidence(root, file, limit) {
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs10.constants;
+  const fd = fs10.openSync(safePath(root, file), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    const stat3 = fs10.fstatSync(fd);
+    requireInput(stat3.isFile() && stat3.size <= limit, "Expected bounded usage evidence");
+    const bytes = Buffer.alloc(stat3.size + 1);
+    const size = fs10.readSync(fd, bytes);
+    requireInput(size === stat3.size, "Incomplete usage evidence");
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
+  } finally {
+    fs10.closeSync(fd);
+  }
+}
+function measureUsage(root, taskId, file, host, links) {
   const { row, save } = sample(root, taskId);
-  const source = safePath(root, file);
-  const stat3 = fs10.lstatSync(source);
-  requireInput(row.attempts && stat3.isFile() && stat3.size <= 8388608 && ["claude", "codex", "antigravity"].includes(host), "Expected a verified task and a bounded host transcript");
-  const content = fs10.readFileSync(source, "utf8");
-  const lines = content.split(/\r?\n/u);
-  let records;
-  if (host === "claude") records = dedupeClaude(parseClaudeLines(lines).usage);
-  else if (host === "codex") records = dedupeCodex(parseCodexLines(lines).usage);
-  else records = parseAntigravityLines(lines).usage;
-  const report2 = reconcileTask(taskId, records, [], loadPricingTable(), process.env.CRAFT_PRICING_HISTORY);
+  requireInput(row.attempts && ["claude", "codex", "antigravity"].includes(host), "Expected verified task and host");
+  let content;
+  let report2;
+  try {
+    content = readEvidence(root, file, 8388608);
+    const lines = content.split(/\r?\n/u);
+    const parse2 = {
+      claude: parseClaudeLines,
+      codex: parseCodexLines,
+      antigravity: parseAntigravityLines
+    }[host];
+    let records = parse2(lines).usage;
+    let ledger = [];
+    if (links) {
+      ledger = JSON.parse(readEvidence(root, links, 1048576));
+      requireInput(ledger?.closed === true, "Expected closed request list");
+      for (const line of lines) if (line.trim()) JSON.parse(line);
+      records = records.map((record) => ({ ...record, host }));
+    } else if (host === "claude") records = dedupeClaude(records);
+    else if (host === "codex") records = dedupeCodex(records);
+    const history = process.env.CRAFT_PRICING_HISTORY;
+    report2 = reconcileTask(taskId, records, ledger, loadPricingTable(), history);
+  } catch {
+    requireInput(false, "Invalid usage evidence, request list or pricing history");
+  }
   requireInput(report2.matched && Object.values(report2.tokens).some(Number.isSafeInteger), "No attributed usage for this task");
-  row.usage = { host, digest: digest(content), tokens: report2.tokens, matched: report2.matched, coverage: report2.coverage, billing: report2.billing, reworkTokens: report2.reworkTokens };
+  const evidence = links ? JSON.stringify([digest(content), report2.billing.billDigest]) : content;
+  const { tokens, matched, coverage, billing, reworkTokens } = report2;
+  delete row.tokens;
+  delete row.source;
+  row.usage = { host, digest: digest(evidence), tokens, matched, coverage, billing, reworkTokens };
   save();
   return row;
 }
 function measure(root, taskId, tokens, source) {
   const { row, save } = sample(root, taskId);
   requireInput(row.attempts && Number.isSafeInteger(tokens) && tokens >= 0 && ["codex", "claude", "antigravity"].includes(source), "Need verification and measured task tokens with host");
+  delete row.usage;
   row.tokens = tokens;
   row.source = source;
   save();
@@ -1946,7 +1980,7 @@ function metrics(root, useId) {
       if (useId && !row.uses.includes(digest(useId))) continue;
       let use = row.recalled ? "recalled" : "unrecorded";
       if (row.uses.length) use = "used";
-      const host = row.source || "unknown";
+      const host = row.usage?.host ?? row.source ?? "unknown";
       const mode = ["manual", "auto"].includes(row.mode) ? row.mode : "unknown";
       const key = [mode, host, use].join("/");
       const bucket = groups.get(key) || { mode, host, use, tasks: 0, passed: 0, firstPass: 0, retries: 0, measured: 0, tokens: 0 };
@@ -1958,9 +1992,14 @@ function metrics(root, useId) {
       bucket.passed += Number(row.passed);
       bucket.firstPass += Number(row.firstPass);
       bucket.retries += row.failures - Number(!row.passed);
-      if (row.tokens !== void 0) {
+      let { tokens } = row;
+      if (row.usage) {
+        const { coverage, tokens: usage2 } = row.usage;
+        tokens = coverage === "complete" ? usage2.input_tokens + usage2.output_tokens : void 0;
+      }
+      if (Number.isSafeInteger(tokens)) {
         bucket.measured++;
-        bucket.tokens += row.tokens;
+        bucket.tokens += tokens;
       }
       groups.set(key, bucket);
     }
@@ -2818,8 +2857,9 @@ function suggestedTests(root, file) {
     return { advisory: true, unavailable: true };
   }
 }
-runTool("delivery", ["impact", "file", "before", "item", "usage", "actor", "data", "tokens", "host", "ctx-use-id"], [], ({ root, opts, args: [cmd] }) => {
-  if (opts.help) return { text: "Usage: craft-delivery replay|requirements|joint|map|qa|retire|observe|status|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE] [--host HOST] [--root DIR --task-id ID --json]" };
+runTool("delivery", ["impact", "file", "before", "item", "usage", "links", "actor", "data", "tokens", "host", "ctx-use-id"], [], ({ root, opts, args: [cmd] }) => {
+  if (opts.help) return { text: "Usage: craft-delivery replay|requirements|joint|map|qa|retire|observe|status|measure|metrics|checkpoint|export|import [--file PATH] [--impact REPORT] [--actor SESSION --data JSON] [--ctx-use-id ID] [--tokens N | --usage FILE [--links FILE]] [--host HOST] [--root DIR --task-id ID --json]" };
+  if (opts.links !== void 0) requireInput(cmd === "measure" && opts.usage && opts.links, "Expected measure --usage FILE --links FILE");
   if (cmd === "replay") return replay(report(root, opts.before), report(root, opts.file), opts.item);
   if (cmd === "requirements") return requirements(report(root, opts.file), opts.before && report(root, opts.before));
   if (cmd === "joint") return joint(root, JSON.parse(opts.data || "null"));
@@ -2827,7 +2867,7 @@ runTool("delivery", ["impact", "file", "before", "item", "usage", "actor", "data
   const taskId = opts["task-id"] || process.env.SC_TASK_ID || readTaskState(root).taskId;
   if (cmd === "checkpoint") return checkpoint(root, taskId, opts);
   if (cmd === "export" || cmd === "import") return transfer(root, taskId, opts.file, cmd);
-  if (cmd === "measure" && opts.usage) return measureUsage(root, taskId, opts.usage, opts.host);
+  if (cmd === "measure" && opts.usage) return measureUsage(root, taskId, opts.usage, opts.host, opts.links);
   if (cmd === "measure") return measure(root, taskId, Number(opts.tokens || "invalid"), opts.host);
   const scan = scanRepoAntiGaming(root);
   requireInput(!scan.error, "Cannot inspect Git diff");

@@ -612,9 +612,10 @@ function consumerBindings(entry, affected, after, removed, limit) {
       const field = /^\s*(\w+)\s*:\s*(\w+)(\s*\|\s*None)?(?:\s*=\s*Field\(alias=["']([\w-]+)["']\))?\s*$/u.exec(raw);
       if (field) match = ["", field[1], field[3], field[2], field[4]];
     } else if (go) {
-      match = /^\s*(\w+)\s+(\w+)\s+`json:"(\w+)(,omitempty)?"`/u.exec(raw);
+      match = /^\s*(\w+)\s+(\w+)\s+`json:"([\w-]+)(,omitempty)?"`/u.exec(raw);
     } else {
-      match = /^\s*(\w+)(\??)\s*:\s*(\w+)\s*[,;]?\s*$/u.exec(raw);
+      const property = raw.replace(/^\s*(["'])([\w-]+)\1(?=\??\s*:)/u, "$2");
+      match = /^\s*([\w-]+)(\??)\s*:\s*(\w+)\s*[,;]?\s*$/u.exec(property);
     }
     if (!match) continue;
     const wire = go ? match[3] : match[4] || match[1];
@@ -983,6 +984,9 @@ function compareContract(root, file, base, peers, limit = 50) {
       for (const entry of files.files) {
         const names = /* @__PURE__ */ new Set();
         for (const token of entry.content.matchAll(/\w+/g)) if (affected.has(token[0])) names.add(token[0]);
+        for (const [, , wire] of entry.content.matchAll(/(["'])(\w+(?:-\w+)+)(?:,omitempty)?\1/gu)) {
+          if (affected.has(wire)) names.add(wire);
+        }
         if (names.size > limit) truncated = true;
         if (names.size) {
           const bindings = matches.length < limit ? consumerBindings(entry, affected, after, removed, limit) : [];

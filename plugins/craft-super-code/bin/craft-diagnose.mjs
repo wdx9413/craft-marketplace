@@ -259,11 +259,19 @@ var durations = /* @__PURE__ */ new Set([
   "http.server.duration",
   "http.client.duration"
 ]);
+function deployment(attributes) {
+  const tags = attributes.filter((attr) => ["deployment.environment.name", "deployment.environment"].includes(attr.key));
+  const names = new Set(tags.map((attr) => attr.value.stringValue));
+  if (names.size > 1 || tags.some(({ value }) => typeof value.stringValue !== "string" || !value.stringValue.trim())) {
+    throw new Error("Invalid deployment environment");
+  }
+  return tags[0]?.value.stringValue;
+}
 function metricLinks(input, lookup) {
   if (input.status) return { status: input.status };
   const result = { linked: 0, unmatched: 0, unsupported: 0, invalid: 0, duplicates: 0, links: [] };
   const seen = /* @__PURE__ */ new Set();
-  function collect(metric, service) {
+  function collect(metric, service, environment2) {
     const series = metric.histogram ?? metric.exponentialHistogram ?? metric.gauge;
     if (!durations.has(metric.name) || !["s", "ms"].includes(metric.unit) || !Array.isArray(series?.dataPoints)) {
       result.unsupported++;
@@ -283,7 +291,7 @@ function metricLinks(input, lookup) {
           result.invalid++;
           continue;
         }
-        const link = lookup(traceId, spanId, service, BigInt(timeUnixNano));
+        const link = lookup(traceId, spanId, service, BigInt(timeUnixNano), environment2);
         if (!link) {
           result.unmatched++;
           continue;
@@ -302,8 +310,9 @@ function metricLinks(input, lookup) {
   try {
     for (const group of JSON.parse(input.text).resourceMetrics) {
       const service = group.resource.attributes.find((attr) => attr.key === "service.name").value.stringValue;
+      const environment2 = deployment(group.resource.attributes);
       for (const scope of group.scopeMetrics) {
-        for (const metric of scope.metrics) collect(metric, service);
+        for (const metric of scope.metrics) collect(metric, service, environment2);
       }
     }
   } catch {
@@ -319,16 +328,20 @@ import { createHash as createHash2 } from "node:crypto";
 function reference(...values) {
   return createHash2("sha256").update(JSON.stringify(values)).digest("hex").slice(0, 24);
 }
-function span(service, raw) {
+function scopedTrace(traceId, environment2) {
+  return environment2 === void 0 ? traceId : [environment2, traceId];
+}
+function span(service, raw, environment2) {
   const { traceId, spanId, parentSpanId, startTimeUnixNano, endTimeUnixNano } = raw;
   if (![traceId, spanId].every((id) => typeof id === "string" && id.trim()) || ![startTimeUnixNano, endTimeUnixNano].every((n) => typeof n === "string" && /^\d{1,20}$/u.test(n))) return null;
+  const scope = scopedTrace(traceId, environment2);
   const duration = BigInt(endTimeUnixNano) - BigInt(startTimeUnixNano);
   if (duration < 0n || parentSpanId === spanId) return null;
   const status = /* @__PURE__ */ new Map([[1, "success"], [2, "failure"], ["STATUS_CODE_OK", "success"], ["STATUS_CODE_ERROR", "failure"]]);
   return {
-    trace: reference(traceId),
-    span: reference(traceId, spanId),
-    parent: parentSpanId ? reference(traceId, parentSpanId) : null,
+    trace: reference(scope),
+    span: reference(scope, spanId),
+    parent: parentSpanId ? reference(scope, parentSpanId) : null,
     service: reference(service),
     startMs: Number(BigInt(startTimeUnixNano) / 1000000n),
     durationMs: Number(duration) / 1e6,
@@ -347,10 +360,11 @@ function spans(input, evidence) {
   try {
     for (const resource of JSON.parse(input.text).resourceSpans) {
       const service = resource.resource.attributes.find((a) => a.key === "service.name").value.stringValue;
+      const environment2 = deployment(resource.resource.attributes);
       for (const scope of resource.scopeSpans) {
         for (const raw of scope.spans) {
           if (++seen > 5e3) return { status: "truncated", code: 3 };
-          const item = span(service, raw);
+          const item = span(service, raw, environment2);
           if (!item) {
             invalid++;
             continue;
@@ -386,8 +400,8 @@ function spans(input, evidence) {
   let metrics;
   let code;
   if (evidence) {
-    metrics = metricLinks(evidence, (traceId, spanId, service, time) => {
-      const entry = index.get(reference(traceId, spanId));
+    metrics = metricLinks(evidence, (traceId, spanId, service, time, environment2) => {
+      const entry = index.get(reference(scopedTrace(traceId, environment2), spanId));
       if (!service || !entry || entry.service !== reference(service)) return null;
       const [start, end] = windows.get(entry.span);
       if (time < start || time > end) return null;
@@ -415,11 +429,18 @@ function spans(input, evidence) {
 
 // craft-super-code/scripts/lib/runtime.mjs
 import fs4 from "node:fs";
+import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { createHash as createHash3 } from "node:crypto";
 var limit = 1024 * 1024;
 var causes = /* @__PURE__ */ new Set(["timeout", "connection", "permission", "validation", "exception"]);
 var fingerprint = (text) => createHash3("sha256").update(text).digest("hex").slice(0, 16);
+function decode(data) {
+  return isUtf8(data) ? { text: data.toString("utf8") } : { status: "invalid" };
+}
+function validRevision(value) {
+  return value === void 0 || typeof value === "string" && value.length > 0 && value.trim() === value;
+}
 function read(root, file) {
   if (file === void 0) {
     const result = spawnSync(
@@ -428,7 +449,7 @@ function read(root, file) {
       { stdio: ["inherit", "pipe", "ignore"], timeout: 3e3, maxBuffer: limit }
     );
     if (result.status !== 0) return { status: result.error?.code === "ENOBUFS" ? "truncated" : "failed" };
-    return { text: result.stdout.toString() };
+    return decode(result.stdout);
   }
   const target = safePath(root, file);
   requireInput(fs4.lstatSync(target, { throwIfNoEntry: false })?.isFile() !== false, "Expected a regular file");
@@ -441,7 +462,7 @@ function read(root, file) {
       if (!n) break;
       size += n;
     }
-    return size > limit ? { status: "truncated" } : { text: data.toString("utf8", 0, size) };
+    return size > limit ? { status: "truncated" } : decode(data.subarray(0, size));
   } finally {
     fs4.closeSync(fd);
   }
@@ -466,21 +487,23 @@ function sample(root, file, opts, scrub2) {
       invalid++;
       continue;
     }
-    if (typeof row?.id !== "string" || !row.id.trim() || !["success", "failure", "unknown"].includes(row.outcome)) {
+    if (typeof row?.id !== "string" || !row.id.trim() || !validRevision(row.revision) || Object.hasOwn(row, "environment") && (typeof row.environment !== "string" || !row.environment.trim()) || !["success", "failure", "unknown"].includes(row.outcome)) {
       invalid++;
       continue;
     }
     const value = {
       outcome: row.outcome,
       cause: row.outcome === "failure" && causes.has(row.cause) ? row.cause : "unknown",
-      service: typeof row.service === "string" ? fingerprint(row.service) : null,
-      revision: typeof row.revision === "string" ? fingerprint(row.revision) : null,
+      environment: row.environment ? fingerprint(row.environment) : null,
+      service: typeof row.service === "string" && row.service.trim() ? fingerprint(row.service) : null,
+      revision: row.revision ? fingerprint(row.revision) : null,
       location: location(root, row, scrub2)
     };
-    if (rows.has(row.id)) {
+    const key = JSON.stringify([value.environment, value.service, row.id]);
+    if (rows.has(key)) {
       duplicates++;
-      if (JSON.stringify(rows.get(row.id)) !== JSON.stringify(value)) rows.set(row.id, { outcome: "unknown", cause: "conflict" });
-    } else rows.set(row.id, value);
+      if (JSON.stringify(rows.get(key)) !== JSON.stringify(value)) rows.set(key, { outcome: "unknown", cause: "conflict" });
+    } else rows.set(key, value);
     if (rows.size > 5e3) return { status: "truncated" };
   }
   const total = Number(opts.total ?? rows.size);
@@ -531,6 +554,7 @@ function local(root, opts) {
 }
 function runtime(root, action, opts, scrub2) {
   requireInput(process.env.SC_RUNTIME !== "off", "Runtime disabled");
+  requireInput(validRevision(opts.revision) && validRevision(opts["before-revision"]), "Invalid revision");
   if (action === "replay") return replayHealth(opts);
   if (["http", "container", "port"].includes(action)) return probe(action, opts);
   requireInput(action === "trace" || action === "local" || action === "observe" || action === "compare" && opts.before && opts.log, "Expected local, observe or compare --before FILE --log FILE");
@@ -540,7 +564,7 @@ function runtime(root, action, opts, scrub2) {
     const { rows, ...current } = sample(root, opts.log, opts, scrub2);
     if (!rows) return { ...current, code: 3 };
     if (action === "observe") return current;
-    const { rows: previous, ...before } = sample(root, opts.before, opts, scrub2);
+    const { rows: previous, ...before } = sample(root, opts.before, { ...opts, revision: opts["before-revision"] }, scrub2);
     if (!previous) return { before, current, code: 3 };
     let paired = 0;
     let recovered = 0;
@@ -555,7 +579,8 @@ function runtime(root, action, opts, scrub2) {
       }
     }
     const comparable = before.status === "observed" && current.status === "observed" && paired === rows.size && paired === previous.size;
-    return { before, current, paired, recovered, regressed, comparable };
+    const verifiedRecovery = comparable && recovered > 0 && !current.outcomes.failure && before.revision === "match" && current.revision === "match" && opts["before-revision"] !== opts.revision && [...rows.values()].every((row) => row.environment && row.service);
+    return { before, current, paired, recovered, regressed, comparable, verifiedRecovery };
   } catch (error) {
     if (error.exitCode) throw error;
     const status = error.code === "EACCES" ? "denied" : "failed";
@@ -1125,7 +1150,7 @@ function environment(root) {
 }
 runTool("diagnose", ["log", "pid", "before-port", "before-revision", "port", "path", "container", "timeout-ms", "before", "total", "revision", "text", "id", "evidence", "error"], [], ({ root, args, opts }) => {
   const [cmd, action] = args;
-  if (opts.help) return { text: "craft-diagnose env | runtime local [--pid PID] | runtime observe [--log FILE] [--revision SHA] [--total N] | runtime compare --before FILE --log FILE | runtime replay --before-port A --before-revision OLD --port B --revision NEW | runtime trace [--log FILE] | runtime http|port --port N [--path /health] | runtime container --container ID | analyze [--log FILE] | hypothesis add|list|confirm|reject|clear --task-id ID" };
+  if (opts.help) return { text: "craft-diagnose env | runtime local [--pid PID] | runtime observe [--log FILE] [--revision SHA] [--total N] | runtime compare --before FILE --log FILE [--before-revision OLD --revision NEW] | runtime replay --before-port A --before-revision OLD --port B --revision NEW | runtime trace [--log FILE] | runtime http|port --port N [--path /health] | runtime container --container ID | analyze [--log FILE] | hypothesis add|list|confirm|reject|clear --task-id ID" };
   if (cmd === "env") return environment(root);
   if (cmd === "runtime") return runtime(root, action, opts, scrub);
   const taskId = opts["task-id"] || readTaskState(root).taskId;
