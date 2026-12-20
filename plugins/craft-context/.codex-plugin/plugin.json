@@ -12,6 +12,10 @@
     {
       "name": "craft-ctx",
       "path": "./bin/craft-ctx.mjs"
+    },
+    {
+      "name": "craft-context-advice",
+      "path": "./bin/craft-context-advice.mjs"
     }
   ],
   "interface": {

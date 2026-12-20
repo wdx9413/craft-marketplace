@@ -12,6 +12,10 @@
     {
       "name": "craft-slim",
       "path": "./bin/craft-slim.mjs"
+    },
+    {
+      "name": "craft-slim-advice",
+      "path": "./bin/craft-slim-advice.mjs"
     }
   ],
   "interface": {

@@ -12,6 +12,10 @@
     {
       "name": "craft-datasec-hook",
       "path": "./bin/hook.mjs"
+    },
+    {
+      "name": "craft-datasec-advice",
+      "path": "./bin/craft-datasec-advice.mjs"
     }
   ],
   "interface": {

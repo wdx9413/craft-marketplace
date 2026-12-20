@@ -25,3 +25,4 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
 - `hotspots [--root DIR] [--max N] [--json]` — scan recent git churn + symbol density to highlight shallow-module deepening candidates alongside `GLOSSARY.md` / `docs/adr/`.
 
 检查插件健康时运行 node ../../bin/craft-doctor.mjs all。配置检查不能证明宿主实际执行。设置 SC_TASK_ID 后从工作区运行同一命令查看任务联动摘要。外部统计仅用于参考，不能批准操作或替代验证。
+任务有相关证据时按 references/advice.md 使用 node ../../bin/craft-codebase-advice.mjs，仅读取标准输入，不替代授权与验收。

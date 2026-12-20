@@ -108,7 +108,13 @@ async function probe(host, home, run) {
       const fallback = result === 'ok' ? 'unknown' : result;
       results[key] = received ? 'received' : fallback;
     }
-    return { host, status: verdict(results), results };
+    return { host,
+      scope: 'isolated-default',
+      at: Date.now(),
+      status: verdict(results),
+      results,
+      trust: 'unknown',
+      dailyEnforcement: 'unknown' };
   } finally {
     server.close();
     server.closeAllConnections();

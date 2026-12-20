@@ -19,3 +19,4 @@ node "<plugin_root>/bin/craft-usage.mjs" audit <session.jsonl|--latest> [--html 
 - `--html` writes a self-contained single-file HTML report with embedded JSON & CSV export.
 
 检查插件健康时运行 node ../../bin/craft-doctor.mjs all。配置检查不能证明宿主实际执行。设置 SC_TASK_ID 后从工作区运行同一命令查看任务联动摘要。外部统计仅用于参考，不能批准操作或替代验证。
+任务有相关证据时按 references/advice.md 使用 node ../../bin/craft-usage-advice.mjs，仅读取标准输入，不替代授权与验收。

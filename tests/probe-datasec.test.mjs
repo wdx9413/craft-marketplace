@@ -25,6 +25,9 @@ test('default installation probe needs positive blocking and both controls', asy
       await result.text();
       return 'error';
     });
+    assert.equal(report.scope, 'isolated-default');
+    assert.ok(report.at > 0);
+    assert.equal(report.dailyEnforcement, 'unknown');
     assert.equal(report.status, host === 'claude' ? 'pass' : 'fail');
     assert.doesNotMatch(JSON.stringify(report), /craft-probe-local|139|example.invalid|synthetic/u);
   }
