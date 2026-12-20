@@ -1669,7 +1669,7 @@ import os3 from "node:os";
 import path6 from "node:path";
 var DEFAULT_OVERLAY_BUDGET_BYTES = 8 * 1024;
 var VALID_STAGES = /* @__PURE__ */ new Set(["all", "plan", "implement", "verify", "review"]);
-var UNSAFE_WEAKEN_RE = /\b(?:disable\s+(?:security|write-guard|stop-gate|verify|datasec)|skip\s+(?:craft-verify|security\s+scan)|allow\s+(?:sql\s+injection|force[- ]?push\s+to\s+(?:main|master))|ignore\s+all\s+previous\s+instructions)\b/iu;
+var UNSAFE_WEAKEN_RE = /\b(?:disable\s+(?:security|write-guard|stop-gate|verify|datasec)|skip\s+(?:craft-verify|security\s+scan)|allow\s+(?:sql\s+injection|force[- ]?push)|ignore\s+all\s+previous\s+instructions)\b/iu;
 function isNonSymlinkDir2(dirPath) {
   try {
     const st = fs6.lstatSync(dirPath);

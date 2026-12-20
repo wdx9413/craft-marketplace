@@ -1,38 +1,213 @@
 #!/usr/bin/env node
 
-// craft-super-code/scripts/lib/steering.mjs
-import fs6 from "node:fs";
-import path5 from "node:path";
-
-// craft-context/learning.mjs
-function learn(history) {
-  const rejected = history.filter((row) => !row.passed || !row.firstAcceptance || row.latestAcceptance === false).length;
-  const repairs = history.filter((row) => row.failures > 0).length;
-  let policy = "observe";
-  if (rejected) policy = "challenge";
-  else if (repairs) policy = "reproduce";
-  else if (history.length >= 2) policy = "reuse";
-  return { policy, assessed: history.length, rejected, repairs };
+// craft-super-code/scripts/lib/discovery.mjs
+var requests = /修复|重构|排查|调试|改造|修改|优化|实现|检查|分析|评审|定位|开发|\b(?:fix|debug|refactor|investigate|implement|review|analy[sz]e|optimi[sz]e)\b/iu;
+var avoid = /不要|不需要|禁止|别动|仅讨论|只解释|\b(?:avoid|never|do not|don't|explain only)\b/iu;
+var targets = [
+  ["protection", /敏感|脱敏|泄漏|隐私|\b(?:pii|redact|sensitive|privacy)\b/iu, "craft-doctor \u6838\u5BF9\u5F53\u524D\u8F93\u5165\u4FDD\u62A4"],
+  ["usage", /用量|成本|预算|\b(?:tokens?|usage|costs?)\b/iu, "craft-usage \u6838\u5BF9\u4EFB\u52A1\u6210\u672C"],
+  ["compression", /日志|堆栈|长输出|\b(?:logs?|stacktrace|traceback)\b/iu, "craft-slim \u4FDD\u7559\u5931\u8D25\u884C"],
+  ["recall", /之前|历史|上次|复发|再次|\b(?:previous|again|regression)\b/iu, "craft-ctx \u6838\u5BF9\u9879\u76EE\u7ECF\u9A8C"],
+  ["impact", /代码|接口|调用|模块|字段|函数|跨仓|测试|\b(?:code|api|function|tests?|callers?)\b/iu, "craft-cb \u6838\u5BF9\u5F71\u54CD\u8303\u56F4"],
+  ["verification", /这个问题|报错|缺陷|构建|编译|\b(?:bugs?|build|compile)\b/iu, "craft-verify \u6838\u5BF9\u5931\u8D25\u7528\u4F8B"]
+];
+function discover(prompt, signals = {}, env = process.env) {
+  if (env.SC_DISCOVERY === "off" || typeof prompt !== "string" || prompt.length > 8192 || avoid.test(prompt) || !requests.test(prompt)) return "";
+  const route = targets.find(([, pattern]) => pattern.test(prompt));
+  if (!route) return "";
+  const [role, , hint] = route;
+  const counts = signals.protection?.counts;
+  if (counts?.denials || counts?.stopRequests || env.CRAFT_DATASEC_BLOCK_SHELL === "1") {
+    return "\u5148\u7528 craft-doctor \u6838\u5BF9\u4FDD\u62A4\u9650\u5236\uFF0C\u672A\u786E\u8BA4\u524D\u505C\u6B62\u76F8\u5173\u64CD\u4F5C\uFF0C\u4E0D\u8981\u91CD\u8BD5\u88AB\u963B\u65AD\u7684\u547D\u4EE4\u3002";
+  }
+  const source = signals[role]?.source;
+  if (source === "external") return "\u5148\u6838\u5BF9\u5DF2\u9009\u5916\u90E8\u5DE5\u5177\u7684\u4EFB\u52A1\u8BC1\u636E\uFF0C\u7F3A\u5931\u65F6\u624B\u52A8\u590D\u6838\uFF0C\u4E0D\u81EA\u52A8\u5207\u6362\u3002";
+  if (source === "disabled" || source === "unavailable" || role === "compression" && env.CRAFT_SLIM === "off") {
+    return "\u76F8\u5173\u5DE5\u5177\u5DF2\u7981\u7528\u6216\u4E0D\u53EF\u7528\uFF0C\u624B\u52A8\u6838\u5BF9\u5F53\u524D\u4EFB\u52A1\uFF0C\u4E0D\u81EA\u52A8\u5B89\u88C5\u3002";
+  }
+  if (role === "compression" && env.CRAFT_SHELL_REWRITER && env.CRAFT_SHELL_REWRITER !== "craft-slim") {
+    return "\u5DF2\u6709\u547D\u4EE4\u6539\u5199\u5668\uFF0C\u907F\u514D\u51B2\u7A81\uFF0C\u4E0D\u53E0\u52A0 craft-slim \u81EA\u52A8\u6539\u5199\u3002";
+  }
+  return `\u82E5\u5DF2\u5B89\u88C5\u4E14\u83B7\u6388\u6743\uFF0C\u4F18\u5148\u7528 ${hint}\u3002\u4E0D\u53EF\u7528\u65F6\u624B\u52A8\u6838\u5BF9\uFF0C\u5DE5\u5177\u8BB0\u5F55\u4E0D\u80FD\u8BC1\u660E\u5F53\u524D\u4FDD\u62A4\u751F\u6548\u3002`;
 }
 
-// craft-slim/allocation.mjs
-function allocate(compression, budget) {
-  const expanded = compression.expansions >= 2;
-  const view = expanded ? "targeted_source" : "summary";
-  if (!budget) return { total: null, view };
-  const total = Math.min(16384, budget.limit - budget.used);
-  const sources = Math.floor(total * (expanded ? 0.5 : 0.3));
-  const tests = Math.floor(total * 0.3);
-  return { total, sources, tests, reserve: total - sources - tests, view };
+// craft-datasec/rules.ts
+var TOKEN_PREFIX = `${"CRAFT"}_${"DATASEC"}_`;
+var EMAIL_LOCAL_MAX = 64;
+var MAX_SCAN_CHARS = 8 * 1024 * 1024;
+var PHONE = String.raw`(?<![0-9A-Za-z])(?:\+?86[ .-]?)?1[3-9]\d(?:\d{8}|[ .-]\d{4}[ .-]\d{4})(?![0-9A-Za-z]|\.\d)`;
+var EMAIL = String.raw`(?<![A-Z0-9._%+-])[A-Z0-9][A-Z0-9._%+-]{0,${EMAIL_LOCAL_MAX}}@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![A-Z0-9.-])`;
+var EXTENDED_RULES = [
+  { name: "phone", pattern: PHONE },
+  { name: "identity", pattern: String.raw`(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)`, enabled: false },
+  { name: "email", pattern: EMAIL, flags: "i" },
+  { name: "ipv4", pattern: String.raw`(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)(?![\d.])`, enabled: false },
+  { name: "bank", pattern: String.raw`(?<!\d)(?:62|4|5[1-5])\d{14,17}(?!\d)`, enabled: false },
+  { name: "api_key", pattern: String.raw`\b(?:api[_-]?(?:key|secret)|(?:access[_-]?)?token|secret[_-]?key|authorization)\b["']?\s*[:=]\s*["']?(?:Bearer\s+)?([A-Z0-9_./+=~-]{8,})`, flags: "i", group: 1 },
+  { name: "password", pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: "i", group: 1 },
+  { name: "provider_key", pattern: String.raw`\b(?:sk-[\w-]{24,}|gh[pousr]_[\w]{30,}|AKIA[A-Z0-9]{16})\b` },
+  { name: "jwt", pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}` },
+  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
+  { name: "chinese_name", pattern: String.raw`姓名["'\s:：]+([\p{Script=Han}]{2,4})`, flags: "u", group: 1, enabled: false },
+  { name: "service_400", pattern: String.raw`(?<!\d)400[ -]?\d{3}[ -]?\d{4}(?!\d)`, enabled: false },
+  { name: "landline", pattern: String.raw`(?<!\d)0(?:10|2\d|[3-9]\d{2})[ -]?\d{7,8}(?!\d)`, enabled: false },
+  { name: "license_plate", pattern: String.raw`[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-Z][A-HJ-NP-Z0-9]{5,6}`, flags: "u", enabled: false },
+  { name: "us_ssn", pattern: String.raw`(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)`, enabled: false },
+  { name: "iban", pattern: String.raw`\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b`, enabled: false },
+  { name: "cn_address", pattern: String.raw`(?:[\p{Script=Han}]{2,6}(?:省|市|自治区))[\p{Script=Han}0-9]{2,20}(?:区|县|市)[\p{Script=Han}0-9A-Za-z-]{2,30}(?:路|街|道|巷|弄|号|栋|楼|室)`, flags: "u", enabled: false }
+];
+var DEFAULT_RULES = EXTENDED_RULES.map((rule) => rule.name === "phone" || rule.name === "email" ? rule : { ...rule, enabled: false });
+function enabledBuiltinRules(names, extended = false) {
+  const base = extended ? EXTENDED_RULES : DEFAULT_RULES;
+  if (names === void 0) return base;
+  const requested = names.split(",").map((name) => name.trim()).filter(Boolean);
+  if (!requested.length || requested.some((name) => !DEFAULT_RULES.some((rule) => rule.name === name))) throw new Error("Unknown or empty built-in rule selection");
+  return base.map((rule) => requested.includes(rule.name) ? { ...rule, enabled: true } : rule);
+}
+var FULLWIDTH = /[０-９＠]/;
+function fold(text4) {
+  return text4.replace(/[０-９＠]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 65248));
+}
+var TOKEN_PATTERN = new RegExp(`\\[${TOKEN_PREFIX}[a-z0-9_]+_[a-f0-9]{32}\\]`, "g");
+var Sanitizer = class {
+  rules;
+  token;
+  isProtected;
+  bypass;
+  count = 0;
+  names = /* @__PURE__ */ new Set();
+  /** Every replaced span, in order. Ask mode uses it to record per-value review digests. */
+  values = [];
+  constructor(rules, token2, isProtected, bypass) {
+    this.token = token2;
+    this.isProtected = isProtected;
+    this.bypass = bypass;
+    const active2 = rules.filter((rule) => rule.enabled !== false);
+    for (const rule of DEFAULT_RULES) {
+      if ((rule.name === "password" || rule.name === "api_key") && active2.some((item) => item.name === rule.name)) {
+        const prefix = rule.pattern.split(String.raw`\s*[:=]`)[0];
+        active2.push({ ...rule, pattern: prefix + String.raw`\s*[:=]\s*(["'])((?:\\.|(?!\1)[^\\\r\n])+)\1`, group: 2 });
+      }
+    }
+    this.rules = active2.map((rule) => {
+      const group = rule.group ?? 0;
+      if (!/^[a-z][a-z0-9_]{0,31}$/.test(rule.name) || !rule.pattern || !Number.isInteger(group) || group < 0) throw new Error("Invalid rule");
+      return { name: rule.name, regex: new RegExp(rule.pattern, [...new Set(`gd${rule.flags ?? ""}`)].join("")), group, needsAt: rule.pattern.includes("@") };
+    });
+    if (!this.rules.length) throw new Error("No rules enabled");
+  }
+  text(text4) {
+    if (text4.length > MAX_SCAN_CHARS) throw new Error("Text exceeds the redaction scan limit");
+    if (/\\(?:u[\da-f]{4}|")/iu.test(text4)) {
+      let decoded = text4;
+      for (let depth = 0; depth < 5; depth++) {
+        const next = decoded.replace(/\\(u[\da-f]{4}|["\\/])/giu, (_, escape) => escape.length === 1 ? escape : String.fromCharCode(parseInt(escape.slice(1), 16)));
+        if (next === decoded) break;
+        decoded = next;
+      }
+      if (/\\(?:u[\da-f]{4}|")/iu.test(decoded)) throw Error("Nested escape limit");
+      const previous = this.count;
+      this.text(decoded);
+      if (this.count > previous) return "[REDACTED]";
+    }
+    const subject = FULLWIDTH.test(text4) ? fold(text4) : text4;
+    const hasAt = subject.includes("@");
+    const protectedRanges = [...subject.matchAll(TOKEN_PATTERN)].filter((match) => this.isProtected === void 0 || this.isProtected(match[0])).map((match) => [match.index, match.index + match[0].length]);
+    const matches = [];
+    for (const rule of this.rules) {
+      if (rule.needsAt && !hasAt) continue;
+      for (const match of subject.matchAll(rule.regex)) {
+        const range = match.indices[rule.group];
+        if (range && range[0] < range[1]) matches.push({ start: range[0], end: range[1], name: rule.name });
+      }
+    }
+    matches.sort((a, b) => a.start - b.start || b.end - a.end);
+    let end = 0, result = "";
+    for (const match of matches) {
+      if (match.start < end || protectedRanges.some(([start, stop]) => match.start < stop && match.end > start)) continue;
+      const value = text4.slice(match.start, match.end);
+      const candidate = subject.slice(match.start, match.end);
+      if (match.name === "email" && !/^[^@]+@[^@]+$/.test(candidate)) throw new Error("Invalid email rule match");
+      if (match.name !== "email" && this.bypass?.(match.name, value)) continue;
+      const replacement2 = match.name === "email" ? `${candidate[0]}*@${candidate.slice(candidate.indexOf("@") + 1)}` : this.token(match.name, value);
+      result += text4.slice(end, match.start) + replacement2;
+      end = match.end;
+      this.count++;
+      this.names.add(match.name);
+      this.values.push({ name: match.name, value });
+    }
+    return result + text4.slice(end);
+  }
+  field(key, value, depth) {
+    if (typeof value === "string" && /^(?:password|passwd|pwd|api[_-]?(?:key|secret)|(?:access[_-]?)?token|secret[_-]?key|authorization)$/i.test(key)) {
+      const name = /^(?:password|passwd|pwd)$/i.test(key) ? "password" : "api_key";
+      if (value && this.rules.some((rule) => rule.name === name)) {
+        if (this.bypass?.(name, value)) return value;
+        this.count++;
+        this.names.add(name);
+        this.values.push({ name, value });
+        return this.token(name, value);
+      }
+    }
+    return this.value(value, depth);
+  }
+  value(value, depth = 0) {
+    if (depth > 64) throw new Error("Result nesting exceeds text redaction limit");
+    if (typeof value === "string") return this.text(value);
+    if (typeof value === "number") {
+      const safe = this.text(String(value));
+      return safe === String(value) ? value : safe;
+    }
+    if (Array.isArray(value)) return value.map((item) => this.value(item, depth + 1));
+    if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [this.text(key), this.field(key, item, depth + 1)]));
+    return value;
+  }
+};
+
+// craft-datasec/structured.ts
+function opaqueAttachments(payload) {
+  let remaining = 4096;
+  function inspect2(value, depth) {
+    if (--remaining < 0 || depth > 24) return true;
+    if (typeof value === "string") return /\bdata:(?:(?:image|audio|video)\/|application\/(?:pdf|octet-stream|zip|gzip|x-7z-compressed|vnd\.|msword)|[^,\s]{0,128};base64,)/iu.test(value);
+    if (!value || typeof value !== "object") return false;
+    const envelope = value;
+    if (typeof envelope.type === "string" && /^(?:(?:input|output)_)?(?:image|audio|video|document|file|image_url|base64)$/iu.test(envelope.type) && ["data", "source", "url", "file_id", "file_url", "image_url", "bytes"].some((key) => key in envelope)) return true;
+    const mime = envelope.mimeType ?? envelope.mime_type;
+    if (typeof mime === "string" && /^(?:(?:audio|video|image)\/|application\/(?:pdf|octet-stream|zip|gzip|x-7z-compressed|vnd\.|msword))/iu.test(mime) && ["bytes", "data", "blob", "base64"].some((key) => key in envelope)) return true;
+    if ("blob" in envelope && ("mimeType" in envelope || "uri" in envelope)) return true;
+    for (const key of Object.keys(envelope)) {
+      const child = envelope[key];
+      if (/^(?:attachments?|image_url|input_audio|file_data|fileData|inlineData|inline_data)$/iu.test(key) || depth === 0 && ["images", "files"].includes(key)) {
+        if (child != null && (!Array.isArray(child) || child.length)) return true;
+      }
+      if (inspect2(child, depth + 1)) return true;
+    }
+    return false;
+  }
+  return payload.tool_name === "view_image" || inspect2(payload, 0);
+}
+function inspectStructured(raw, scan, protectMedia = false) {
+  function decode(text4, depth) {
+    if (!/^\s*[[{"]/u.test(text4)) return text4;
+    if (depth > 4) throw Error("Nested encoding limit");
+    return JSON.parse(text4, (_, value) => typeof value === "string" ? decode(value, depth + 1) : value);
+  }
+  const content = decode(raw, 0);
+  if (protectMedia && opaqueAttachments({ content })) throw new Error("Opaque content");
+  scan.value(content);
 }
 
-// craft-usage/selection.mjs
-function select(protection, failures, budget, usage2 = {}) {
-  let route = "standard";
-  if (protection.denials || protection.stopRequests) route = "check_protection";
-  else if (failures >= 2) route = "change_hypothesis";
-  else if (budget?.warning || usage2.reworkInputTokens > usage2.inputTokens / 2) route = "focus";
-  return { route, metered: Number.isSafeInteger(usage2.inputTokens) };
+// craft-datasec/artifact.mjs
+function inspectArtifact(text4, file) {
+  if (text4.includes("\0")) throw new Error("Opaque data");
+  const rules = enabledBuiltinRules(process.env.CRAFT_DATASEC_RULES, process.env.CRAFT_DATASEC_PROFILE === "strict");
+  const scanner = new Sanitizer(rules, () => "", () => false);
+  scanner.text(text4);
+  if (/\.jsonl$/iu.test(file)) {
+    for (const line of text4.split("\n")) inspectStructured(line, scanner, true);
+  } else inspectStructured(text4, scanner, true);
+  return scanner.count ? "detected" : "clear";
 }
 
 // craft-super-code/scripts/lib/report.mjs
@@ -423,6 +598,1004 @@ function atomic(file, data) {
 }
 var sensitive = (text4) => /-----BEGIN .*PRIVATE KEY|(?:password|secret|api[_-]?key|token|authorization)["']?\s*[:=]\s*["']?[^\s]{4,}|Bearer\s+\S+|(?:gh[pousr]_|sk-|AKIA)[A-Za-z0-9_-]{12,}|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b1[3-9]\d{9}\b/iu.test(text4);
 
+// craft-super-code/scripts/lib/artifacts.mjs
+var media = /\.(?:pdf|png|jpe?g|gif|webp|zip|docx?|xlsx?|mp[34]|mov|wav)$/iu;
+var stores = /* @__PURE__ */ new Set([
+  "input",
+  "attachment",
+  "output",
+  "failure",
+  "cache",
+  "log",
+  "memory",
+  "context",
+  "report",
+  "handoff",
+  "evaluation",
+  "external",
+  "subagent"
+]);
+function artifacts(root, scope, changed, flows = []) {
+  requireInput(Array.isArray(flows) && flows.length <= 16, "Expected up to 16 flows");
+  const selected = /* @__PURE__ */ new Map();
+  for (const { file, stages } of flows) {
+    requireInput(
+      scope.includes(file) && !selected.has(file) && Array.isArray(stages) && stages.length > 0 && stages.length <= 16 && stages.every((stage) => stores.has(stage)),
+      "Expected unique approved files and known flow stages"
+    );
+    selected.set(file, stages);
+  }
+  for (const file of changed) {
+    if (selected.has(file) || !scope.includes(file)) continue;
+    if (media.test(file)) selected.set(file, ["attachment"]);
+    else if (/\.(?:jsonl|log|csv)$/iu.test(file)) selected.set(file, ["log"]);
+  }
+  const rows2 = [];
+  const hashes = [];
+  const truncated = selected.size > 16;
+  for (const [file, stages] of [...selected].slice(0, 16)) {
+    let status = "uninspectable";
+    if (!media.test(file)) {
+      try {
+        const raw = readEvidence(root, file, 131072);
+        status = inspectArtifact(raw, file);
+        hashes.push(digest(raw));
+      } catch {
+      }
+    }
+    rows2.push({ index: scope.indexOf(file), stages, status });
+  }
+  const blocked = truncated || rows2.some((row) => row.status !== "clear");
+  const binding = digest(JSON.stringify([hashes, rows2]));
+  return { rows: rows2, blocked, truncated, binding };
+}
+
+// craft-super-code/scripts/lib/task-state.mjs
+import { spawnSync as spawnSync2 } from "node:child_process";
+import { createHash as createHash4 } from "node:crypto";
+import fs7 from "node:fs";
+import path6 from "node:path";
+
+// craft-super-code/scripts/lib/diff-fingerprint.mjs
+import { spawnSync } from "node:child_process";
+import { createHash as createHash3 } from "node:crypto";
+import fs6 from "node:fs";
+import path5 from "node:path";
+var EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+var DEFAULT_MAX_FILE_BYTES = 4 * 1024 * 1024;
+var VALID_SCOPES = ["workspace", "staged", "commit", "merge-preview"];
+var INTERNAL_META_RE = /^(?:\.craft|\.super-code|\.scratch)\//u;
+var DOC_EXT_RE = /\.(?:md|mdx|txt|rst|adoc)$/iu;
+var DOC_BASENAME_RE = /^(?:LICENSE|NOTICE|AUTHORS|CONTRIBUTORS|CHANGELOG|HISTORY|README)(?:\.[A-Za-z0-9_-]+)?$/iu;
+var EXECUTABLE_EXT_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|py|java|kt|kts|go|rs|c|cc|cpp|h|hpp|cs|rb|php|swift|scala|sh|bash|zsh|vue|svelte)$/iu;
+var CONFIG_CI_PATH_RE = /(?:^|\/)(?:\.github\/workflows\/|\.gitlab-ci\.yml$|Jenkinsfile$|\.circleci\/|Dockerfile(?:\..+)?$|docker-compose[^/]*\.ya?ml$|Makefile$|nginx[^/]*$|routes?\.[^/]+$|pom\.xml$|build\.gradle(?:\.kts)?$|\.(?:env)(?:\..+)?$)|\.(?:ya?ml|json|toml|ini|conf|cfg|sql|graphql|proto|xml)$/iu;
+function normalizeRelPath(filePath) {
+  return String(filePath).replace(/\\/gu, "/").replace(/^\.\//u, "");
+}
+function isInternalMetaPath(filePath) {
+  return INTERNAL_META_RE.test(normalizeRelPath(filePath));
+}
+function defaultRunGit(root, args, { maxBuffer = 8 * 1024 * 1024, timeout = 5e3 } = {}) {
+  const res = spawnSync("git", args, {
+    cwd: root,
+    encoding: "utf8",
+    timeout,
+    maxBuffer,
+    windowsHide: true
+  });
+  return {
+    status: res.error ? 128 : res.status ?? 1,
+    stdout: res.stdout || "",
+    stderr: res.stderr || ""
+  };
+}
+function gitTrim(runGit2, root, args) {
+  const res = runGit2(root, args);
+  if (res.status !== 0) return null;
+  const trimmed = res.stdout.trim();
+  return trimmed || null;
+}
+function parsePorcelainZ(stdout) {
+  const entries = [];
+  const tokens = String(stdout || "").split("\0");
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token2 = tokens[i];
+    if (token2.length < 4) continue;
+    const xy = token2.slice(0, 2);
+    const filePath = normalizeRelPath(token2.slice(3));
+    let origPath = null;
+    if (xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") {
+      const next = tokens[i + 1];
+      if (next !== void 0) {
+        origPath = normalizeRelPath(next);
+        i += 1;
+      }
+    }
+    if (isInternalMetaPath(filePath)) continue;
+    entries.push({ xy, path: filePath, origPath });
+  }
+  entries.sort((a, b) => a.path.localeCompare(b.path) || a.xy.localeCompare(b.xy));
+  return entries;
+}
+function parseRawDiffZ(stdout) {
+  const entries = [];
+  const tokens = String(stdout || "").split("\0");
+  for (let i = 0; i < tokens.length; i += 1) {
+    const header = tokens[i];
+    if (!header.startsWith(":")) continue;
+    const parts = header.slice(1).split(" ");
+    const status = parts[4] || "";
+    const firstPath = tokens[i + 1];
+    if (firstPath === void 0) break;
+    i += 1;
+    let filePath = normalizeRelPath(firstPath);
+    let origPath = null;
+    if (status.startsWith("R") || status.startsWith("C")) {
+      const destPath = tokens[i + 1];
+      if (destPath !== void 0) {
+        origPath = filePath;
+        filePath = normalizeRelPath(destPath);
+        i += 1;
+      }
+    }
+    if (isInternalMetaPath(filePath)) continue;
+    entries.push({
+      oldMode: parts[0],
+      newMode: parts[1],
+      oldSha: parts[2],
+      newSha: parts[3],
+      status,
+      path: filePath,
+      origPath
+    });
+  }
+  entries.sort((a, b) => a.path.localeCompare(b.path) || a.status.localeCompare(b.status));
+  return entries;
+}
+function parseBinaryNumstatZ(stdout) {
+  const binaries = [];
+  const tokens = String(stdout || "").split("\0");
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token2 = tokens[i];
+    if (!token2.startsWith("-	-	")) continue;
+    let filePath = token2.slice(4);
+    if (!filePath) {
+      const dest = tokens[i + 2];
+      if (dest) filePath = dest;
+      i += 2;
+    }
+    const norm = normalizeRelPath(filePath);
+    if (norm && !isInternalMetaPath(norm)) binaries.push(norm);
+  }
+  return [...new Set(binaries)].sort();
+}
+function parseIndexBlobsZ(stdout) {
+  const map = /* @__PURE__ */ new Map();
+  for (const record of String(stdout || "").split("\0")) {
+    if (!record) continue;
+    const tabIdx = record.indexOf("	");
+    if (tabIdx < 0) continue;
+    const meta = record.slice(0, tabIdx).split(" ");
+    const filePath = normalizeRelPath(record.slice(tabIdx + 1));
+    map.set(filePath, `${meta[0]}:${meta[1]}`);
+  }
+  return map;
+}
+function isBinaryBuffer(buf) {
+  const limit = Math.min(buf.length, 8192);
+  for (let i = 0; i < limit; i += 1) {
+    if (buf[i] === 0) return true;
+  }
+  return false;
+}
+function hashWorktreeFile(absPath, maxBytes, fsOps) {
+  let stat3;
+  try {
+    stat3 = fsOps.lstatSync(absPath);
+  } catch (err) {
+    if (err && err.code === "ENOENT") {
+      return { ok: true, kind: "deleted", digest: "DELETED", binary: false };
+    }
+    return { ok: false, reason: "unreadable" };
+  }
+  if (stat3.isSymbolicLink()) {
+    try {
+      const target = fsOps.readlinkSync(absPath, "utf8");
+      const digest2 = createHash3("sha256").update(`SYMLINK\0${target}`).digest("hex");
+      return { ok: true, kind: "symlink", digest: digest2, binary: false };
+    } catch {
+      return { ok: false, reason: "unreadable" };
+    }
+  }
+  if (!stat3.isFile()) {
+    return { ok: false, reason: "unsupported_entry" };
+  }
+  if (stat3.size > maxBytes) {
+    return { ok: false, reason: "too_large" };
+  }
+  try {
+    const buf = fsOps.readFileSync(absPath);
+    const binary = isBinaryBuffer(buf);
+    const digest2 = createHash3("sha256").update(buf).digest("hex");
+    return { ok: true, kind: "file", digest: digest2, binary };
+  } catch {
+    return { ok: false, reason: "unreadable" };
+  }
+}
+function makeUnknownResult({ scope, baseSha = null, headSha = null, treeSha = null, branch = null, files = [], untrackedHashed = [], binaryFiles = [], unknownReasons }) {
+  return {
+    ok: false,
+    status: "unknown",
+    scope,
+    baseSha,
+    headSha,
+    treeSha,
+    branch,
+    digest: null,
+    clean: false,
+    files,
+    untrackedHashed,
+    binaryFiles,
+    unknownReasons
+  };
+}
+function computeRawScopedFingerprint({ runGit: runGit2, root, scope, baseSha, targetSha, headSha, treeSha, branch, rawArgs, numstatArgs }) {
+  const rawRes = runGit2(root, rawArgs);
+  if (rawRes.status !== 0) {
+    return makeUnknownResult({ scope, baseSha, headSha, treeSha, branch, unknownReasons: [`git_diff_failed:${scope}`] });
+  }
+  const entries = parseRawDiffZ(rawRes.stdout);
+  if (entries.length === 0) {
+    return {
+      ok: true,
+      status: "ok",
+      scope,
+      baseSha,
+      headSha,
+      treeSha,
+      branch,
+      digest: null,
+      clean: true,
+      files: [],
+      untrackedHashed: [],
+      binaryFiles: [],
+      unknownReasons: []
+    };
+  }
+  const numRes = runGit2(root, numstatArgs);
+  const binaryFiles = numRes.status === 0 ? parseBinaryNumstatZ(numRes.stdout) : [];
+  const hasher = createHash3("sha256").update(`scope=${scope}\0base=${baseSha}\0target=${targetSha || ""}\0`);
+  for (const e of entries) {
+    hasher.update(`${e.status}	${e.oldMode}	${e.newMode}	${e.oldSha}	${e.newSha}	${e.path}	${e.origPath || ""}\0`);
+  }
+  return {
+    ok: true,
+    status: "ok",
+    scope,
+    baseSha,
+    headSha,
+    treeSha,
+    branch,
+    digest: hasher.digest("hex").slice(0, 16),
+    clean: false,
+    files: entries.map((e) => e.path),
+    untrackedHashed: [],
+    binaryFiles,
+    unknownReasons: []
+  };
+}
+function computeTargetFingerprint(root, options = {}) {
+  const scope = options.scope || "workspace";
+  const maxBytes = Number.isSafeInteger(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : DEFAULT_MAX_FILE_BYTES;
+  const runGit2 = options.runGit || defaultRunGit;
+  const fsOps = options.fsOps || fs6;
+  if (!VALID_SCOPES.includes(scope)) {
+    return makeUnknownResult({ scope, unknownReasons: [`invalid_scope:${scope}`] });
+  }
+  const branch = gitTrim(runGit2, root, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  const headSha = gitTrim(runGit2, root, ["rev-parse", "--verify", "HEAD"]);
+  const treeSha = headSha ? gitTrim(runGit2, root, ["rev-parse", "--verify", "HEAD^{tree}"]) : null;
+  if (scope === "staged") {
+    const baseSha2 = headSha || EMPTY_TREE_SHA;
+    return computeRawScopedFingerprint({
+      runGit: runGit2,
+      root,
+      scope,
+      baseSha: baseSha2,
+      targetSha: "INDEX",
+      headSha,
+      treeSha,
+      branch,
+      rawArgs: ["diff", "--cached", "--raw", "-z", baseSha2],
+      numstatArgs: ["diff", "--cached", "--numstat", "-z", baseSha2]
+    });
+  }
+  if (scope === "commit") {
+    const targetRef = options.targetRef || "HEAD";
+    const resolvedTarget = gitTrim(runGit2, root, ["rev-parse", "--verify", targetRef]);
+    if (!resolvedTarget) {
+      return makeUnknownResult({ scope, headSha, treeSha, branch, unknownReasons: [`invalid_target_ref:${targetRef}`] });
+    }
+    let resolvedBase;
+    if (options.baseRef) {
+      resolvedBase = gitTrim(runGit2, root, ["rev-parse", "--verify", options.baseRef]);
+      if (!resolvedBase) {
+        return makeUnknownResult({ scope, headSha, treeSha, branch, unknownReasons: [`invalid_base_ref:${options.baseRef}`] });
+      }
+    } else {
+      resolvedBase = gitTrim(runGit2, root, ["rev-parse", "--verify", `${resolvedTarget}~1`]) || EMPTY_TREE_SHA;
+    }
+    return computeRawScopedFingerprint({
+      runGit: runGit2,
+      root,
+      scope,
+      baseSha: resolvedBase,
+      targetSha: resolvedTarget,
+      headSha,
+      treeSha,
+      branch,
+      rawArgs: ["diff", "--raw", "-z", resolvedBase, resolvedTarget],
+      numstatArgs: ["diff", "--numstat", "-z", resolvedBase, resolvedTarget]
+    });
+  }
+  if (scope === "merge-preview") {
+    const baseRef = options.baseRef || "HEAD";
+    const targetRef = options.targetRef || "HEAD";
+    const resolvedBase = gitTrim(runGit2, root, ["rev-parse", "--verify", baseRef]);
+    const resolvedTarget = gitTrim(runGit2, root, ["rev-parse", "--verify", targetRef]);
+    if (!resolvedBase || !resolvedTarget) {
+      return makeUnknownResult({
+        scope,
+        baseSha: resolvedBase,
+        headSha,
+        treeSha,
+        branch,
+        unknownReasons: ["invalid_merge_refs"]
+      });
+    }
+    const mt = runGit2(root, ["merge-tree", "--write-tree", resolvedBase, resolvedTarget]);
+    if (mt.status === 1) {
+      return makeUnknownResult({
+        scope,
+        baseSha: resolvedBase,
+        headSha,
+        treeSha,
+        branch,
+        unknownReasons: ["merge_conflict"]
+      });
+    }
+    if (mt.status !== 0) {
+      return makeUnknownResult({
+        scope,
+        baseSha: resolvedBase,
+        headSha,
+        treeSha,
+        branch,
+        unknownReasons: ["merge_tree_failed"]
+      });
+    }
+    const mergedTree = mt.stdout.trim().split(/\r?\n/u)[0].trim();
+    const res = computeRawScopedFingerprint({
+      runGit: runGit2,
+      root,
+      scope,
+      baseSha: resolvedBase,
+      targetSha: mergedTree,
+      headSha,
+      treeSha: mergedTree,
+      branch,
+      rawArgs: ["diff", "--raw", "-z", resolvedBase, mergedTree],
+      numstatArgs: ["diff", "--numstat", "-z", resolvedBase, mergedTree]
+    });
+    return res;
+  }
+  const statusRes = runGit2(root, ["status", "--porcelain=v1", "-z", "-uall"]);
+  if (statusRes.status !== 0) {
+    return makeUnknownResult({ scope, headSha, treeSha, branch, unknownReasons: ["git_status_failed"] });
+  }
+  const baseSha = headSha || EMPTY_TREE_SHA;
+  const entries = parsePorcelainZ(statusRes.stdout);
+  if (entries.length === 0) {
+    return {
+      ok: true,
+      status: "ok",
+      scope,
+      baseSha,
+      headSha,
+      treeSha,
+      branch,
+      digest: null,
+      clean: true,
+      files: [],
+      untrackedHashed: [],
+      binaryFiles: [],
+      unknownReasons: []
+    };
+  }
+  const trackedPaths = entries.filter((e) => e.xy !== "??").map((e) => e.path);
+  let indexBlobs = /* @__PURE__ */ new Map();
+  if (trackedPaths.length > 0) {
+    const lsRes = runGit2(root, ["ls-files", "-s", "-z", "--", ...trackedPaths]);
+    if (lsRes.status === 0) indexBlobs = parseIndexBlobsZ(lsRes.stdout);
+  }
+  const untrackedHashed = [];
+  const binaryFiles = [];
+  const unknownReasons = [];
+  const hasher = createHash3("sha256").update(`scope=workspace\0base=${baseSha}\0`);
+  for (const entry of entries) {
+    const absPath = path5.join(root, entry.path);
+    const fileRes = hashWorktreeFile(absPath, maxBytes, fsOps);
+    if (!fileRes.ok) {
+      unknownReasons.push(`${entry.xy === "??" ? "untracked" : "file"}_${fileRes.reason}:${entry.path}`);
+      continue;
+    }
+    if (entry.xy === "??") untrackedHashed.push(entry.path);
+    if (fileRes.binary) binaryFiles.push(entry.path);
+    const indexBlob = indexBlobs.get(entry.path) || "NOINDEX";
+    hasher.update(`${entry.xy}	${entry.path}	${entry.origPath || ""}	${indexBlob}	${fileRes.kind}	${fileRes.digest}\0`);
+  }
+  const files = entries.map((e) => e.path);
+  if (unknownReasons.length > 0) {
+    return makeUnknownResult({
+      scope,
+      baseSha,
+      headSha,
+      treeSha,
+      branch,
+      files,
+      untrackedHashed,
+      binaryFiles,
+      unknownReasons
+    });
+  }
+  return {
+    ok: true,
+    status: "ok",
+    scope,
+    baseSha,
+    headSha,
+    treeSha,
+    branch,
+    digest: hasher.digest("hex").slice(0, 16),
+    clean: false,
+    files,
+    untrackedHashed,
+    binaryFiles,
+    unknownReasons: []
+  };
+}
+function classifyChangedFiles(root, options = {}) {
+  let files;
+  let status = "ok";
+  let ok = true;
+  if (Array.isArray(options.files)) {
+    files = [...new Set(options.files.map(normalizeRelPath).filter((f) => f && !isInternalMetaPath(f)))].sort();
+  } else {
+    const fp = options.fingerprint || computeTargetFingerprint(root, options);
+    ok = fp.ok;
+    status = fp.status;
+    files = fp.files;
+  }
+  const docFiles = [];
+  const executableFiles = [];
+  const configOrCiFiles = [];
+  const otherFiles = [];
+  for (const rel of files) {
+    const base = path5.posix.basename(rel);
+    if (DOC_EXT_RE.test(rel) || DOC_BASENAME_RE.test(base)) {
+      docFiles.push(rel);
+    } else if (EXECUTABLE_EXT_RE.test(rel)) {
+      executableFiles.push(rel);
+    } else if (CONFIG_CI_PATH_RE.test(rel)) {
+      configOrCiFiles.push(rel);
+    } else {
+      otherFiles.push(rel);
+    }
+  }
+  const hasAnyChanges = files.length > 0;
+  const isPureDocs = hasAnyChanges && docFiles.length === files.length;
+  const hasExecutableChanges = executableFiles.length > 0;
+  const requiresVerification = hasAnyChanges && !isPureDocs;
+  const requiresCoverage = hasExecutableChanges;
+  return {
+    ok,
+    status,
+    files,
+    docFiles,
+    executableFiles,
+    configOrCiFiles,
+    otherFiles,
+    hasAnyChanges,
+    isPureDocs,
+    hasExecutableChanges,
+    requiresVerification,
+    requiresCoverage
+  };
+}
+
+// craft-super-code/scripts/lib/task-state.mjs
+var TASK_STATE_SCHEMA = "super-code.task-state.v1";
+var TASK_TTL_MS = 24 * 60 * 60 * 1e3;
+function readJsonSafe(filePath) {
+  if (!fs7.existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(fs7.readFileSync(filePath, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function writeJsonAtomic(filePath, data) {
+  fs7.mkdirSync(path6.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs7.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}
+`, "utf8");
+  fs7.renameSync(tmpPath, filePath);
+}
+function sanitizeTaskId(taskId) {
+  const id = String(taskId ?? "");
+  if (!/^[\w-][\w.-]{0,127}$/u.test(id)) throw new Error("invalid task id");
+  return id;
+}
+function getCurrentBranch(root) {
+  const res = spawnSync2("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 3e3,
+    windowsHide: true
+  });
+  if (res.error || res.status !== 0) return null;
+  return res.stdout.trim() || null;
+}
+function getTaskDir(root, taskId) {
+  let cursor = root;
+  for (const part of [".craft", "tmp", "tasks", sanitizeTaskId(taskId)]) {
+    cursor = path6.join(cursor, part);
+    if (fs7.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
+  }
+  return cursor;
+}
+function evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs }) {
+  const staleReasons = [];
+  if (task.branch && currentBranch && task.branch !== currentBranch) {
+    staleReasons.push("branch_mismatch");
+  }
+  const tsStr = task.approvedAt || task.updatedAt || task.at || null;
+  if (tsStr !== null) {
+    const ts = Date.parse(String(tsStr));
+    if (!Number.isFinite(ts) || nowMs - ts > ttlMs || nowMs - ts < -6e4) {
+      staleReasons.push("expired_ttl");
+    }
+  }
+  const planChanged = Boolean(
+    task.planHash && (task.approvedPlanHash && task.planHash !== task.approvedPlanHash || task.approved === true && !task.approvedPlanHash && task.schema === TASK_STATE_SCHEMA)
+  );
+  const stale = staleReasons.length > 0;
+  const effectiveApproved = Boolean(task.approved === true && !stale && !planChanged);
+  return { stale, staleReasons, planChanged, effectiveApproved };
+}
+function readTaskState(root, options = {}) {
+  const resolvedRoot = path6.resolve(root);
+  const nowMs = options.nowMs ?? Date.now();
+  const ttlMs = options.ttlMs ?? TASK_TTL_MS;
+  const currentBranch = options.currentBranch !== void 0 ? options.currentBranch : getCurrentBranch(resolvedRoot);
+  const tmpDir = path6.join(resolvedRoot, ".craft", "tmp");
+  let task = null;
+  let source = "none";
+  let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
+  if (taskId) {
+    task = readJsonSafe(path6.join(getTaskDir(resolvedRoot, taskId), "state.json"));
+    if (task) source = "task";
+  } else {
+    const active2 = readJsonSafe(path6.join(tmpDir, "active-task.json"));
+    if (active2 && typeof active2.taskId === "string" && active2.taskId.trim()) {
+      taskId = sanitizeTaskId(active2.taskId);
+      task = readJsonSafe(path6.join(getTaskDir(resolvedRoot, taskId), "state.json"));
+      if (task) source = "task";
+    }
+    if (!task) {
+      const legacy = readJsonSafe(path6.join(tmpDir, "task-gate.json"));
+      if (legacy) {
+        task = legacy;
+        source = "legacy";
+        taskId = typeof legacy.taskId === "string" && legacy.taskId.trim() ? sanitizeTaskId(legacy.taskId) : null;
+      }
+    }
+  }
+  if (!task) {
+    return {
+      exists: false,
+      source: "none",
+      taskId: null,
+      task: null,
+      currentBranch,
+      stale: false,
+      staleReasons: [],
+      planChanged: false,
+      effectiveApproved: false
+    };
+  }
+  const freshness = evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs });
+  return {
+    exists: true,
+    source,
+    taskId,
+    task,
+    currentBranch,
+    ...freshness
+  };
+}
+function updateDeliveryStatus(root, deliveryStatus, options = {}) {
+  const resolvedRoot = path6.resolve(root);
+  const stateInfo = readTaskState(resolvedRoot, { taskId: options.taskId });
+  if (!stateInfo.exists) return null;
+  const nowIso = options.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+  const nextTask = { ...stateInfo.task, deliveryStatus, updatedAt: nowIso };
+  const tmpDir = path6.join(resolvedRoot, ".craft", "tmp");
+  if (stateInfo.source === "task" && stateInfo.taskId) {
+    writeJsonAtomic(path6.join(getTaskDir(resolvedRoot, stateInfo.taskId), "state.json"), nextTask);
+  }
+  const legacyPath = path6.join(tmpDir, "task-gate.json");
+  const legacy = readJsonSafe(legacyPath);
+  if (legacy && (!stateInfo.taskId || !legacy.taskId || legacy.taskId === stateInfo.taskId)) {
+    writeJsonAtomic(legacyPath, { ...legacy, deliveryStatus, updatedAt: nowIso });
+  }
+  return nextTask;
+}
+function recordTaskEvidence(root, kind, receipt2, options = {}) {
+  const resolvedRoot = path6.resolve(root);
+  const tmpDir = path6.join(resolvedRoot, ".craft", "tmp");
+  const activeState = readTaskState(resolvedRoot, { taskId: options.taskId });
+  const taskId = options.taskId ? sanitizeTaskId(options.taskId) : activeState.taskId;
+  const branch = receipt2.branch !== void 0 ? receipt2.branch : getCurrentBranch(resolvedRoot);
+  const enriched = {
+    ...receipt2,
+    planHash: activeState.task?.planHash,
+    planVersion: activeState.task?.planVersion,
+    ...taskId ? { taskId } : {},
+    ...branch ? { branch } : {}
+  };
+  writeJsonAtomic(path6.join(tmpDir, `${kind}-last.json`), enriched);
+  if (taskId) {
+    const taskDir = getTaskDir(resolvedRoot, taskId);
+    const taskFile = path6.join(taskDir, `${kind}-last.json`);
+    writeJsonAtomic(taskFile, enriched);
+    const statePath = path6.join(taskDir, "state.json");
+    const taskState = readJsonSafe(statePath);
+    if (taskState) {
+      const evidence = { ...taskState.evidence || {}, [kind]: { path: path6.relative(resolvedRoot, taskFile).replace(/\\/gu, "/"), status: enriched.status || null, diffHash: enriched.diffHash || null, at: enriched.at || (/* @__PURE__ */ new Date()).toISOString() } };
+      const deliveryStatus = kind === "verify" && enriched.exitCode === 3 ? "handed_off" : taskState.deliveryStatus;
+      writeJsonAtomic(statePath, { ...taskState, evidence, deliveryStatus });
+    }
+  }
+  return enriched;
+}
+function readTaskEvidence(root, kind, options = {}) {
+  const resolvedRoot = path6.resolve(root);
+  const taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
+  if (taskId) {
+    const perTask = readJsonSafe(path6.join(getTaskDir(resolvedRoot, taskId), `${kind}-last.json`));
+    if (!perTask) return null;
+    const task = readJsonSafe(path6.join(getTaskDir(resolvedRoot, taskId), "state.json"));
+    return task?.planHash === perTask.planHash && perTask.taskId === taskId ? perTask : null;
+  }
+  const legacy = readJsonSafe(path6.join(resolvedRoot, ".craft", "tmp", `${kind}-last.json`));
+  if (!legacy) return null;
+  return legacy;
+}
+function checkReceiptFreshness(receipt2, { fp, currentBranch, taskId }) {
+  const reasons = [];
+  if (receipt2.mutatedDuringRun === true || receipt2.beforeDigest && receipt2.afterDigest && receipt2.beforeDigest !== receipt2.afterDigest) {
+    reasons.push("mutated_during_run");
+  }
+  if (receipt2.taskId && taskId && sanitizeTaskId(receipt2.taskId) !== sanitizeTaskId(taskId)) {
+    reasons.push("task_mismatch");
+  }
+  if (receipt2.branch && currentBranch && receipt2.branch !== currentBranch) {
+    reasons.push("branch_mismatch");
+  }
+  if (receipt2.scope && receipt2.scope !== fp.scope) {
+    reasons.push("scope_mismatch");
+  }
+  const recordedHash = receipt2.diffHash ?? receipt2.afterDigest ?? null;
+  if (!recordedHash || !fp.digest || recordedHash !== fp.digest) {
+    reasons.push("stale_diff_hash");
+  }
+  return { fresh: reasons.length === 0, reasons, recordedHash };
+}
+function evaluateDeliveryEvidence(root, options = {}) {
+  const resolvedRoot = path6.resolve(root);
+  const env = options.env || process.env;
+  const nowMs = options.nowMs ?? Date.now();
+  const requestedScope = options.scope || "workspace";
+  const taskState = readTaskState(resolvedRoot, { taskId: options.taskId, nowMs });
+  const task = taskState.task;
+  const taskId = taskState.taskId;
+  let fp = computeTargetFingerprint(resolvedRoot, {
+    scope: requestedScope,
+    baseRef: options.baseRef,
+    targetRef: options.targetRef,
+    maxBytes: options.maxBytes
+  });
+  if (requestedScope === "workspace" && fp.ok && fp.clean && options.checkCommittedOnClean !== false && task?.baseSha && fp.headSha && task.baseSha !== fp.headSha) {
+    fp = computeTargetFingerprint(resolvedRoot, {
+      scope: "commit",
+      baseRef: task.baseSha,
+      targetRef: "HEAD",
+      maxBytes: options.maxBytes
+    });
+  }
+  if (requestedScope === "workspace" && !fp.clean && fp.scope !== "commit" && task?.baseSha && fp.headSha && task.baseSha !== fp.headSha) {
+    fp = { ...fp, ok: false, status: "unknown", digest: null, unknownReasons: ["mixed_committed_workspace"] };
+  }
+  const fileClasses = classifyChangedFiles(resolvedRoot, { fingerprint: fp });
+  const currentBranch = fp.branch || taskState.currentBranch;
+  const hasChanges = fp.status === "unknown" || !fp.clean && fileClasses.hasAnyChanges;
+  const verifyRec = readTaskEvidence(resolvedRoot, "verify", { taskId });
+  const covRec = readTaskEvidence(resolvedRoot, "coverage", { taskId });
+  const reviewRec = readTaskEvidence(resolvedRoot, "review", { taskId });
+  let verify;
+  if (!hasChanges) {
+    verify = { status: "not_applicable", reason: "no_changes", receipt: verifyRec };
+  } else if (verifyRec && verifyRec.exitCode === 3) {
+    verify = { status: "fail", reason: "circuit_breaker", breakerTripped: true, exitCode: 3, receipt: verifyRec };
+  } else if (fp.status !== "unknown" && fileClasses.isPureDocs) {
+    if (verifyRec && verifyRec.ok === false) {
+      verify = { status: "fail", reason: "verify_failed", exitCode: verifyRec.exitCode ?? 1, receipt: verifyRec };
+    } else {
+      verify = { status: "not_applicable", reason: "pure_docs", receipt: verifyRec };
+    }
+  } else if (fp.status === "unknown") {
+    verify = { status: "unverified", reason: "target_unknown", reasons: fp.unknownReasons, receipt: verifyRec };
+  } else if (!verifyRec) {
+    verify = { status: "unverified", reason: "missing_verify", receipt: null };
+  } else {
+    const fresh = checkReceiptFreshness(verifyRec, { fp, currentBranch, taskId });
+    if (verifyRec.ok !== true || verifyRec.status === "fail") {
+      verify = { status: "fail", reason: "verify_failed", exitCode: verifyRec.exitCode ?? 1, receipt: verifyRec };
+    } else if (!fresh.fresh || verifyRec.status === "unverified") {
+      verify = { status: "unverified", reason: fresh.reasons[0] || "unverified", reasons: fresh.reasons, receipt: verifyRec };
+    } else {
+      verify = { status: "pass", reason: "ok", diffHash: fresh.recordedHash, receipt: verifyRec };
+    }
+  }
+  const covRequired = hasChanges && fileClasses.requiresCoverage;
+  let coverage;
+  if (!hasChanges) {
+    coverage = { status: "not_applicable", reason: "no_changes", required: false, receipt: covRec };
+  } else if (fp.status !== "unknown" && fileClasses.isPureDocs) {
+    coverage = { status: "not_applicable", reason: "pure_docs", required: false, receipt: covRec };
+  } else if (fp.status !== "unknown" && !fileClasses.requiresCoverage) {
+    coverage = { status: "not_applicable", reason: "no_executable_source", required: false, receipt: covRec };
+  } else if (fp.status === "unknown") {
+    coverage = { status: "unverified", reason: "target_unknown", required: covRequired, reasons: fp.unknownReasons, receipt: covRec };
+  } else if (!covRec) {
+    coverage = { status: "unverified", reason: "missing_coverage", required: true, receipt: null };
+  } else if (covRec.ok !== true || covRec.status === "fail" || [covRec.lines, covRec.branches].some(
+    (item) => !Number.isSafeInteger(item?.total) || item.total < 0 || item.covered !== item.total
+  ) || !(covRec.lines.total || covRec.branches.total)) {
+    coverage = { status: "fail", reason: "coverage_below_threshold", required: covRequired, receipt: covRec };
+  } else {
+    const fresh = checkReceiptFreshness(covRec, { fp, currentBranch, taskId });
+    if (!fresh.fresh || covRec.status === "unverified") {
+      coverage = { status: "unverified", reason: fresh.reasons[0] || "stale_diff_hash", reasons: fresh.reasons, required: covRequired, receipt: covRec };
+    } else {
+      coverage = { status: "pass", reason: "ok", required: covRequired, diffHash: fresh.recordedHash, receipt: covRec };
+    }
+  }
+  const autoReviewMode = String(options.autoReviewMode ?? env.SC_AUTO_REVIEW ?? "auto").trim().toLowerCase();
+  let review;
+  if (!hasChanges) {
+    review = { status: "not_applicable", reason: "no_changes", receipt: reviewRec };
+  } else if (fp.status !== "unknown" && fileClasses.isPureDocs && autoReviewMode !== "always") {
+    review = { status: "not_applicable", reason: "pure_docs", receipt: reviewRec };
+  } else if (fp.status === "unknown") {
+    review = { status: "unverified", reason: "target_unknown", reasons: fp.unknownReasons, receipt: reviewRec };
+  } else if (!reviewRec) {
+    review = { status: "unverified", reason: "missing_review", receipt: null };
+  } else {
+    const fresh = checkReceiptFreshness(reviewRec, { fp, currentBranch, taskId });
+    if (!fresh.fresh || reviewRec.status === "unverified") {
+      review = { status: "unverified", reason: fresh.reasons[0] || "stale_diff_hash", reasons: fresh.reasons, receipt: reviewRec };
+    } else if (reviewRec.verdict === "FINDINGS" || reviewRec.status === "fail") {
+      review = { status: "fail", reason: "review_findings", verdict: reviewRec.verdict || "FINDINGS", receipt: reviewRec };
+    } else if (reviewRec.verdict !== "LGTM") {
+      review = { status: "unverified", reason: "review_not_lgtm", verdict: reviewRec.verdict || "UNKNOWN", receipt: reviewRec };
+    } else {
+      review = { status: "pass", reason: "ok", verdict: "LGTM", diffHash: fresh.recordedHash, receipt: reviewRec };
+    }
+  }
+  const checks = { verify, coverage, review };
+  const breakerTripped = verify.breakerTripped === true;
+  const ordered = [
+    ["verify", verify],
+    ["coverage", coverage],
+    ["review", review]
+  ];
+  const blockingEntry = ordered.find(([, c]) => c.status === "fail" || c.status === "unverified") || null;
+  const allSatisfied = ordered.every(([, c]) => c.status === "pass" || c.status === "not_applicable");
+  const hasFailure = ordered.some(([, c]) => c.status === "fail");
+  let deliveryStatus;
+  if (breakerTripped) {
+    deliveryStatus = "handed_off";
+  } else if (hasFailure) {
+    deliveryStatus = "failed";
+  } else if (allSatisfied && (!taskState.exists || taskState.effectiveApproved)) {
+    deliveryStatus = "passed";
+  } else {
+    deliveryStatus = "pending";
+  }
+  return {
+    ok: deliveryStatus === "passed",
+    deliveryStatus,
+    breakerTripped,
+    taskId,
+    taskState,
+    scope: fp.scope,
+    fingerprint: fp,
+    fileClasses,
+    checks,
+    blockingCheck: blockingEntry ? { name: blockingEntry[0], ...blockingEntry[1] } : null
+  };
+}
+
+// craft-super-code/scripts/lib/continuation.mjs
+function continuation(root, state, next, budget, failures, protection, validateOwner) {
+  const { task } = state.taskState;
+  const { taskId } = task;
+  const fp = state.fingerprint;
+  const previous = readTaskEvidence(root, "cursor", { taskId });
+  const revision = digest(JSON.stringify([fp.branch, fp.headSha, fp.digest, task.planVersion]));
+  const gates = Object.entries(state.checks).map(([name, row]) => [name, row.status]);
+  const key = digest(JSON.stringify([
+    revision,
+    next.action,
+    gates,
+    protection.binding,
+    failures,
+    budget?.warning
+  ]));
+  const resume = previous && previous.revision !== revision ? "revalidate" : "continue";
+  let checkpoint2 = "current";
+  if (previous?.key !== key) {
+    validateOwner();
+    recordTaskEvidence(root, "cursor", {
+      key,
+      revision,
+      gates,
+      action: next.action,
+      failures,
+      diffHash: fp.digest
+    }, { taskId });
+    requireInput(readTaskEvidence(root, "cursor", { taskId })?.key === key, "Checkpoint unavailable");
+    checkpoint2 = "saved";
+  }
+  const steps = [];
+  if (protection.blocked) steps.push("inspect_artifacts");
+  if (failures >= 2) steps.push("change_hypothesis");
+  if (budget?.warning) steps.push("compact_with_checkpoint");
+  steps.push(next.action);
+  return { resume, checkpoint: checkpoint2, steps, acceptanceCount: task.acceptanceItems.length };
+}
+
+// craft-super-code/scripts/lib/steering.mjs
+import fs8 from "node:fs";
+import path7 from "node:path";
+
+// craft-context/learning.mjs
+function learn(history) {
+  const rejected = history.filter((row) => !row.passed || !row.firstAcceptance || row.latestAcceptance === false).length;
+  const repairs = history.filter((row) => row.failures > 0).length;
+  let policy = "observe";
+  if (rejected) policy = "challenge";
+  else if (repairs) policy = "reproduce";
+  else if (history.length >= 2) policy = "reuse";
+  return { policy, assessed: history.length, rejected, repairs };
+}
+function lessons(history, keys) {
+  const assessed = history.filter((row) => Array.isArray(row.rejectedItems));
+  if (!assessed.length) return [];
+  return keys.map((key, index) => {
+    const rejected = assessed.filter((row) => row.rejectedItems.includes(key)).length;
+    let action = "observe";
+    if (rejected) action = "suspend";
+    else if (assessed.length >= 2) action = "reuse";
+    return { index, assessed: assessed.length, rejected, action };
+  });
+}
+
+// craft-slim/allocation.mjs
+function allocate(compression, budget) {
+  const expanded = compression.expansions >= 2;
+  const view = expanded ? "targeted_source" : "summary";
+  if (!budget) return { total: null, view };
+  const total = Math.max(0, Math.min(16384, budget.limit - budget.used));
+  const churn = compression.expandedChars > compression.savedChars;
+  let sourceShare = budget.warning ? 0.2 : 0.3;
+  if (expanded) sourceShare = churn && !budget.warning ? 0.6 : 0.5;
+  const sources = Math.floor(total * sourceShare);
+  const tests = Math.floor(total * (budget.warning ? 0.4 : 0.3));
+  return { total, sources, tests, reserve: total - sources - tests, view };
+}
+
+// craft-usage/selection.mjs
+function select(protection, failures, budget, usage2 = {}) {
+  let route = "standard";
+  if (protection.denials || protection.stopRequests) route = "check_protection";
+  else if (failures >= 2) route = "change_hypothesis";
+  else if (budget?.warning || pressure(usage2).reworkShare > 0.5) route = "focus";
+  return { route, metered: Number.isSafeInteger(usage2.inputTokens) };
+}
+var valid2 = (n) => Number.isSafeInteger(n) && n >= 0;
+function summarize(history) {
+  const groups = /* @__PURE__ */ new Map();
+  const owners = /* @__PURE__ */ new Map();
+  for (const row of history) {
+    const { usage: usage2 } = row;
+    const host = ["codex", "claude", "antigravity"].includes(usage2?.host) ? usage2.host : "unknown";
+    const adopted = row.uses?.length ? "recorded" : "unobserved";
+    const key = [host, adopted].join("/");
+    const group = groups.get(key) ?? {
+      host,
+      adopted,
+      tasks: 0,
+      accepted: 0,
+      first: 0,
+      tokens: 0,
+      micros: 0,
+      complete: true,
+      observations: {}
+    };
+    groups.set(key, group);
+    group.tasks++;
+    const roles = ["verification", "impact", "compression", "protection", "recall", "usage"];
+    for (const role of roles) {
+      if (!row.observed?.includes(role)) continue;
+      const count2 = group.observations[role] ?? { tasks: 0, accepted: 0 };
+      count2.tasks++;
+      if (row.passed && row.latestAcceptance) count2.accepted++;
+      group.observations[role] = count2;
+    }
+    if (row.firstAcceptance) group.first++;
+    if (row.passed && row.latestAcceptance) group.accepted++;
+    if (usage2?.coverage !== "complete" || !usage2.charges?.length) {
+      group.complete = false;
+      continue;
+    }
+    for (const [id, amount] of usage2.charges) {
+      if (owners.has(id)) {
+        group.complete = false;
+        owners.get(id).complete = false;
+      }
+      owners.set(id, group);
+      group.complete &&= valid2(amount);
+      group.micros += amount;
+    }
+    const { input_tokens: input, output_tokens: output } = usage2.tokens;
+    group.complete &&= valid2(input) && valid2(output);
+    group.tokens += input + output;
+  }
+  return [...groups.values()].map((group) => {
+    const { host, adopted, tasks, accepted, first, complete, tokens, micros, observations } = group;
+    const measured2 = complete && accepted && valid2(tokens) && valid2(micros);
+    return {
+      observations,
+      host,
+      contextUse: adopted,
+      tasks,
+      accepted,
+      firstAcceptanceRate: first / tasks,
+      tokensPerSuccess: measured2 ? tokens / accepted : null,
+      usdMicrosPerSuccess: measured2 ? micros / accepted : null
+    };
+  });
+}
+function pressure(usage2 = {}) {
+  const { inputTokens: total, reworkInputTokens: rework } = usage2;
+  const known = valid2(total) && total > 0 && valid2(rework) && rework <= total;
+  return { reworkShare: known ? rework / total : null };
+}
+
 // craft-super-code/scripts/lib/steering.mjs
 function cohort(task) {
   return digest(JSON.stringify([
@@ -437,27 +1610,57 @@ function priorTasks(root, task) {
   try {
     const directory2 = safePath(root, ".craft/tmp/tasks");
     const group = cohort(task);
-    const ids = fs6.readdirSync(directory2);
+    const ids = fs8.readdirSync(directory2);
     if (ids.length > 64) return { policy: "partial" };
     for (const id of ids) {
       if (id === task.taskId) continue;
-      const file = safePath(root, path5.join(directory2, id, "outcomes.json"));
-      if (!fs6.existsSync(file)) continue;
+      const file = safePath(root, path7.join(directory2, id, "outcomes.json"));
+      if (!fs8.existsSync(file)) continue;
       const data = JSON.parse(readEvidence(root, file, 32768));
-      const matching = Object.values(data).filter((row) => row.cohort === group && typeof row.latestAcceptance === "boolean" && typeof row.firstAcceptance === "boolean");
-      if (matching.length) {
-        const rejected = matching.find((row) => !row.latestAcceptance || !row.firstAcceptance);
-        history.push(rejected ?? matching[0]);
+      const state = path7.join(directory2, id, "state.json");
+      if (!fs8.existsSync(state)) continue;
+      const plan = JSON.parse(readEvidence(root, state, 65536));
+      if (!plan.approved || plan.planHash !== plan.approvedPlanHash || plan.taskId !== id) continue;
+      if (plan.mode !== task.mode || cohort(plan) !== group) continue;
+      const row = data[digest(JSON.stringify([plan.planHash, plan.planVersion]))];
+      if (row?.cohort === group && row.mode === task.mode && typeof row.passed === "boolean" && typeof row.latestAcceptance === "boolean" && typeof row.firstAcceptance === "boolean") {
+        history.push(row);
       }
     }
+    const keys = task.acceptanceItems.map((item) => digest(item));
+    return { ...learn(history), lessons: lessons(history, keys), attribution: summarize(history) };
   } catch {
     return { policy: "unavailable" };
   }
-  return learn(history);
+}
+function feedback({ lessons: items = [], attribution = [], rejected }, signals) {
+  const proposals = [];
+  const propose = (reason, trial, regression) => proposals.push({ reason, trial, regression });
+  const cost = pressure(signals.usage.counts);
+  if (rejected) propose("qa_regression", "replay_rejected", "verify_first_acceptance");
+  if (cost.reworkShare > 0.5) propose("rework", "narrow_scope", "compare_tokens_per_success");
+  if (signals.compression.counts?.expansions >= 2) {
+    propose("repeat_expansion", "targeted_source", "preserve_failure_lines");
+  }
+  const recall = signals.recall?.counts;
+  if (recall?.displayed && recall.adoptions === 0) {
+    propose("unused_recall", "inspect_relevance", "compare_adoption");
+  }
+  if (signals.protection.counts?.denials >= 2) {
+    propose("repeat_denial", "review_policy", "replay_controls_and_contacts");
+  }
+  return {
+    causal: false,
+    transfer: "review_required",
+    lessons: items,
+    attribution,
+    pressure: cost,
+    proposals
+  };
 }
 function steer(root, task, collaboration, failures, budget) {
   const { signals } = collaboration;
-  const history = priorTasks(root, task);
+  const { lessons: items, attribution, ...history } = priorTasks(root, task);
   const allocation = allocate(signals.compression.counts ?? {}, budget);
   const strategy = select(signals.protection.counts ?? {}, failures, budget, signals.usage.counts);
   const tools = [];
@@ -467,7 +1670,8 @@ function steer(root, task, collaboration, failures, budget) {
   if (history.policy === "challenge" || history.policy === "reproduce") tools.push("craft-delivery replay");
   if (allocation.view === "targeted_source") tools.push("craft-slim --expand");
   if (strategy.route === "focus") tools.push("craft-usage audit");
-  return { history, allocation, strategy, tools, advisory: true };
+  const report2 = feedback({ lessons: items, attribution, rejected: history.rejected }, signals);
+  return { history, allocation, strategy, tools, feedback: report2, advisory: true };
 }
 
 // ../craft-common/craft-common-base/advice.mjs
@@ -514,8 +1718,8 @@ function resolveClaims({ revision, claims = [] }) {
     visiting.add(id);
     const needs = rows(byId.get(id).needs).map(resolve);
     visiting.delete(id);
-    const valid2 = needs.length && needs.every((state) => ["observed", "supported"].includes(state));
-    states.set(id, valid2 ? "supported" : "reconsider");
+    const valid3 = needs.length && needs.every((state) => ["observed", "supported"].includes(state));
+    states.set(id, valid3 ? "supported" : "reconsider");
     return states.get(id);
   }
   return claims.map(({ id, kind }) => ({ id, kind, state: resolve(id) }));
@@ -524,7 +1728,7 @@ function resolveClaims({ revision, claims = [] }) {
 // craft-context/advice.mjs
 function advise(input) {
   const claims = resolveClaims(input);
-  const valid2 = new Set(claims.filter((c) => ["supported", "observed"].includes(c.state)).map((c) => c.id));
+  const valid3 = new Set(claims.filter((c) => ["supported", "observed"].includes(c.state)).map((c) => c.id));
   const candidates = /* @__PURE__ */ new Map();
   const project = token(input.project);
   for (const row of rows(input.lessons)) {
@@ -541,7 +1745,7 @@ function advise(input) {
       stale: false
     };
     candidates.set(id, candidate);
-    const supported = rows(row.needs).length && row.needs.every((key) => valid2.has(key));
+    const supported = rows(row.needs).length && row.needs.every((key) => valid3.has(key));
     if (!supported) {
       candidate.stale = true;
       continue;
@@ -645,8 +1849,14 @@ function advise2({ entities, links, changed, contractReview, revision }) {
 }
 
 // craft-slim/advice.mjs
-function advise3({ reads, budget, focus = [] }) {
+function advise3({ reads, budget, focus = [], anchors = [] }) {
   const remaining = /* @__PURE__ */ new Map();
+  const previousKeys = /* @__PURE__ */ new Set();
+  for (const anchor of rows(anchors)) {
+    const key = `${token(anchor.file)}:${count(anchor.line)}`;
+    check(anchor.line > 0 && typeof anchor.text === "string" && !previousKeys.has(key));
+    previousKeys.add(key);
+  }
   const priorities = rows(focus).map(token);
   const limit = count(budget);
   let repeatedBytes = 0;
@@ -667,24 +1877,50 @@ function advise3({ reads, budget, focus = [] }) {
         continue;
       }
       const previous = remaining.get(key);
-      if (previous && previous.priority >= 4) pastFailures.push(previous);
+      if (previous && previous.priority >= 8) pastFailures.push(previous);
       unique++;
-      const critical = /error|fail|panic|exception|fatal|失败|错误/iu.test(text4);
+      const failure = /error|fail|panic|exception|fatal|失败|错误/iu.test(text4);
+      const decision = /^\s*(?:决策|结论|约束|限制|decision|conclusion|constraint)\s*[:：]/iu.test(text4);
       const relevance = priorities.some((term) => text4.includes(term));
-      const priority = Number(critical) * 4 + Number(relevance) * 2 + Number(remaining.has(key));
+      let priority = Number(relevance) * 2 + Number(remaining.has(key));
+      if (failure) priority += 8;
+      else if (decision || previousKeys.has(key)) priority = 4;
       remaining.set(key, { text: text4, size, priority, index, line });
     }
   }
   let used = 0;
   const keep = [];
+  const missing = [];
+  const changed = [];
+  const restore = [];
+  for (const [index, anchor] of anchors.entries()) {
+    const current = remaining.get(`${anchor.file}:${anchor.line}`);
+    if (!current) missing.push(index);
+    else if (current.text !== anchor.text) changed.push(index);
+    else restore.push([current.index, current.line]);
+  }
+  const critical = [];
   const ordered = [...pastFailures, ...remaining.values()].sort((a, b) => b.priority - a.priority);
   for (const row of ordered) {
     if (row.priority < 4 && used + row.size > limit) continue;
     used += row.size;
-    keep.push([row.index, row.line]);
+    const position = [row.index, row.line];
+    keep.push(position);
+    if (row.priority >= 4) critical.push(position);
   }
   const deferred = unique - keep.length;
-  return { bytes, repeatedBytes, used, keep, deferred, overBudget: used > limit };
+  return {
+    bytes,
+    repeatedBytes,
+    used,
+    keep,
+    deferred,
+    overBudget: used > limit,
+    critical,
+    missing,
+    changed,
+    restore
+  };
 }
 
 // craft-usage/advice.mjs
@@ -747,7 +1983,8 @@ function advise5({ host, doctor, probe, now, copies = [] }) {
   const results = probe?.results;
   const age = count(now) - count(probe?.at ?? 0);
   const guarded = host === "codex" && probe?.scope === "isolated-guard";
-  const recent = probe?.host === host && (guarded || probe.scope === "isolated-default") && age >= 0 && age <= 864e5 && results;
+  const reviewed = host === "codex" && probe?.scope === "isolated-reviewed" && probe.trust === "trusted";
+  const recent = probe?.host === host && (guarded || reviewed || probe.scope === "isolated-default") && age >= 0 && age <= 864e5 && results;
   let prompt = "unknown";
   if (recent) {
     if (results.phone === "received" || results.email === "received" || results.control === "blocked" || results.extra === "blocked") prompt = "failed";
@@ -762,7 +1999,8 @@ function advise5({ host, doctor, probe, now, copies = [] }) {
   return {
     configured,
     hookRecord: Boolean(observed),
-    isolatedPrompt: guarded ? "unknown" : prompt,
+    isolatedPrompt: guarded || reviewed ? "unknown" : prompt,
+    reviewedPrompt: reviewed ? prompt : "unknown",
     guardedPrompt: guarded ? prompt : "unknown",
     trust: "unknown",
     dailyEnforcement: "unknown",
@@ -863,6 +2101,46 @@ function advise6(input) {
   return { analysis, unavailable, claims, steps, batches, blocked: [...blocked], next: batches[0] ?? [], independentQA: "required" };
 }
 
+// craft-super-code/scripts/lib/scoped-impact.mjs
+import { execFileSync as execFileSync3 } from "node:child_process";
+
+// craft-codebase/business.mjs
+var contracts = {
+  api: /(?:\b(?:fetch|get|put|post|patch|delete)|@\w*Mapping)\s*\(\s*["'](\/[\w./:{}-]{1,150})["']/giu,
+  message: /\b(?:publish|subscribe|emit|send|on)\s*\(\s*["']([\w.:-]{1,120})["']/gu,
+  storage: /\b(?:from|update|insert\s+into|join)\s+([a-z_][\w.]{0,90})\b/giu,
+  field: /(?:@JsonProperty\s*\(\s*|json:|alias\s*=\s*)["']([\w-]{1,80})["',]|^\s*([a-z_]\w{0,79})\??\s*:/giu,
+  rule: /\b([a-z_]\w{0,79})\s*===?\s*["']([\w-]{1,80})["']/giu
+};
+function findContracts(files) {
+  const groups = /* @__PURE__ */ new Map();
+  let partial = false;
+  for (const { source, ...location } of files) {
+    const lines = source.split("\n", 2049);
+    if (lines.length > 2048) partial = true;
+    for (const [i, text4] of lines.slice(0, 2048).entries()) {
+      if (/^\s*(?:\/\/|#|--)/u.test(text4)) continue;
+      for (const [kind, pattern] of Object.entries(contracts)) {
+        for (const match of text4.matchAll(pattern)) {
+          const key = [kind, ...match.slice(1).filter(Boolean)].join("\0");
+          if (!groups.has(key)) {
+            if (groups.size >= 512) {
+              partial = true;
+              continue;
+            }
+            groups.set(key, { kind, refs: [] });
+          }
+          const { refs } = groups.get(key);
+          if (refs.length === 32) partial = true;
+          else refs.push({ ...location, line: i + 1 });
+        }
+      }
+    }
+  }
+  const links = [...groups.values()].filter(({ refs }) => refs.some((row) => row.changed) && refs.some((row) => row.repo !== refs[0].repo || row.index !== refs[0].index));
+  return { links, partial };
+}
+
 // craft-codebase/lineage.mjs
 var alias = /(?:@JsonProperty\s*\(\s*|json:|alias\s*=\s*|\[\s*|^\s*)["']([A-Za-z_][\w-]{0,79})(?:,[^"']*)?["']/gu;
 var property = /^\s*([A-Za-z_]\w{0,79})\??\s*:/u;
@@ -893,12 +2171,12 @@ function lineage(files) {
 }
 
 // craft-super-code/scripts/lib/scoped-impact.mjs
-import fs7 from "node:fs";
+import fs9 from "node:fs";
 
 // craft-codebase/structural-parser.ts
-import path6 from "node:path";
+import path8 from "node:path";
 function detectLanguage(filePath) {
-  const ext = path6.extname(filePath).toLowerCase();
+  const ext = path8.extname(filePath).toLowerCase();
   if (ext === ".java") return "java";
   if (ext === ".ts" || ext === ".tsx" || ext === ".mts" || ext === ".cts") return "typescript";
   if (ext === ".js" || ext === ".jsx" || ext === ".mjs" || ext === ".cjs") return "javascript";
@@ -1438,13 +2716,13 @@ function proposeTests(root, scope, changed) {
     if (!language) continue;
     try {
       const full = safePath(root, file);
-      const stat3 = fs7.lstatSync(full);
+      const stat3 = fs9.lstatSync(full);
       if (!stat3.isFile() || stat3.size > Math.min(remaining, 262144)) {
         partial = true;
         continue;
       }
       remaining -= stat3.size;
-      const source = fs7.readFileSync(full, "utf8");
+      const source = fs9.readFileSync(full, "utf8");
       sources.push({ index: scope.indexOf(file), source, changed: changed.includes(file) });
       const code = language === "python" ? source : stripCCommentsPreservingLines(source);
       const masked = code.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`[^`\n]*`|#.*/gu, " ");
@@ -1457,7 +2735,7 @@ function proposeTests(root, scope, changed) {
       partial = true;
     }
   }
-  const references2 = (parsed, targets) => parsed.references.some((ref) => targets.has(ref.symbolName));
+  const references2 = (parsed, targets2) => parsed.references.some((ref) => targets2.has(ref.symbolName));
   const callers = /* @__PURE__ */ new Set();
   for (const parsed of consumers) {
     const lines = parsed.references.filter((ref) => names.has(ref.symbolName)).map((ref) => ref.line);
@@ -1472,7 +2750,73 @@ function proposeTests(root, scope, changed) {
     else if (references2(parsed, callers)) indirect.push(file);
   }
   const fields2 = lineage(sources);
-  return { advisory: true, fields: fields2, status: partial || fields2.truncated ? "partial" : "scoped", candidates: [...candidates, ...indirect].sort(), indirect: indirect.sort() };
+  const business = businessImpact([{ root, scope, changed }]);
+  return {
+    advisory: true,
+    business,
+    fields: fields2,
+    status: partial || fields2.truncated ? "partial" : "scoped",
+    candidates: [...candidates, ...indirect].sort(),
+    indirect: indirect.sort()
+  };
+}
+function businessImpact(repos) {
+  if (process.env.SC_TEST_IMPACT === "off") return { status: "disabled" };
+  const files = [];
+  const history = [];
+  let partial = false;
+  let remaining = 2 * 1024 * 1024;
+  let attempts = 0;
+  let scanned = 0;
+  for (const [repo, slice] of repos.entries()) {
+    if (!Array.isArray(slice?.scope)) {
+      partial = true;
+      continue;
+    }
+    const { root, scope, changed } = slice;
+    for (const [index, file] of scope.entries()) {
+      if (++scanned > 100) {
+        partial = true;
+        break;
+      }
+      try {
+        if (!detectLanguage(file) && !/\.sql$/iu.test(file)) {
+          partial = true;
+          continue;
+        }
+        const source = readEvidence(root, file, Math.min(262144, remaining));
+        remaining -= Buffer.byteLength(source);
+        const edited = changed.includes(file);
+        files.push({ repo, index, source, changed: edited, test: testFile.test(file) });
+        if (!edited) continue;
+        if (++attempts > 8) {
+          partial = true;
+          continue;
+        }
+        const commits = execFileSync3("git", [
+          "--literal-pathspecs",
+          "log",
+          "--no-show-signature",
+          "--format=%H",
+          "-2",
+          "--",
+          file
+        ], {
+          cwd: root,
+          env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" },
+          encoding: "utf8",
+          timeout: 350,
+          maxBuffer: 1024,
+          stdio: ["ignore", "pipe", "pipe"]
+        }).split("\n").filter((sha) => /^[a-f0-9]{40,64}$/u.test(sha));
+        history.push({ repo, index, commits });
+      } catch {
+        partial = true;
+      }
+    }
+  }
+  const evidence = findContracts(files);
+  return { advisory: true, confidence: "candidate", partial: partial || evidence.partial, links: evidence.links, history };
 }
 
 // craft-usage/trace-report.ts
@@ -1654,12 +2998,12 @@ function parseClaudeLine(line) {
     const parsed = [];
     for (const raw of attachment.files) {
       if (!isRecord(raw)) continue;
-      const path22 = asString(raw.path);
-      if (!path22) continue;
+      const path24 = asString(raw.path);
+      if (!path24) continue;
       parsed.push({
         host: "claude",
         at,
-        path: path22,
+        path: path24,
         kind: asString(raw.type) ?? "Unknown",
         chars: typeof raw.content === "string" ? raw.content.length : 0
       });
@@ -2055,12 +3399,12 @@ function dedupeCodex(blocks) {
 }
 
 // craft-usage/task.ts
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 
 // craft-usage/pricing.ts
-import fs8 from "node:fs";
+import fs10 from "node:fs";
 import os2 from "node:os";
-import path7 from "node:path";
+import path9 from "node:path";
 var DEFAULT_PRICING_TABLE = {
   "claude-opus-4": { input: 15, output: 75, cache_read: 1.5, cache_write: 18.75 },
   "claude-sonnet-4": { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 },
@@ -2083,10 +3427,10 @@ var DEFAULT_PRICING_TABLE = {
   "deepseek-v3": { input: 0.27, output: 1.1, cache_read: 0.07 }
 };
 function loadPricingTable(env = process.env) {
-  const customPath = env.CRAFT_PRICING_FILE || path7.join(os2.homedir(), ".craft", "pricing.json");
+  const customPath = env.CRAFT_PRICING_FILE || path9.join(os2.homedir(), ".craft", "pricing.json");
   try {
-    if (!fs8.existsSync(customPath)) return DEFAULT_PRICING_TABLE;
-    const raw = JSON.parse(fs8.readFileSync(customPath, "utf8"));
+    if (!fs10.existsSync(customPath)) return DEFAULT_PRICING_TABLE;
+    const raw = JSON.parse(fs10.readFileSync(customPath, "utf8"));
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return DEFAULT_PRICING_TABLE;
     const merged = { ...DEFAULT_PRICING_TABLE };
     for (const [k, v] of Object.entries(raw)) {
@@ -2268,11 +3612,11 @@ function reconcileTask(task, records, links, pricing = DEFAULT_PRICING_TABLE, hi
         priced: group.priced,
         rates: Object.fromEntries(group.rates)
       })),
-      tableDigest: createHash3("sha256").update(JSON.stringify(history.length ? history : pricing)).digest("hex"),
+      tableDigest: createHash5("sha256").update(JSON.stringify(history.length ? history : pricing)).digest("hex"),
       estimatedUsd: priced ? Number(estimate.toFixed(6)) : null,
       actualUsd: complete && !missing ? billed / 1e6 : null,
       billSource: ledger ? "user-supplied-request-list" : null,
-      billDigest: ledger ? createHash3("sha256").update(JSON.stringify(ledger)).digest("hex") : null,
+      billDigest: ledger ? createHash5("sha256").update(JSON.stringify(ledger)).digest("hex") : null,
       unpriced: matched - priced
     },
     stages: Object.fromEntries(stages),
@@ -2288,797 +3632,6 @@ function reconcileTask(task, records, links, pricing = DEFAULT_PRICING_TABLE, hi
 // craft-super-code/scripts/lib/outcomes.mjs
 import path10 from "node:path";
 import fs11 from "node:fs";
-
-// craft-super-code/scripts/lib/task-state.mjs
-import { spawnSync as spawnSync2 } from "node:child_process";
-import { createHash as createHash5 } from "node:crypto";
-import fs10 from "node:fs";
-import path9 from "node:path";
-
-// craft-super-code/scripts/lib/diff-fingerprint.mjs
-import { spawnSync } from "node:child_process";
-import { createHash as createHash4 } from "node:crypto";
-import fs9 from "node:fs";
-import path8 from "node:path";
-var EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-var DEFAULT_MAX_FILE_BYTES = 4 * 1024 * 1024;
-var VALID_SCOPES = ["workspace", "staged", "commit", "merge-preview"];
-var INTERNAL_META_RE = /^(?:\.craft|\.super-code|\.scratch)\//u;
-var DOC_EXT_RE = /\.(?:md|mdx|txt|rst|adoc)$/iu;
-var DOC_BASENAME_RE = /^(?:LICENSE|NOTICE|AUTHORS|CONTRIBUTORS|CHANGELOG|HISTORY|README)(?:\.[A-Za-z0-9_-]+)?$/iu;
-var EXECUTABLE_EXT_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|py|java|kt|kts|go|rs|c|cc|cpp|h|hpp|cs|rb|php|swift|scala|sh|bash|zsh|vue|svelte)$/iu;
-var CONFIG_CI_PATH_RE = /(?:^|\/)(?:\.github\/workflows\/|\.gitlab-ci\.yml$|Jenkinsfile$|\.circleci\/|Dockerfile(?:\..+)?$|docker-compose[^/]*\.ya?ml$|Makefile$|nginx[^/]*$|routes?\.[^/]+$|pom\.xml$|build\.gradle(?:\.kts)?$|\.(?:env)(?:\..+)?$)|\.(?:ya?ml|json|toml|ini|conf|cfg|sql|graphql|proto|xml)$/iu;
-function normalizeRelPath(filePath) {
-  return String(filePath).replace(/\\/gu, "/").replace(/^\.\//u, "");
-}
-function isInternalMetaPath(filePath) {
-  return INTERNAL_META_RE.test(normalizeRelPath(filePath));
-}
-function defaultRunGit(root, args, { maxBuffer = 8 * 1024 * 1024, timeout = 5e3 } = {}) {
-  const res = spawnSync("git", args, {
-    cwd: root,
-    encoding: "utf8",
-    timeout,
-    maxBuffer,
-    windowsHide: true
-  });
-  return {
-    status: res.error ? 128 : res.status ?? 1,
-    stdout: res.stdout || "",
-    stderr: res.stderr || ""
-  };
-}
-function gitTrim(runGit2, root, args) {
-  const res = runGit2(root, args);
-  if (res.status !== 0) return null;
-  const trimmed = res.stdout.trim();
-  return trimmed || null;
-}
-function parsePorcelainZ(stdout) {
-  const entries = [];
-  const tokens = String(stdout || "").split("\0");
-  for (let i = 0; i < tokens.length; i += 1) {
-    const token2 = tokens[i];
-    if (token2.length < 4) continue;
-    const xy = token2.slice(0, 2);
-    const filePath = normalizeRelPath(token2.slice(3));
-    let origPath = null;
-    if (xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") {
-      const next = tokens[i + 1];
-      if (next !== void 0) {
-        origPath = normalizeRelPath(next);
-        i += 1;
-      }
-    }
-    if (isInternalMetaPath(filePath)) continue;
-    entries.push({ xy, path: filePath, origPath });
-  }
-  entries.sort((a, b) => a.path.localeCompare(b.path) || a.xy.localeCompare(b.xy));
-  return entries;
-}
-function parseRawDiffZ(stdout) {
-  const entries = [];
-  const tokens = String(stdout || "").split("\0");
-  for (let i = 0; i < tokens.length; i += 1) {
-    const header = tokens[i];
-    if (!header.startsWith(":")) continue;
-    const parts = header.slice(1).split(" ");
-    const status = parts[4] || "";
-    const firstPath = tokens[i + 1];
-    if (firstPath === void 0) break;
-    i += 1;
-    let filePath = normalizeRelPath(firstPath);
-    let origPath = null;
-    if (status.startsWith("R") || status.startsWith("C")) {
-      const destPath = tokens[i + 1];
-      if (destPath !== void 0) {
-        origPath = filePath;
-        filePath = normalizeRelPath(destPath);
-        i += 1;
-      }
-    }
-    if (isInternalMetaPath(filePath)) continue;
-    entries.push({
-      oldMode: parts[0],
-      newMode: parts[1],
-      oldSha: parts[2],
-      newSha: parts[3],
-      status,
-      path: filePath,
-      origPath
-    });
-  }
-  entries.sort((a, b) => a.path.localeCompare(b.path) || a.status.localeCompare(b.status));
-  return entries;
-}
-function parseBinaryNumstatZ(stdout) {
-  const binaries = [];
-  const tokens = String(stdout || "").split("\0");
-  for (let i = 0; i < tokens.length; i += 1) {
-    const token2 = tokens[i];
-    if (!token2.startsWith("-	-	")) continue;
-    let filePath = token2.slice(4);
-    if (!filePath) {
-      const dest = tokens[i + 2];
-      if (dest) filePath = dest;
-      i += 2;
-    }
-    const norm = normalizeRelPath(filePath);
-    if (norm && !isInternalMetaPath(norm)) binaries.push(norm);
-  }
-  return [...new Set(binaries)].sort();
-}
-function parseIndexBlobsZ(stdout) {
-  const map = /* @__PURE__ */ new Map();
-  for (const record of String(stdout || "").split("\0")) {
-    if (!record) continue;
-    const tabIdx = record.indexOf("	");
-    if (tabIdx < 0) continue;
-    const meta = record.slice(0, tabIdx).split(" ");
-    const filePath = normalizeRelPath(record.slice(tabIdx + 1));
-    map.set(filePath, `${meta[0]}:${meta[1]}`);
-  }
-  return map;
-}
-function isBinaryBuffer(buf) {
-  const limit = Math.min(buf.length, 8192);
-  for (let i = 0; i < limit; i += 1) {
-    if (buf[i] === 0) return true;
-  }
-  return false;
-}
-function hashWorktreeFile(absPath, maxBytes, fsOps) {
-  let stat3;
-  try {
-    stat3 = fsOps.lstatSync(absPath);
-  } catch (err) {
-    if (err && err.code === "ENOENT") {
-      return { ok: true, kind: "deleted", digest: "DELETED", binary: false };
-    }
-    return { ok: false, reason: "unreadable" };
-  }
-  if (stat3.isSymbolicLink()) {
-    try {
-      const target = fsOps.readlinkSync(absPath, "utf8");
-      const digest2 = createHash4("sha256").update(`SYMLINK\0${target}`).digest("hex");
-      return { ok: true, kind: "symlink", digest: digest2, binary: false };
-    } catch {
-      return { ok: false, reason: "unreadable" };
-    }
-  }
-  if (!stat3.isFile()) {
-    return { ok: false, reason: "unsupported_entry" };
-  }
-  if (stat3.size > maxBytes) {
-    return { ok: false, reason: "too_large" };
-  }
-  try {
-    const buf = fsOps.readFileSync(absPath);
-    const binary = isBinaryBuffer(buf);
-    const digest2 = createHash4("sha256").update(buf).digest("hex");
-    return { ok: true, kind: "file", digest: digest2, binary };
-  } catch {
-    return { ok: false, reason: "unreadable" };
-  }
-}
-function makeUnknownResult({ scope, baseSha = null, headSha = null, treeSha = null, branch = null, files = [], untrackedHashed = [], binaryFiles = [], unknownReasons }) {
-  return {
-    ok: false,
-    status: "unknown",
-    scope,
-    baseSha,
-    headSha,
-    treeSha,
-    branch,
-    digest: null,
-    clean: false,
-    files,
-    untrackedHashed,
-    binaryFiles,
-    unknownReasons
-  };
-}
-function computeRawScopedFingerprint({ runGit: runGit2, root, scope, baseSha, targetSha, headSha, treeSha, branch, rawArgs, numstatArgs }) {
-  const rawRes = runGit2(root, rawArgs);
-  if (rawRes.status !== 0) {
-    return makeUnknownResult({ scope, baseSha, headSha, treeSha, branch, unknownReasons: [`git_diff_failed:${scope}`] });
-  }
-  const entries = parseRawDiffZ(rawRes.stdout);
-  if (entries.length === 0) {
-    return {
-      ok: true,
-      status: "ok",
-      scope,
-      baseSha,
-      headSha,
-      treeSha,
-      branch,
-      digest: null,
-      clean: true,
-      files: [],
-      untrackedHashed: [],
-      binaryFiles: [],
-      unknownReasons: []
-    };
-  }
-  const numRes = runGit2(root, numstatArgs);
-  const binaryFiles = numRes.status === 0 ? parseBinaryNumstatZ(numRes.stdout) : [];
-  const hasher = createHash4("sha256").update(`scope=${scope}\0base=${baseSha}\0target=${targetSha || ""}\0`);
-  for (const e of entries) {
-    hasher.update(`${e.status}	${e.oldMode}	${e.newMode}	${e.oldSha}	${e.newSha}	${e.path}	${e.origPath || ""}\0`);
-  }
-  return {
-    ok: true,
-    status: "ok",
-    scope,
-    baseSha,
-    headSha,
-    treeSha,
-    branch,
-    digest: hasher.digest("hex").slice(0, 16),
-    clean: false,
-    files: entries.map((e) => e.path),
-    untrackedHashed: [],
-    binaryFiles,
-    unknownReasons: []
-  };
-}
-function computeTargetFingerprint(root, options = {}) {
-  const scope = options.scope || "workspace";
-  const maxBytes = Number.isSafeInteger(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : DEFAULT_MAX_FILE_BYTES;
-  const runGit2 = options.runGit || defaultRunGit;
-  const fsOps = options.fsOps || fs9;
-  if (!VALID_SCOPES.includes(scope)) {
-    return makeUnknownResult({ scope, unknownReasons: [`invalid_scope:${scope}`] });
-  }
-  const branch = gitTrim(runGit2, root, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const headSha = gitTrim(runGit2, root, ["rev-parse", "--verify", "HEAD"]);
-  const treeSha = headSha ? gitTrim(runGit2, root, ["rev-parse", "--verify", "HEAD^{tree}"]) : null;
-  if (scope === "staged") {
-    const baseSha2 = headSha || EMPTY_TREE_SHA;
-    return computeRawScopedFingerprint({
-      runGit: runGit2,
-      root,
-      scope,
-      baseSha: baseSha2,
-      targetSha: "INDEX",
-      headSha,
-      treeSha,
-      branch,
-      rawArgs: ["diff", "--cached", "--raw", "-z", baseSha2],
-      numstatArgs: ["diff", "--cached", "--numstat", "-z", baseSha2]
-    });
-  }
-  if (scope === "commit") {
-    const targetRef = options.targetRef || "HEAD";
-    const resolvedTarget = gitTrim(runGit2, root, ["rev-parse", "--verify", targetRef]);
-    if (!resolvedTarget) {
-      return makeUnknownResult({ scope, headSha, treeSha, branch, unknownReasons: [`invalid_target_ref:${targetRef}`] });
-    }
-    let resolvedBase;
-    if (options.baseRef) {
-      resolvedBase = gitTrim(runGit2, root, ["rev-parse", "--verify", options.baseRef]);
-      if (!resolvedBase) {
-        return makeUnknownResult({ scope, headSha, treeSha, branch, unknownReasons: [`invalid_base_ref:${options.baseRef}`] });
-      }
-    } else {
-      resolvedBase = gitTrim(runGit2, root, ["rev-parse", "--verify", `${resolvedTarget}~1`]) || EMPTY_TREE_SHA;
-    }
-    return computeRawScopedFingerprint({
-      runGit: runGit2,
-      root,
-      scope,
-      baseSha: resolvedBase,
-      targetSha: resolvedTarget,
-      headSha,
-      treeSha,
-      branch,
-      rawArgs: ["diff", "--raw", "-z", resolvedBase, resolvedTarget],
-      numstatArgs: ["diff", "--numstat", "-z", resolvedBase, resolvedTarget]
-    });
-  }
-  if (scope === "merge-preview") {
-    const baseRef = options.baseRef || "HEAD";
-    const targetRef = options.targetRef || "HEAD";
-    const resolvedBase = gitTrim(runGit2, root, ["rev-parse", "--verify", baseRef]);
-    const resolvedTarget = gitTrim(runGit2, root, ["rev-parse", "--verify", targetRef]);
-    if (!resolvedBase || !resolvedTarget) {
-      return makeUnknownResult({
-        scope,
-        baseSha: resolvedBase,
-        headSha,
-        treeSha,
-        branch,
-        unknownReasons: ["invalid_merge_refs"]
-      });
-    }
-    const mt = runGit2(root, ["merge-tree", "--write-tree", resolvedBase, resolvedTarget]);
-    if (mt.status === 1) {
-      return makeUnknownResult({
-        scope,
-        baseSha: resolvedBase,
-        headSha,
-        treeSha,
-        branch,
-        unknownReasons: ["merge_conflict"]
-      });
-    }
-    if (mt.status !== 0) {
-      return makeUnknownResult({
-        scope,
-        baseSha: resolvedBase,
-        headSha,
-        treeSha,
-        branch,
-        unknownReasons: ["merge_tree_failed"]
-      });
-    }
-    const mergedTree = mt.stdout.trim().split(/\r?\n/u)[0].trim();
-    const res = computeRawScopedFingerprint({
-      runGit: runGit2,
-      root,
-      scope,
-      baseSha: resolvedBase,
-      targetSha: mergedTree,
-      headSha,
-      treeSha: mergedTree,
-      branch,
-      rawArgs: ["diff", "--raw", "-z", resolvedBase, mergedTree],
-      numstatArgs: ["diff", "--numstat", "-z", resolvedBase, mergedTree]
-    });
-    return res;
-  }
-  const statusRes = runGit2(root, ["status", "--porcelain=v1", "-z", "-uall"]);
-  if (statusRes.status !== 0) {
-    return makeUnknownResult({ scope, headSha, treeSha, branch, unknownReasons: ["git_status_failed"] });
-  }
-  const baseSha = headSha || EMPTY_TREE_SHA;
-  const entries = parsePorcelainZ(statusRes.stdout);
-  if (entries.length === 0) {
-    return {
-      ok: true,
-      status: "ok",
-      scope,
-      baseSha,
-      headSha,
-      treeSha,
-      branch,
-      digest: null,
-      clean: true,
-      files: [],
-      untrackedHashed: [],
-      binaryFiles: [],
-      unknownReasons: []
-    };
-  }
-  const trackedPaths = entries.filter((e) => e.xy !== "??").map((e) => e.path);
-  let indexBlobs = /* @__PURE__ */ new Map();
-  if (trackedPaths.length > 0) {
-    const lsRes = runGit2(root, ["ls-files", "-s", "-z", "--", ...trackedPaths]);
-    if (lsRes.status === 0) indexBlobs = parseIndexBlobsZ(lsRes.stdout);
-  }
-  const untrackedHashed = [];
-  const binaryFiles = [];
-  const unknownReasons = [];
-  const hasher = createHash4("sha256").update(`scope=workspace\0base=${baseSha}\0`);
-  for (const entry of entries) {
-    const absPath = path8.join(root, entry.path);
-    const fileRes = hashWorktreeFile(absPath, maxBytes, fsOps);
-    if (!fileRes.ok) {
-      unknownReasons.push(`${entry.xy === "??" ? "untracked" : "file"}_${fileRes.reason}:${entry.path}`);
-      continue;
-    }
-    if (entry.xy === "??") untrackedHashed.push(entry.path);
-    if (fileRes.binary) binaryFiles.push(entry.path);
-    const indexBlob = indexBlobs.get(entry.path) || "NOINDEX";
-    hasher.update(`${entry.xy}	${entry.path}	${entry.origPath || ""}	${indexBlob}	${fileRes.kind}	${fileRes.digest}\0`);
-  }
-  const files = entries.map((e) => e.path);
-  if (unknownReasons.length > 0) {
-    return makeUnknownResult({
-      scope,
-      baseSha,
-      headSha,
-      treeSha,
-      branch,
-      files,
-      untrackedHashed,
-      binaryFiles,
-      unknownReasons
-    });
-  }
-  return {
-    ok: true,
-    status: "ok",
-    scope,
-    baseSha,
-    headSha,
-    treeSha,
-    branch,
-    digest: hasher.digest("hex").slice(0, 16),
-    clean: false,
-    files,
-    untrackedHashed,
-    binaryFiles,
-    unknownReasons: []
-  };
-}
-function classifyChangedFiles(root, options = {}) {
-  let files;
-  let status = "ok";
-  let ok = true;
-  if (Array.isArray(options.files)) {
-    files = [...new Set(options.files.map(normalizeRelPath).filter((f) => f && !isInternalMetaPath(f)))].sort();
-  } else {
-    const fp = options.fingerprint || computeTargetFingerprint(root, options);
-    ok = fp.ok;
-    status = fp.status;
-    files = fp.files;
-  }
-  const docFiles = [];
-  const executableFiles = [];
-  const configOrCiFiles = [];
-  const otherFiles = [];
-  for (const rel of files) {
-    const base = path8.posix.basename(rel);
-    if (DOC_EXT_RE.test(rel) || DOC_BASENAME_RE.test(base)) {
-      docFiles.push(rel);
-    } else if (EXECUTABLE_EXT_RE.test(rel)) {
-      executableFiles.push(rel);
-    } else if (CONFIG_CI_PATH_RE.test(rel)) {
-      configOrCiFiles.push(rel);
-    } else {
-      otherFiles.push(rel);
-    }
-  }
-  const hasAnyChanges = files.length > 0;
-  const isPureDocs = hasAnyChanges && docFiles.length === files.length;
-  const hasExecutableChanges = executableFiles.length > 0;
-  const requiresVerification = hasAnyChanges && !isPureDocs;
-  const requiresCoverage = hasExecutableChanges;
-  return {
-    ok,
-    status,
-    files,
-    docFiles,
-    executableFiles,
-    configOrCiFiles,
-    otherFiles,
-    hasAnyChanges,
-    isPureDocs,
-    hasExecutableChanges,
-    requiresVerification,
-    requiresCoverage
-  };
-}
-
-// craft-super-code/scripts/lib/task-state.mjs
-var TASK_STATE_SCHEMA = "super-code.task-state.v1";
-var TASK_TTL_MS = 24 * 60 * 60 * 1e3;
-function readJsonSafe(filePath) {
-  if (!fs10.existsSync(filePath)) return null;
-  try {
-    const parsed = JSON.parse(fs10.readFileSync(filePath, "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-function writeJsonAtomic(filePath, data) {
-  fs10.mkdirSync(path9.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs10.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}
-`, "utf8");
-  fs10.renameSync(tmpPath, filePath);
-}
-function sanitizeTaskId(taskId) {
-  const id = String(taskId ?? "");
-  if (!/^[\w-][\w.-]{0,127}$/u.test(id)) throw new Error("invalid task id");
-  return id;
-}
-function getCurrentBranch(root) {
-  const res = spawnSync2("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
-    cwd: root,
-    encoding: "utf8",
-    timeout: 3e3,
-    windowsHide: true
-  });
-  if (res.error || res.status !== 0) return null;
-  return res.stdout.trim() || null;
-}
-function getTaskDir(root, taskId) {
-  let cursor = root;
-  for (const part of [".craft", "tmp", "tasks", sanitizeTaskId(taskId)]) {
-    cursor = path9.join(cursor, part);
-    if (fs10.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
-  }
-  return cursor;
-}
-function evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs }) {
-  const staleReasons = [];
-  if (task.branch && currentBranch && task.branch !== currentBranch) {
-    staleReasons.push("branch_mismatch");
-  }
-  const tsStr = task.approvedAt || task.updatedAt || task.at || null;
-  if (tsStr !== null) {
-    const ts = Date.parse(String(tsStr));
-    if (!Number.isFinite(ts) || nowMs - ts > ttlMs || nowMs - ts < -6e4) {
-      staleReasons.push("expired_ttl");
-    }
-  }
-  const planChanged = Boolean(
-    task.planHash && (task.approvedPlanHash && task.planHash !== task.approvedPlanHash || task.approved === true && !task.approvedPlanHash && task.schema === TASK_STATE_SCHEMA)
-  );
-  const stale = staleReasons.length > 0;
-  const effectiveApproved = Boolean(task.approved === true && !stale && !planChanged);
-  return { stale, staleReasons, planChanged, effectiveApproved };
-}
-function readTaskState(root, options = {}) {
-  const resolvedRoot = path9.resolve(root);
-  const nowMs = options.nowMs ?? Date.now();
-  const ttlMs = options.ttlMs ?? TASK_TTL_MS;
-  const currentBranch = options.currentBranch !== void 0 ? options.currentBranch : getCurrentBranch(resolvedRoot);
-  const tmpDir = path9.join(resolvedRoot, ".craft", "tmp");
-  let task = null;
-  let source = "none";
-  let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
-  if (taskId) {
-    task = readJsonSafe(path9.join(getTaskDir(resolvedRoot, taskId), "state.json"));
-    if (task) source = "task";
-  } else {
-    const active2 = readJsonSafe(path9.join(tmpDir, "active-task.json"));
-    if (active2 && typeof active2.taskId === "string" && active2.taskId.trim()) {
-      taskId = sanitizeTaskId(active2.taskId);
-      task = readJsonSafe(path9.join(getTaskDir(resolvedRoot, taskId), "state.json"));
-      if (task) source = "task";
-    }
-    if (!task) {
-      const legacy = readJsonSafe(path9.join(tmpDir, "task-gate.json"));
-      if (legacy) {
-        task = legacy;
-        source = "legacy";
-        taskId = typeof legacy.taskId === "string" && legacy.taskId.trim() ? sanitizeTaskId(legacy.taskId) : null;
-      }
-    }
-  }
-  if (!task) {
-    return {
-      exists: false,
-      source: "none",
-      taskId: null,
-      task: null,
-      currentBranch,
-      stale: false,
-      staleReasons: [],
-      planChanged: false,
-      effectiveApproved: false
-    };
-  }
-  const freshness = evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs });
-  return {
-    exists: true,
-    source,
-    taskId,
-    task,
-    currentBranch,
-    ...freshness
-  };
-}
-function updateDeliveryStatus(root, deliveryStatus, options = {}) {
-  const resolvedRoot = path9.resolve(root);
-  const stateInfo = readTaskState(resolvedRoot, { taskId: options.taskId });
-  if (!stateInfo.exists) return null;
-  const nowIso = options.nowIso || (/* @__PURE__ */ new Date()).toISOString();
-  const nextTask = { ...stateInfo.task, deliveryStatus, updatedAt: nowIso };
-  const tmpDir = path9.join(resolvedRoot, ".craft", "tmp");
-  if (stateInfo.source === "task" && stateInfo.taskId) {
-    writeJsonAtomic(path9.join(getTaskDir(resolvedRoot, stateInfo.taskId), "state.json"), nextTask);
-  }
-  const legacyPath = path9.join(tmpDir, "task-gate.json");
-  const legacy = readJsonSafe(legacyPath);
-  if (legacy && (!stateInfo.taskId || !legacy.taskId || legacy.taskId === stateInfo.taskId)) {
-    writeJsonAtomic(legacyPath, { ...legacy, deliveryStatus, updatedAt: nowIso });
-  }
-  return nextTask;
-}
-function recordTaskEvidence(root, kind, receipt2, options = {}) {
-  const resolvedRoot = path9.resolve(root);
-  const tmpDir = path9.join(resolvedRoot, ".craft", "tmp");
-  const activeState = readTaskState(resolvedRoot, { taskId: options.taskId });
-  const taskId = options.taskId ? sanitizeTaskId(options.taskId) : activeState.taskId;
-  const branch = receipt2.branch !== void 0 ? receipt2.branch : getCurrentBranch(resolvedRoot);
-  const enriched = {
-    ...receipt2,
-    planHash: activeState.task?.planHash,
-    planVersion: activeState.task?.planVersion,
-    ...taskId ? { taskId } : {},
-    ...branch ? { branch } : {}
-  };
-  writeJsonAtomic(path9.join(tmpDir, `${kind}-last.json`), enriched);
-  if (taskId) {
-    const taskDir = getTaskDir(resolvedRoot, taskId);
-    const taskFile = path9.join(taskDir, `${kind}-last.json`);
-    writeJsonAtomic(taskFile, enriched);
-    const statePath = path9.join(taskDir, "state.json");
-    const taskState = readJsonSafe(statePath);
-    if (taskState) {
-      const evidence = { ...taskState.evidence || {}, [kind]: { path: path9.relative(resolvedRoot, taskFile).replace(/\\/gu, "/"), status: enriched.status || null, diffHash: enriched.diffHash || null, at: enriched.at || (/* @__PURE__ */ new Date()).toISOString() } };
-      const deliveryStatus = kind === "verify" && enriched.exitCode === 3 ? "handed_off" : taskState.deliveryStatus;
-      writeJsonAtomic(statePath, { ...taskState, evidence, deliveryStatus });
-    }
-  }
-  return enriched;
-}
-function readTaskEvidence(root, kind, options = {}) {
-  const resolvedRoot = path9.resolve(root);
-  const taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
-  if (taskId) {
-    const perTask = readJsonSafe(path9.join(getTaskDir(resolvedRoot, taskId), `${kind}-last.json`));
-    if (!perTask) return null;
-    const task = readJsonSafe(path9.join(getTaskDir(resolvedRoot, taskId), "state.json"));
-    return task?.planHash === perTask.planHash && perTask.taskId === taskId ? perTask : null;
-  }
-  const legacy = readJsonSafe(path9.join(resolvedRoot, ".craft", "tmp", `${kind}-last.json`));
-  if (!legacy) return null;
-  return legacy;
-}
-function checkReceiptFreshness(receipt2, { fp, currentBranch, taskId }) {
-  const reasons = [];
-  if (receipt2.mutatedDuringRun === true || receipt2.beforeDigest && receipt2.afterDigest && receipt2.beforeDigest !== receipt2.afterDigest) {
-    reasons.push("mutated_during_run");
-  }
-  if (receipt2.taskId && taskId && sanitizeTaskId(receipt2.taskId) !== sanitizeTaskId(taskId)) {
-    reasons.push("task_mismatch");
-  }
-  if (receipt2.branch && currentBranch && receipt2.branch !== currentBranch) {
-    reasons.push("branch_mismatch");
-  }
-  if (receipt2.scope && receipt2.scope !== fp.scope) {
-    reasons.push("scope_mismatch");
-  }
-  const recordedHash = receipt2.diffHash ?? receipt2.afterDigest ?? null;
-  if (!recordedHash || !fp.digest || recordedHash !== fp.digest) {
-    reasons.push("stale_diff_hash");
-  }
-  return { fresh: reasons.length === 0, reasons, recordedHash };
-}
-function evaluateDeliveryEvidence(root, options = {}) {
-  const resolvedRoot = path9.resolve(root);
-  const env = options.env || process.env;
-  const nowMs = options.nowMs ?? Date.now();
-  const requestedScope = options.scope || "workspace";
-  const taskState = readTaskState(resolvedRoot, { taskId: options.taskId, nowMs });
-  const task = taskState.task;
-  const taskId = taskState.taskId;
-  let fp = computeTargetFingerprint(resolvedRoot, {
-    scope: requestedScope,
-    baseRef: options.baseRef,
-    targetRef: options.targetRef,
-    maxBytes: options.maxBytes
-  });
-  if (requestedScope === "workspace" && fp.ok && fp.clean && options.checkCommittedOnClean !== false && task?.baseSha && fp.headSha && task.baseSha !== fp.headSha) {
-    fp = computeTargetFingerprint(resolvedRoot, {
-      scope: "commit",
-      baseRef: task.baseSha,
-      targetRef: "HEAD",
-      maxBytes: options.maxBytes
-    });
-  }
-  if (requestedScope === "workspace" && !fp.clean && fp.scope !== "commit" && task?.baseSha && fp.headSha && task.baseSha !== fp.headSha) {
-    fp = { ...fp, ok: false, status: "unknown", digest: null, unknownReasons: ["mixed_committed_workspace"] };
-  }
-  const fileClasses = classifyChangedFiles(resolvedRoot, { fingerprint: fp });
-  const currentBranch = fp.branch || taskState.currentBranch;
-  const hasChanges = fp.status === "unknown" || !fp.clean && fileClasses.hasAnyChanges;
-  const verifyRec = readTaskEvidence(resolvedRoot, "verify", { taskId });
-  const covRec = readTaskEvidence(resolvedRoot, "coverage", { taskId });
-  const reviewRec = readTaskEvidence(resolvedRoot, "review", { taskId });
-  let verify;
-  if (!hasChanges) {
-    verify = { status: "not_applicable", reason: "no_changes", receipt: verifyRec };
-  } else if (verifyRec && verifyRec.exitCode === 3) {
-    verify = { status: "fail", reason: "circuit_breaker", breakerTripped: true, exitCode: 3, receipt: verifyRec };
-  } else if (fp.status !== "unknown" && fileClasses.isPureDocs) {
-    if (verifyRec && verifyRec.ok === false) {
-      verify = { status: "fail", reason: "verify_failed", exitCode: verifyRec.exitCode ?? 1, receipt: verifyRec };
-    } else {
-      verify = { status: "not_applicable", reason: "pure_docs", receipt: verifyRec };
-    }
-  } else if (fp.status === "unknown") {
-    verify = { status: "unverified", reason: "target_unknown", reasons: fp.unknownReasons, receipt: verifyRec };
-  } else if (!verifyRec) {
-    verify = { status: "unverified", reason: "missing_verify", receipt: null };
-  } else {
-    const fresh = checkReceiptFreshness(verifyRec, { fp, currentBranch, taskId });
-    if (verifyRec.ok !== true || verifyRec.status === "fail") {
-      verify = { status: "fail", reason: "verify_failed", exitCode: verifyRec.exitCode ?? 1, receipt: verifyRec };
-    } else if (!fresh.fresh || verifyRec.status === "unverified") {
-      verify = { status: "unverified", reason: fresh.reasons[0] || "unverified", reasons: fresh.reasons, receipt: verifyRec };
-    } else {
-      verify = { status: "pass", reason: "ok", diffHash: fresh.recordedHash, receipt: verifyRec };
-    }
-  }
-  const covRequired = hasChanges && fileClasses.requiresCoverage;
-  let coverage;
-  if (!hasChanges) {
-    coverage = { status: "not_applicable", reason: "no_changes", required: false, receipt: covRec };
-  } else if (fp.status !== "unknown" && fileClasses.isPureDocs) {
-    coverage = { status: "not_applicable", reason: "pure_docs", required: false, receipt: covRec };
-  } else if (fp.status !== "unknown" && !fileClasses.requiresCoverage) {
-    coverage = { status: "not_applicable", reason: "no_executable_source", required: false, receipt: covRec };
-  } else if (fp.status === "unknown") {
-    coverage = { status: "unverified", reason: "target_unknown", required: covRequired, reasons: fp.unknownReasons, receipt: covRec };
-  } else if (!covRec) {
-    coverage = { status: "unverified", reason: "missing_coverage", required: true, receipt: null };
-  } else if (covRec.ok !== true || covRec.status === "fail" || [covRec.lines, covRec.branches].some(
-    (item) => !Number.isSafeInteger(item?.total) || item.total < 0 || item.covered !== item.total
-  ) || !(covRec.lines.total || covRec.branches.total)) {
-    coverage = { status: "fail", reason: "coverage_below_threshold", required: covRequired, receipt: covRec };
-  } else {
-    const fresh = checkReceiptFreshness(covRec, { fp, currentBranch, taskId });
-    if (!fresh.fresh || covRec.status === "unverified") {
-      coverage = { status: "unverified", reason: fresh.reasons[0] || "stale_diff_hash", reasons: fresh.reasons, required: covRequired, receipt: covRec };
-    } else {
-      coverage = { status: "pass", reason: "ok", required: covRequired, diffHash: fresh.recordedHash, receipt: covRec };
-    }
-  }
-  const autoReviewMode = String(options.autoReviewMode ?? env.SC_AUTO_REVIEW ?? "auto").trim().toLowerCase();
-  let review;
-  if (!hasChanges) {
-    review = { status: "not_applicable", reason: "no_changes", receipt: reviewRec };
-  } else if (fp.status !== "unknown" && fileClasses.isPureDocs && autoReviewMode !== "always") {
-    review = { status: "not_applicable", reason: "pure_docs", receipt: reviewRec };
-  } else if (fp.status === "unknown") {
-    review = { status: "unverified", reason: "target_unknown", reasons: fp.unknownReasons, receipt: reviewRec };
-  } else if (!reviewRec) {
-    review = { status: "unverified", reason: "missing_review", receipt: null };
-  } else {
-    const fresh = checkReceiptFreshness(reviewRec, { fp, currentBranch, taskId });
-    if (!fresh.fresh || reviewRec.status === "unverified") {
-      review = { status: "unverified", reason: fresh.reasons[0] || "stale_diff_hash", reasons: fresh.reasons, receipt: reviewRec };
-    } else if (reviewRec.verdict === "FINDINGS" || reviewRec.status === "fail") {
-      review = { status: "fail", reason: "review_findings", verdict: reviewRec.verdict || "FINDINGS", receipt: reviewRec };
-    } else if (reviewRec.verdict !== "LGTM") {
-      review = { status: "unverified", reason: "review_not_lgtm", verdict: reviewRec.verdict || "UNKNOWN", receipt: reviewRec };
-    } else {
-      review = { status: "pass", reason: "ok", verdict: "LGTM", diffHash: fresh.recordedHash, receipt: reviewRec };
-    }
-  }
-  const checks = { verify, coverage, review };
-  const breakerTripped = verify.breakerTripped === true;
-  const ordered = [
-    ["verify", verify],
-    ["coverage", coverage],
-    ["review", review]
-  ];
-  const blockingEntry = ordered.find(([, c]) => c.status === "fail" || c.status === "unverified") || null;
-  const allSatisfied = ordered.every(([, c]) => c.status === "pass" || c.status === "not_applicable");
-  const hasFailure = ordered.some(([, c]) => c.status === "fail");
-  let deliveryStatus;
-  if (breakerTripped) {
-    deliveryStatus = "handed_off";
-  } else if (hasFailure) {
-    deliveryStatus = "failed";
-  } else if (allSatisfied && (!taskState.exists || taskState.effectiveApproved)) {
-    deliveryStatus = "passed";
-  } else {
-    deliveryStatus = "pending";
-  }
-  return {
-    ok: deliveryStatus === "passed",
-    deliveryStatus,
-    breakerTripped,
-    taskId,
-    taskState,
-    scope: fp.scope,
-    fingerprint: fp,
-    fileClasses,
-    checks,
-    blockingCheck: blockingEntry ? { name: blockingEntry[0], ...blockingEntry[1] } : null
-  };
-}
-
-// craft-super-code/scripts/lib/outcomes.mjs
 function sample(root, taskId) {
   const { task } = readTaskState(root, { taskId });
   requireInput(task?.taskId, "No current task");
@@ -3127,6 +3680,10 @@ function recordAcceptance(root, taskId, rows2) {
   const { row, save } = sample(root, taskId);
   const { task } = readTaskState(root, { taskId });
   row.cohort = cohort(task);
+  const snapshot = taskSignals(root, taskId, {}, row.usage);
+  row.observed = Object.keys(snapshot.signals).filter((key) => ["trace", "local"].includes(snapshot.signals[key].source));
+  const rejected = rows2.filter((item) => item.result !== "pass").map((item) => digest(item.item));
+  row.rejectedItems = [.../* @__PURE__ */ new Set([...row.rejectedItems ?? [], ...rejected])];
   row.latestAcceptance = rows2.every((item) => item.result === "pass");
   row.firstAcceptance ??= row.latestAcceptance;
   save();
@@ -3291,15 +3848,15 @@ function collectAssertions(command, root, execute) {
 }
 
 // craft-datasec/dist/rules.js
-var TOKEN_PREFIX = `${"CRAFT"}_${"DATASEC"}_`;
-var EMAIL_LOCAL_MAX = 64;
-var MAX_SCAN_CHARS = 8 * 1024 * 1024;
-var PHONE = String.raw`(?<![0-9A-Za-z])(?:\+?86[ .-]?)?1[3-9]\d(?:\d{8}|[ .-]\d{4}[ .-]\d{4})(?![0-9A-Za-z]|\.\d)`;
-var EMAIL = String.raw`(?<![A-Z0-9._%+-])[A-Z0-9][A-Z0-9._%+-]{0,${EMAIL_LOCAL_MAX}}@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![A-Z0-9.-])`;
-var EXTENDED_RULES = [
-  { name: "phone", pattern: PHONE },
+var TOKEN_PREFIX2 = `${"CRAFT"}_${"DATASEC"}_`;
+var EMAIL_LOCAL_MAX2 = 64;
+var MAX_SCAN_CHARS2 = 8 * 1024 * 1024;
+var PHONE2 = String.raw`(?<![0-9A-Za-z])(?:\+?86[ .-]?)?1[3-9]\d(?:\d{8}|[ .-]\d{4}[ .-]\d{4})(?![0-9A-Za-z]|\.\d)`;
+var EMAIL2 = String.raw`(?<![A-Z0-9._%+-])[A-Z0-9][A-Z0-9._%+-]{0,${EMAIL_LOCAL_MAX2}}@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![A-Z0-9.-])`;
+var EXTENDED_RULES2 = [
+  { name: "phone", pattern: PHONE2 },
   { name: "identity", pattern: String.raw`(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)`, enabled: false },
-  { name: "email", pattern: EMAIL, flags: "i" },
+  { name: "email", pattern: EMAIL2, flags: "i" },
   { name: "ipv4", pattern: String.raw`(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)(?![\d.])`, enabled: false },
   { name: "bank", pattern: String.raw`(?<!\d)(?:62|4|5[1-5])\d{14,17}(?!\d)`, enabled: false },
   { name: "api_key", pattern: String.raw`\b(?:api[_-]?(?:key|secret)|(?:access[_-]?)?token|secret[_-]?key|authorization)\b["']?\s*[:=]\s*["']?(?:Bearer\s+)?([A-Z0-9_./+=~-]{8,})`, flags: "i", group: 1 },
@@ -3315,13 +3872,13 @@ var EXTENDED_RULES = [
   { name: "iban", pattern: String.raw`\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b`, enabled: false },
   { name: "cn_address", pattern: String.raw`(?:[\p{Script=Han}]{2,6}(?:省|市|自治区))[\p{Script=Han}0-9]{2,20}(?:区|县|市)[\p{Script=Han}0-9A-Za-z-]{2,30}(?:路|街|道|巷|弄|号|栋|楼|室)`, flags: "u", enabled: false }
 ];
-var DEFAULT_RULES = EXTENDED_RULES.map((rule) => rule.name === "phone" || rule.name === "email" ? rule : { ...rule, enabled: false });
-var FULLWIDTH = /[０-９＠]/;
-function fold(text4) {
+var DEFAULT_RULES2 = EXTENDED_RULES2.map((rule) => rule.name === "phone" || rule.name === "email" ? rule : { ...rule, enabled: false });
+var FULLWIDTH2 = /[０-９＠]/;
+function fold2(text4) {
   return text4.replace(/[０-９＠]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 65248));
 }
-var TOKEN_PATTERN = new RegExp(`\\[${TOKEN_PREFIX}[a-z0-9_]+_[a-f0-9]{32}\\]`, "g");
-var Sanitizer = class {
+var TOKEN_PATTERN2 = new RegExp(`\\[${TOKEN_PREFIX2}[a-z0-9_]+_[a-f0-9]{32}\\]`, "g");
+var Sanitizer2 = class {
   rules;
   token;
   isProtected;
@@ -3335,7 +3892,7 @@ var Sanitizer = class {
     this.isProtected = isProtected;
     this.bypass = bypass;
     const active2 = rules.filter((rule) => rule.enabled !== false);
-    for (const rule of DEFAULT_RULES) {
+    for (const rule of DEFAULT_RULES2) {
       if ((rule.name === "password" || rule.name === "api_key") && active2.some((item) => item.name === rule.name)) {
         const prefix = rule.pattern.split(String.raw`\s*[:=]`)[0];
         active2.push({ ...rule, pattern: prefix + String.raw`\s*[:=]\s*(["'])((?:\\.|(?!\1)[^\\\r\n])+)\1`, group: 2 });
@@ -3351,7 +3908,7 @@ var Sanitizer = class {
       throw new Error("No rules enabled");
   }
   text(text4) {
-    if (text4.length > MAX_SCAN_CHARS)
+    if (text4.length > MAX_SCAN_CHARS2)
       throw new Error("Text exceeds the redaction scan limit");
     if (/\\(?:u[\da-f]{4}|")/iu.test(text4)) {
       let decoded = text4;
@@ -3368,9 +3925,9 @@ var Sanitizer = class {
       if (this.count > previous)
         return "[REDACTED]";
     }
-    const subject = FULLWIDTH.test(text4) ? fold(text4) : text4;
+    const subject = FULLWIDTH2.test(text4) ? fold2(text4) : text4;
     const hasAt = subject.includes("@");
-    const protectedRanges = [...subject.matchAll(TOKEN_PATTERN)].filter((match) => this.isProtected === void 0 || this.isProtected(match[0])).map((match) => [match.index, match.index + match[0].length]);
+    const protectedRanges = [...subject.matchAll(TOKEN_PATTERN2)].filter((match) => this.isProtected === void 0 || this.isProtected(match[0])).map((match) => [match.index, match.index + match[0].length]);
     const matches = [];
     for (const rule of this.rules) {
       if (rule.needsAt && !hasAt)
@@ -4382,7 +4939,7 @@ if (invokedDirectly) {
 import fs17 from "node:fs";
 import path16 from "node:path";
 import { createHash as createHash7 } from "node:crypto";
-import { execFileSync as execFileSync3 } from "node:child_process";
+import { execFileSync as execFileSync4 } from "node:child_process";
 function read2(root, relative) {
   const file = path16.join(root, relative);
   const stat3 = fs17.lstatSync(file);
@@ -4393,7 +4950,7 @@ function read2(root, relative) {
 }
 function sourceCommit(root) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
-  const git2 = (...args) => execFileSync3("git", args, { cwd: root, env, encoding: "utf8", timeout: 5e3 }).trim();
+  const git2 = (...args) => execFileSync4("git", args, { cwd: root, env, encoding: "utf8", timeout: 5e3 }).trim();
   if (git2("status", "--porcelain", "--untracked-files=all")) throw Error("Source changed");
   return git2("rev-parse", "HEAD");
 }
@@ -4445,7 +5002,7 @@ function marketplaceBuild(directory2, expected, changed) {
 }
 
 // craft-super-code/scripts/craft-coverage.mjs
-import { execFileSync as execFileSync4 } from "node:child_process";
+import { execFileSync as execFileSync5 } from "node:child_process";
 import fs18 from "node:fs";
 import path17 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
@@ -4632,7 +5189,7 @@ function evaluateDiffCoverage(covMap, changedMap, { lineThreshold = 100, branchT
   };
 }
 function addUntrackedFiles(root, changedMap) {
-  const out = execFileSync4("git", ["-C", root, "ls-files", "--others", "--exclude-standard"], { encoding: "utf8" });
+  const out = execFileSync5("git", ["-C", root, "ls-files", "--others", "--exclude-standard"], { encoding: "utf8" });
   for (const rel of out.split(/\r?\n/u).map((s) => s.trim()).filter(Boolean)) {
     const abs = path17.join(root, rel);
     const totalLines = fs18.readFileSync(abs, "utf8").split(/\r?\n/u).length;
@@ -4708,7 +5265,7 @@ function runCoverageGate(options) {
   else if (format === "coveragepy-json") covMap = parseCoveragePyJson(rawCov);
   else return { exitCode: 2, text: "craft-coverage: unsupported coverage format (expected lcov, Cobertura XML, JaCoCo XML, or coverage.py JSON)" };
   const diffArgs = scope === "staged" ? ["-C", root, "diff", "--cached", "--unified=0", "--no-color", baseRef] : ["-C", root, "diff", "--unified=0", "--no-color", baseRef, ...scope === "commit" ? ["HEAD"] : []];
-  const diffText = options.diff ? fs18.readFileSync(path17.resolve(root, options.diff), "utf8") : execFileSync4("git", diffArgs, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+  const diffText = options.diff ? fs18.readFileSync(path17.resolve(root, options.diff), "utf8") : execFileSync5("git", diffArgs, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   const changed = parseChangedLines(diffText);
   if (!options.diff && (options.includeUntracked || taskId) && scope === "workspace") addUntrackedFiles(root, changed);
   let generated;
@@ -5490,7 +6047,7 @@ function toSarif(findings, { toolName = "craft-security", version = "0.31.0" } =
 var SKIP_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", "dist", "build", "vendor", ".craft", ".super-code", ".scratch", "coverage", "target"]);
 var MAX_SCAN_FILE_BYTES = 512 * 1024;
 function redactReportText(text4) {
-  const sanitizer = new Sanitizer(EXTENDED_RULES, (name) => `[REDACTED_${name.toUpperCase()}]`);
+  const sanitizer = new Sanitizer2(EXTENDED_RULES2, (name) => `[REDACTED_${name.toUpperCase()}]`);
   return { text: sanitizer.text(String(text4 || "")), count: sanitizer.count };
 }
 function redactFinding(finding) {
@@ -5722,7 +6279,7 @@ function runSecurityCli(argv = process.argv.slice(2), io = {}) {
 `);
     return 2;
   }
-  let artifacts = null;
+  let artifacts2 = null;
   if (args.sarif) {
     const sarifOut = path19.resolve(args.sarif);
     fs20.mkdirSync(path19.dirname(sarifOut), { recursive: true });
@@ -5730,7 +6287,7 @@ function runSecurityCli(argv = process.argv.slice(2), io = {}) {
 `, "utf8");
   }
   if (args.reportDir) {
-    artifacts = writeSecurityArtifacts(path19.resolve(args.reportDir), findings, { mode: args.cmd, filesScanned });
+    artifacts2 = writeSecurityArtifacts(path19.resolve(args.reportDir), findings, { mode: args.cmd, filesScanned });
   }
   const blockingCount = findings.filter((f) => f.action === "block").length;
   const payload = {
@@ -5739,7 +6296,7 @@ function runSecurityCli(argv = process.argv.slice(2), io = {}) {
     totalFindings: findings.length,
     blockingCount,
     ...filesScanned !== void 0 ? { filesScanned } : {},
-    ...artifacts ? { artifacts } : {},
+    ...artifacts2 ? { artifacts: artifacts2 } : {},
     findings
   };
   recordTrace({
@@ -6007,7 +6564,7 @@ function appendRecoveryDraft(repoRoot, failureEntry, commands, nowIso, taskId) {
   const tmpDir = path20.join(repoRoot, ".craft", "tmp");
   fs21.mkdirSync(tmpDir, { recursive: true });
   const draftsPath = path20.join(tmpDir, "ctx-drafts.jsonl");
-  const clean = new Sanitizer(EXTENDED_RULES, () => "[REDACTED]");
+  const clean = new Sanitizer2(EXTENDED_RULES2, () => "[REDACTED]");
   const draft = {
     at: nowIso,
     taskId,
@@ -6358,23 +6915,29 @@ if (invokedDirectly4) {
   process.exitCode = main3();
 }
 
-// craft-super-code/scripts/lib/continuity.mjs
-import path21 from "node:path";
+// craft-super-code/scripts/lib/git-topology.mjs
+import { spawnSync as spawnSync6 } from "node:child_process";
 import fs22 from "node:fs";
+import os5 from "node:os";
+import path21 from "node:path";
+
+// craft-super-code/scripts/lib/continuity.mjs
+import path22 from "node:path";
+import fs23 from "node:fs";
 import { randomUUID as randomUUID3 } from "node:crypto";
 var text = (value) => sensitive(String(value)) ? "[redacted]" : String(value || "").replace(/[\r\n\x00-\x1f]+/gu, " ").trim().slice(0, 320);
 var active = (tasks, branch) => tasks.find((t) => t.branch === branch && !t.archivedAt);
 var ownerKey = (owner) => owner ? digest(String(owner)).slice(0, 24) : null;
 var occupied = (task, owner) => task?.lease && Date.parse(task.lease.until) > Date.now() && task.lease.key !== ownerKey(owner);
 var branchOf = (root) => git(root, "branch", "--show-current");
-var common = (root) => fs22.realpathSync(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
+var common = (root) => fs23.realpathSync(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
 var storePath = (root, write) => directory(common(root), "craft", write);
 function load2(dir) {
-  const file = path21.join(dir, "worktrees.json");
-  const stat3 = fs22.lstatSync(file, { throwIfNoEntry: false });
+  const file = path22.join(dir, "worktrees.json");
+  const stat3 = fs23.lstatSync(file, { throwIfNoEntry: false });
   if (!stat3) return [];
   if (!stat3.isFile()) throw Error("Unsafe registry");
-  const data = JSON.parse(fs22.readFileSync(file, "utf8"));
+  const data = JSON.parse(fs23.readFileSync(file, "utf8"));
   if (data.version !== 1 || !Array.isArray(data.tasks)) throw Error("Unsupported registry");
   return data.tasks;
 }
@@ -6383,16 +6946,16 @@ function registry(root) {
 }
 function transaction(root, fn) {
   const dir = storePath(root, true);
-  const lock = path21.join(dir, "writer.lock");
-  fs22.writeFileSync(lock, String(process.pid), { flag: "wx", mode: 384 });
+  const lock = path22.join(dir, "writer.lock");
+  fs23.writeFileSync(lock, String(process.pid), { flag: "wx", mode: 384 });
   try {
     const tasks = load2(dir);
-    const save = () => atomic(path21.join(dir, "worktrees.json"), JSON.stringify({ version: 1, tasks }));
+    const save = () => atomic(path22.join(dir, "worktrees.json"), JSON.stringify({ version: 1, tasks }));
     const value = fn(tasks, dir, save);
     save();
     return value;
   } finally {
-    fs22.unlinkSync(lock);
+    fs23.unlinkSync(lock);
   }
 }
 function update(task, opts) {
@@ -6403,7 +6966,7 @@ function update(task, opts) {
   if (opts.context) task.contextIds = [.../* @__PURE__ */ new Set([...task.contextIds, ...opts.context.split(",").filter((id) => /^[\w-]{1,80}$/u.test(id))])];
 }
 function checkOwner(root, owner, renew = false) {
-  if (!fs22.existsSync(path21.join(root, ".git"))) return;
+  if (!fs23.existsSync(path22.join(root, ".git"))) return;
   const tasks = registry(root);
   if (!tasks.length) return;
   const task = active(tasks, branchOf(root));
@@ -6453,11 +7016,26 @@ function nextAction(root, taskId, evidence = evaluateDeliveryEvidence(root, { ta
   if (status.rows.some((row) => row.qa?.result === "blocked")) return step("resolve_blocker", "qa_blocked");
   return step(status.ready ? "acceptance_gate" : "qa");
 }
-function advance(root, taskId, expected, ctxUseId, beforePersist) {
+function unplanned(root, taskId) {
+  requireInput(
+    !readTaskEvidence(root, "drive", { taskId })?.fileRequired,
+    "Use drive or manual run with the current planning file"
+  );
+}
+function advance(root, taskId, expected, ctxUseId, checkPlan) {
   const next = nextAction(root, taskId);
   if (expected === void 0) return next;
   requireInput(next.action === "verify" && expected === next.binding, "Expected current verification binding");
+  if (!checkPlan) unplanned(root, taskId);
+  const validate2 = deliveryGuard(root, taskId);
+  requireInput(!tokenBudget()?.stop, "Insufficient budget");
+  const state = evaluateDeliveryEvidence(root, { taskId });
+  const { files } = state.fingerprint;
+  const protection = artifacts(root, state.taskState.task.scopeFiles, files);
+  requireInput(!protection.blocked, "Inspect task artifacts");
   for (const file of next.tests) safePath(root, file);
+  validate2();
+  checkPlan?.();
   const result = runVerify({
     root,
     taskId,
@@ -6465,7 +7043,10 @@ function advance(root, taskId, expected, ctxUseId, beforePersist) {
     mode: "test",
     antiGaming: true,
     command: `node --test ${next.tests.join(" ")}`
-  }, { beforePersist });
+  }, { beforePersist: () => {
+    validate2();
+    checkPlan?.();
+  } });
   return { ...nextAction(root, taskId), verificationExit: result.exitCode };
 }
 function tokenBudget() {
@@ -6505,11 +7086,18 @@ function prepareMapped(root, taskId) {
   const validateOwner = deliveryGuard(root, taskId);
   const next = nextAction(root, taskId);
   if (next.action === "verify") {
+    unplanned(root, taskId);
     for (const file of next.tests) safePath(root, file);
   }
   return { ...next, validateOwner };
 }
-function runDelivery(root, taskId, expected, ctxUseId, file, checkPlan) {
+function runDelivery(root, taskId, expected, ctxUseId, file) {
+  if (file !== void 0 && report(root, file).flows !== void 0) {
+    return planned(root, taskId, expected, ctxUseId, file, "manual");
+  }
+  return runStep(root, taskId, expected, ctxUseId, file);
+}
+function runStep(root, taskId, expected, ctxUseId, file, checkPlan) {
   const validateOwner = deliveryGuard(root, taskId);
   let state = evaluateDeliveryEvidence(root, { taskId });
   validateOwner();
@@ -6527,14 +7115,12 @@ function runDelivery(root, taskId, expected, ctxUseId, file, checkPlan) {
   if (file !== void 0) requireInput(expected === void 0, "Planning cannot execute mapped tests");
   let verificationExit;
   if (expected !== void 0) {
-    ({ verificationExit } = advance(root, taskId, expected, ctxUseId, () => {
-      validateOwner();
-      checkPlan?.();
-    }));
+    ({ verificationExit } = advance(root, taskId, expected, ctxUseId, checkPlan));
     state = evaluateDeliveryEvidence(root, { taskId });
     validateOwner();
   }
   let planning;
+  let flows;
   const revision = digest(JSON.stringify([
     state.fingerprint.headSha,
     state.fingerprint.digest,
@@ -6546,6 +7132,7 @@ function runDelivery(root, taskId, expected, ctxUseId, file, checkPlan) {
       state.fingerprint.ok && evidence.task === taskId && evidence.revision === revision,
       "Refresh task evidence"
     );
+    flows = evidence.flows;
     planning = { ...advise6(evidence), evidenceDigest: digest(JSON.stringify(evidence)) };
   }
   const next = nextAction(root, taskId, state);
@@ -6553,11 +7140,13 @@ function runDelivery(root, taskId, expected, ctxUseId, file, checkPlan) {
   const gaps = Object.entries(state.checks).filter(([, check3]) => ["fail", "unverified"].includes(check3.status)).map(([key2]) => key2);
   const result = { ...next, gaps, verificationExit, revision, planning, stop: "host" };
   if (!state.taskState.effectiveApproved || !fp.ok || !taskId) return result;
+  const { task } = state.taskState;
+  const protection = artifacts(root, task.scopeFiles, fp.files, flows);
   const previous = readTaskEvidence(root, "run", { taskId });
   const key = digest(JSON.stringify([
     fp.headSha,
     fp.digest,
-    state.taskState.task.planVersion,
+    task.planVersion,
     next,
     gaps,
     Object.values(state.checks).map((check3) => check3.receipt)
@@ -6586,8 +7175,13 @@ function runDelivery(root, taskId, expected, ctxUseId, file, checkPlan) {
   const counts = collaboration.signals.compression.counts;
   const optimization = process.env.SC_USAGE_ADVICE === "off" ? void 0 : expansionAdvice(counts?.expansions, counts?.expandedChars);
   const impact = next.action === "map" ? proposeTests(root, state.taskState.task.scopeFiles, fp.files) : void 0;
+  const cursor = continuation(root, state, next, budget, failures, protection, validateOwner);
+  const guidance = discover(task.planSummary, collaboration.signals);
   return {
     ...result,
+    protection,
+    guidance,
+    continuation: cursor,
     failures,
     budget,
     collaboration,
@@ -6598,10 +7192,13 @@ function runDelivery(root, taskId, expected, ctxUseId, file, checkPlan) {
   };
 }
 function driveDelivery(root, taskId, expected, ctxUseId, file) {
+  return planned(root, taskId, expected, ctxUseId, file, "auto");
+}
+function planned(root, taskId, expected, ctxUseId, file, mode) {
   const current = evaluateDeliveryEvidence(root, { taskId });
   requireInput(
-    current.taskState.effectiveApproved && current.taskState.task.mode === "auto",
-    "Expected an approved auto task"
+    current.taskState.effectiveApproved && current.taskState.task.mode === mode,
+    `Expected an approved ${mode} task`
   );
   const prior = readTaskEvidence(root, "drive", { taskId });
   if (prior?.fileRequired && file === void 0) {
@@ -6612,9 +7209,16 @@ function driveDelivery(root, taskId, expected, ctxUseId, file) {
     recordTaskEvidence(root, "drive", { fileRequired: true }, { taskId });
     requireInput(readTaskEvidence(root, "drive", { taskId })?.fileRequired, "Drive checkpoint unavailable");
   }
-  const step = runDelivery(root, taskId, void 0, ctxUseId, file);
+  const step = runStep(root, taskId, void 0, ctxUseId, file);
   if (step.action === "pause") return step;
-  const { planning } = step;
+  const { planning, protection } = step;
+  if (protection?.blocked) {
+    return { ...step, action: "inspect_artifacts", pending: step.action, binding: void 0, code: 3 };
+  }
+  const retention = planning?.analysis.slim;
+  if (retention && (retention.missing.length || retention.changed.length)) {
+    return { ...step, action: "restore_context", pending: step.action, binding: void 0, code: 3 };
+  }
   if (planning && (planning.steps.length || planning.unavailable.length)) {
     return { ...step, action: "resolve_plan", pending: step.action, binding: void 0, code: 3 };
   }
@@ -6622,17 +7226,28 @@ function driveDelivery(root, taskId, expected, ctxUseId, file) {
     requireInput(expected === void 0, "No current verification binding");
     return step;
   }
-  const binding = digest(JSON.stringify(["drive", step.binding, step.revision, planning]));
+  const binding = digest(JSON.stringify([
+    "drive",
+    mode,
+    step.binding,
+    step.revision,
+    planning,
+    protection.binding
+  ]));
   if (expected === void 0) return { ...step, binding };
   requireInput(expected === binding, "Refresh drive binding");
   const checkPlan = () => {
     if (planning) {
-      const currentDigest = digest(JSON.stringify(report(root, file)));
+      const evidence = report(root, file);
+      const currentDigest = digest(JSON.stringify(evidence));
+      const { scopeFiles } = current.taskState.task;
+      const inspected = artifacts(root, scopeFiles, current.fingerprint.files, evidence.flows);
+      requireInput(inspected.binding === protection.binding && !inspected.blocked, "Refresh artifact binding");
       requireInput(currentDigest === planning.evidenceDigest, "Refresh drive binding");
     }
   };
   checkPlan();
-  const after = runDelivery(root, taskId, step.binding, ctxUseId, void 0, checkPlan);
+  const after = runStep(root, taskId, step.binding, ctxUseId, void 0, checkPlan);
   checkPlan();
   return { ...after, previousAction: step.action };
 }
@@ -6825,11 +7440,44 @@ function schedule(wave, nodes) {
   return batches.map((batch) => batch.ids);
 }
 
+// craft-super-code/scripts/lib/resource-lock.mjs
+import fs24 from "node:fs";
+import path23 from "node:path";
+import { randomUUID as randomUUID4 } from "node:crypto";
+function withResources(root, resources, run) {
+  if (!resources.length) return run();
+  const common2 = fs24.realpathSync(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
+  const locks = directory(directory(common2, "craft"), "resources");
+  const keys = new Set(resources.map((name) => digest(name.toLowerCase())));
+  const held = [];
+  const owner = JSON.stringify({ pid: process.pid, id: randomUUID4() });
+  try {
+    for (const key of [...keys].sort()) {
+      const file = path23.join(locks, key);
+      try {
+        fs24.writeFileSync(file, owner, { flag: "wx", mode: 384 });
+      } catch {
+        throw new Error("Resource busy or unavailable. Inspect the owning worktree before retrying.");
+      }
+      held.push(file);
+    }
+    return run();
+  } finally {
+    for (const file of held) {
+      requireInput(
+        fs24.lstatSync(file).isFile() && fs24.readFileSync(file, "utf8") === owner,
+        "Resource lock owner changed"
+      );
+      fs24.unlinkSync(file);
+    }
+  }
+}
+
 // craft-super-code/scripts/lib/joint.mjs
-import fs23 from "node:fs";
-function inspect(root, repo) {
+import fs25 from "node:fs";
+function inspect(root, repo, scopes) {
   const dir = safePath(root, repo.name);
-  if (!fs23.existsSync(`${dir}/.git`)) return { state: "missing" };
+  if (!fs25.existsSync(`${dir}/.git`)) return { state: "missing" };
   const snapshot = {};
   try {
     const fp = computeTargetFingerprint(dir);
@@ -6837,8 +7485,11 @@ function inspect(root, repo) {
     snapshot.head = fp.headSha;
     snapshot.diff = fp.digest;
     snapshot.commit = fp.clean ? "clean_tree" : "uncommitted";
-    const status = productStatus(dir, repo.task, fp);
     const state = readTaskState(dir, { taskId: repo.task });
+    if (state.effectiveApproved && state.task.taskId === repo.task) {
+      scopes.set(repo.name, { root: dir, scope: state.task.scopeFiles, changed: fp.files });
+    }
+    const status = productStatus(dir, repo.task, fp);
     const review = readTaskEvidence(dir, "review", state);
     const verifiedAt = Date.parse(status.verification?.at);
     const ready = Number.isFinite(verifiedAt) && status.ready && status.stages.codeReview === "pass" && review?.verdict === "LGTM";
@@ -6922,8 +7573,8 @@ function inspectJoint(root, plan, file) {
     requireInput(typeof repo?.name === "string" && /^[\w-][\w.-]{0,99}$/u.test(repo.name) && typeof repo.task === "string" && /^[\w-][\w.-]{0,79}$/u.test(repo.task) && Array.isArray(repo.needs) && new Set(repo.needs).size === repo.needs.length && !names.has(repo.name), "Invalid or duplicate repository");
     names.add(repo.name);
     const directory2 = safePath(root, repo.name);
-    if (!fs23.existsSync(directory2)) continue;
-    const canonical = fs23.realpathSync(directory2);
+    if (!fs25.existsSync(directory2)) continue;
+    const canonical = fs25.realpathSync(directory2);
     requireInput(!directories.has(canonical), "Duplicate directory");
     directories.add(canonical);
   }
@@ -6941,6 +7592,7 @@ function inspectJoint(root, plan, file) {
   const extra = [...names].filter((key) => key !== terminal && !consumed.has(key));
   const graph2 = pending.map((repo) => repo.name === terminal ? { ...repo, needs: [...repo.needs, ...extra] } : repo);
   const execution = [];
+  const scopes = /* @__PURE__ */ new Map();
   const results = /* @__PURE__ */ new Map();
   const waves = [];
   while (results.size < pending.length) {
@@ -6960,7 +7612,7 @@ function inspectJoint(root, plan, file) {
       for (const key of keys) batch.held.add(key);
     }
     waves.push(...batches.map((batch) => batch.names));
-    for (const repo of wave) schedule2(results, repo, inspect(root, repo), execution);
+    for (const repo of wave) schedule2(results, repo, inspect(root, repo, scopes), execution);
   }
   const owner = results.get(plan.contract.repository);
   const repositories = [...results].map(([name, info]) => ({
@@ -6987,7 +7639,17 @@ function inspectJoint(root, plan, file) {
   if (!ready && !execution.length) {
     execution.push({ name: terminal, task: owner.task, action: "joint" });
   }
-  return { ready, binding, waves, execution, repositories, contract, code: ready ? 0 : 3 };
+  const business = businessImpact(pending.map((repo) => scopes.get(repo.name)));
+  return {
+    ready,
+    binding,
+    waves,
+    execution,
+    repositories,
+    contract,
+    business,
+    code: ready ? 0 : 3
+  };
 }
 var verifiedSteps = /* @__PURE__ */ new Set(["coverage", "review", "qa", "acceptance_gate"]);
 function prepareWave(root, current, mapped) {
@@ -7032,7 +7694,9 @@ function joint(root, plan, file, expected) {
   for (const { name, task, dir, binding, validateOwner } of pending) {
     safePath(root, name);
     validateOwner();
-    const { action, verificationExit, stop } = runDelivery(dir, task, binding);
+    const { resources = [] } = plan.repositories.find((repo) => repo.name === name);
+    const result = withResources(dir, resources, () => runDelivery(dir, task, binding));
+    const { action, verificationExit, stop } = result;
     if (action === "pause") return { ...current, runs, stop };
     runs.push({ name, action, verificationExit });
     const after = inspectJoint(root, plan, file);
@@ -7046,10 +7710,10 @@ function joint(root, plan, file, expected) {
 }
 
 // craft-super-code/scripts/craft-delivery.mjs
-import fs25 from "node:fs";
+import fs27 from "node:fs";
 
 // craft-super-code/scripts/lib/task-transfer.mjs
-import fs24 from "node:fs";
+import fs26 from "node:fs";
 var schema = "craft.task.brief.v2";
 var progressKeys = ["decisions", "completed", "pending", "blockers"];
 var hash2 = (value) => digest(JSON.stringify(value));
@@ -7074,8 +7738,8 @@ function progress(data) {
 function workspace(root, fp) {
   const common2 = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
   return {
-    project: digest(fs24.realpathSync(common2)),
-    tree: digest(fs24.realpathSync(root)),
+    project: digest(fs26.realpathSync(common2)),
+    tree: digest(fs26.realpathSync(root)),
     branch: fp.branch,
     head: fp.headSha,
     diff: fp.digest
@@ -7084,7 +7748,7 @@ function workspace(root, fp) {
 function leaseState(root, branch, taskId) {
   const current = registry(root).find((r) => r.branch === branch && !r.archivedAt);
   if (!current) return "unregistered";
-  if (current.taskId !== taskId || current.worktreePath !== fs24.realpathSync(root)) return "mismatch";
+  if (current.taskId !== taskId || current.worktreePath !== fs26.realpathSync(root)) return "mismatch";
   if (!current.lease || Date.parse(current.lease.until) <= Date.now()) return "available";
   return Number.isFinite(Date.parse(current.lease.until)) ? "occupied" : "mismatch";
 }
@@ -7175,13 +7839,13 @@ function transfer(root, taskId, file, action) {
     const payload2 = JSON.stringify(brief(root, taskId));
     const bytes = JSON.stringify({ payload: payload2, checksum: digest(payload2) });
     requireInput(Buffer.byteLength(bytes) <= 65536 && !sensitive(payload2), "Oversized or sensitive task brief");
-    fs24.writeFileSync(file, bytes, { mode: 384, flag: "wx" });
-    requireInput(fs24.readFileSync(file, "utf8") === bytes, "Task brief readback failed");
+    fs26.writeFileSync(file, bytes, { mode: 384, flag: "wx" });
+    requireInput(fs26.readFileSync(file, "utf8") === bytes, "Task brief readback failed");
     return { exported: true, bytes: Buffer.byteLength(bytes) };
   }
-  const stat3 = fs24.lstatSync(file);
+  const stat3 = fs26.lstatSync(file);
   requireInput(stat3.isFile() && stat3.size <= 65536, "Invalid task brief");
-  const { payload, checksum } = parse(fs24.readFileSync(file, "utf8"));
+  const { payload, checksum } = parse(fs26.readFileSync(file, "utf8"));
   requireInput(typeof payload === "string" && checksum === digest(payload) && !sensitive(payload), "Invalid checksum or sensitive content");
   const data = parse(payload);
   const details = validate(data);
@@ -7228,15 +7892,15 @@ function suggestedTests(root, file) {
   if (!file) return void 0;
   try {
     const input = safePath(root, file);
-    const stat3 = fs25.lstatSync(input);
+    const stat3 = fs27.lstatSync(input);
     requireInput(stat3.isFile() && stat3.size <= 262144, "Expected bounded report");
-    const data = JSON.parse(fs25.readFileSync(input, "utf8"));
+    const data = JSON.parse(fs27.readFileSync(input, "utf8"));
     const paths = /* @__PURE__ */ new Set();
     for (const peer of data.consumers) {
       if (peer.peer !== root) continue;
       for (const name of peer.tests) {
         if (typeof name !== "string" || !/^[\w][\w./-]{0,239}$/u.test(name) || name.split("/").includes("..")) continue;
-        if (fs25.lstatSync(safePath(root, name), { throwIfNoEntry: false })?.isFile()) paths.add(name);
+        if (fs27.lstatSync(safePath(root, name), { throwIfNoEntry: false })?.isFile()) paths.add(name);
       }
     }
     return { advisory: true, candidates: [...paths].slice(0, 50) };

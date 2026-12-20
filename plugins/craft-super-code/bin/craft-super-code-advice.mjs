@@ -181,8 +181,14 @@ function advise2({ entities, links, changed, contractReview, revision }) {
 }
 
 // craft-slim/advice.mjs
-function advise3({ reads, budget, focus = [] }) {
+function advise3({ reads, budget, focus = [], anchors = [] }) {
   const remaining = /* @__PURE__ */ new Map();
+  const previousKeys = /* @__PURE__ */ new Set();
+  for (const anchor of rows(anchors)) {
+    const key = `${token(anchor.file)}:${count(anchor.line)}`;
+    check(anchor.line > 0 && typeof anchor.text === "string" && !previousKeys.has(key));
+    previousKeys.add(key);
+  }
   const priorities = rows(focus).map(token);
   const limit = count(budget);
   let repeatedBytes = 0;
@@ -203,24 +209,50 @@ function advise3({ reads, budget, focus = [] }) {
         continue;
       }
       const previous = remaining.get(key);
-      if (previous && previous.priority >= 4) pastFailures.push(previous);
+      if (previous && previous.priority >= 8) pastFailures.push(previous);
       unique++;
-      const critical = /error|fail|panic|exception|fatal|失败|错误/iu.test(text);
+      const failure = /error|fail|panic|exception|fatal|失败|错误/iu.test(text);
+      const decision = /^\s*(?:决策|结论|约束|限制|decision|conclusion|constraint)\s*[:：]/iu.test(text);
       const relevance = priorities.some((term) => text.includes(term));
-      const priority = Number(critical) * 4 + Number(relevance) * 2 + Number(remaining.has(key));
+      let priority = Number(relevance) * 2 + Number(remaining.has(key));
+      if (failure) priority += 8;
+      else if (decision || previousKeys.has(key)) priority = 4;
       remaining.set(key, { text, size, priority, index, line });
     }
   }
   let used = 0;
   const keep = [];
+  const missing = [];
+  const changed = [];
+  const restore = [];
+  for (const [index, anchor] of anchors.entries()) {
+    const current = remaining.get(`${anchor.file}:${anchor.line}`);
+    if (!current) missing.push(index);
+    else if (current.text !== anchor.text) changed.push(index);
+    else restore.push([current.index, current.line]);
+  }
+  const critical = [];
   const ordered = [...pastFailures, ...remaining.values()].sort((a, b) => b.priority - a.priority);
   for (const row of ordered) {
     if (row.priority < 4 && used + row.size > limit) continue;
     used += row.size;
-    keep.push([row.index, row.line]);
+    const position = [row.index, row.line];
+    keep.push(position);
+    if (row.priority >= 4) critical.push(position);
   }
   const deferred = unique - keep.length;
-  return { bytes, repeatedBytes, used, keep, deferred, overBudget: used > limit };
+  return {
+    bytes,
+    repeatedBytes,
+    used,
+    keep,
+    deferred,
+    overBudget: used > limit,
+    critical,
+    missing,
+    changed,
+    restore
+  };
 }
 
 // craft-usage/advice.mjs
@@ -283,7 +315,8 @@ function advise5({ host, doctor, probe, now, copies = [] }) {
   const results = probe?.results;
   const age = count(now) - count(probe?.at ?? 0);
   const guarded = host === "codex" && probe?.scope === "isolated-guard";
-  const recent = probe?.host === host && (guarded || probe.scope === "isolated-default") && age >= 0 && age <= 864e5 && results;
+  const reviewed = host === "codex" && probe?.scope === "isolated-reviewed" && probe.trust === "trusted";
+  const recent = probe?.host === host && (guarded || reviewed || probe.scope === "isolated-default") && age >= 0 && age <= 864e5 && results;
   let prompt = "unknown";
   if (recent) {
     if (results.phone === "received" || results.email === "received" || results.control === "blocked" || results.extra === "blocked") prompt = "failed";
@@ -298,7 +331,8 @@ function advise5({ host, doctor, probe, now, copies = [] }) {
   return {
     configured,
     hookRecord: Boolean(observed),
-    isolatedPrompt: guarded ? "unknown" : prompt,
+    isolatedPrompt: guarded || reviewed ? "unknown" : prompt,
+    reviewedPrompt: reviewed ? prompt : "unknown",
     guardedPrompt: guarded ? prompt : "unknown",
     trust: "unknown",
     dailyEnforcement: "unknown",

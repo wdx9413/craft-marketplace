@@ -1,13 +1,662 @@
 #!/usr/bin/env node
 
+// craft-super-code/scripts/lib/git-topology.mjs
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+// ../craft-common/craft-common-base/dist/craft-config.js
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+function stripInlineComment(raw) {
+  let quote = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < raw.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote)
+        quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "#" && (i === 0 || /\s/u.test(raw[i - 1])))
+      return raw.slice(0, i).trimEnd();
+  }
+  return raw.trimEnd();
+}
+function parseScalar(raw) {
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed === "null" || trimmed === "~")
+    return null;
+  if (trimmed === "true")
+    return true;
+  if (trimmed === "false")
+    return false;
+  if (/^-?\d+(?:\.\d+)?$/u.test(trimmed))
+    return Number(trimmed);
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    const inner = trimmed.slice(1, -1);
+    return trimmed.startsWith('"') ? inner.replace(/\\(["\\])/gu, "$1") : inner;
+  }
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+    const body = trimmed.slice(1, -1).trim();
+    if (!body)
+      return [];
+    const parts = [];
+    let current = "";
+    let quote = null;
+    for (let i = 0; i < body.length; i += 1) {
+      const ch = body[i];
+      if (quote) {
+        current += ch;
+        if (ch === quote && body[i - 1] !== "\\")
+          quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        current += ch;
+        continue;
+      }
+      if (ch === ",") {
+        parts.push(current);
+        current = "";
+        continue;
+      }
+      current += ch;
+    }
+    parts.push(current);
+    return parts.map(parseScalar);
+  }
+  return trimmed;
+}
+function parseSimpleYaml(text2) {
+  const lines = text2.replace(/\r\n/gu, "\n").split("\n").map(stripInlineComment).filter((line) => line.trim().length > 0 && !line.trim().startsWith("#"));
+  const root = {};
+  const stack = [
+    { indent: -1, container: root }
+  ];
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx];
+    const indent = line.length - line.trimStart().length;
+    const trimmed = line.trim();
+    while (stack.length > 1 && indent <= stack[stack.length - 1].indent)
+      stack.pop();
+    const top = stack[stack.length - 1];
+    if (trimmed.startsWith("- ")) {
+      if (!Array.isArray(top.container))
+        throw new Error(`unexpected YAML list item at line ${idx + 1}`);
+      top.container.push(parseScalar(trimmed.slice(2)));
+      continue;
+    }
+    const colon = trimmed.indexOf(":");
+    if (colon <= 0)
+      throw new Error(`invalid YAML entry at line ${idx + 1}: ${trimmed}`);
+    const key = trimmed.slice(0, colon).trim();
+    const rest = trimmed.slice(colon + 1).trim();
+    if (Array.isArray(top.container))
+      throw new Error(`unexpected YAML mapping inside list at line ${idx + 1}`);
+    if (rest.length > 0) {
+      top.container[key] = parseScalar(rest);
+    } else {
+      const next = lines[idx + 1];
+      const nextTrimmed = next ? next.trim() : "";
+      const nextIndent = next ? next.length - next.trimStart().length : -1;
+      if (next && nextIndent > indent && nextTrimmed.startsWith("- ")) {
+        const arr = [];
+        top.container[key] = arr;
+        stack.push({ indent, container: arr, parentObj: top.container, key });
+      } else {
+        const child = {};
+        top.container[key] = child;
+        stack.push({ indent, container: child, parentObj: top.container, key });
+      }
+    }
+  }
+  return root;
+}
+
+// craft-super-code/scripts/lib/git-topology.mjs
+var DEFAULT_WORKFLOWS = {
+  feature: { prefix: "feat/csc-", base: null, promote: ["test", "staging", "trunk"] },
+  bugfix: { prefix: "fix/csc-", base: null, promote: ["test", "staging", "trunk"] },
+  hotfix: { prefix: "hotfix/csc-", base: null, promote: ["trunk", "staging"] },
+  refactor: { prefix: "refactor/csc-", base: null, promote: ["test", "staging", "trunk"] },
+  docs: { prefix: "docs/csc-", base: null, promote: ["trunk"] }
+};
+var VALID_CLEANUP_MODES = /* @__PURE__ */ new Set(["ask", "auto", "keep"]);
+var CSC_BRANCH_RE = /^(?:feat|fix|hotfix|refactor|docs|chore)\/csc-/u;
+function runGit(repoRoot, args, timeout = 5e3) {
+  const res = spawnSync("git", args, {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout,
+    windowsHide: true
+  });
+  return {
+    ok: res.status === 0,
+    status: res.status ?? 1,
+    stdout: String(res.stdout || "").trim(),
+    stderr: String(res.stderr || "").trim()
+  };
+}
+function isRegularNonSymlinkFile(filePath) {
+  try {
+    const st = fs.lstatSync(filePath);
+    return st.isFile() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+function detectMainBranch(repoRoot) {
+  const headRef = runGit(repoRoot, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+  if (headRef.ok && headRef.stdout) {
+    return headRef.stdout.replace(/^origin\//u, "");
+  }
+  for (const candidate of ["main", "master"]) {
+    if (runGit(repoRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${candidate}`]).ok) {
+      return candidate;
+    }
+    if (runGit(repoRoot, ["show-ref", "--verify", "--quiet", `refs/remotes/origin/${candidate}`]).ok) {
+      return candidate;
+    }
+  }
+  return null;
+}
+function normalizeStringList(val) {
+  if (Array.isArray(val)) return val.map((v) => String(v).trim()).filter(Boolean);
+  if (typeof val === "string") return val.split(/[,\s]+/u).map((v) => v.trim()).filter(Boolean);
+  return void 0;
+}
+function mergeWorkflows(baseFlows, overrideFlows, mainBranch, roles) {
+  const merged = {};
+  for (const [k, v] of Object.entries(baseFlows)) {
+    merged[k] = {
+      prefix: v.prefix,
+      base: v.base || mainBranch,
+      promote: v.promote.map((b) => roles[b]).filter(Boolean)
+    };
+  }
+  if (overrideFlows && typeof overrideFlows === "object" && !Array.isArray(overrideFlows)) {
+    for (const [k, raw] of Object.entries(overrideFlows)) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const prev = merged[k] || { prefix: `${k}/csc-`, base: mainBranch, promote: [mainBranch] };
+      const promote = normalizeStringList(raw.promote);
+      merged[k] = {
+        prefix: typeof raw.prefix === "string" && raw.prefix.trim() ? raw.prefix.trim() : prev.prefix,
+        base: typeof raw.base === "string" && raw.base.trim() ? raw.base.trim() : prev.base,
+        promote: promote && promote.length > 0 ? promote : prev.promote
+      };
+    }
+  }
+  return merged;
+}
+function loadTopologyFromCraftContext(repoRoot, options = {}) {
+  const repoScope = `repo/${path.basename(path.resolve(repoRoot)).toLowerCase()}`;
+  const homeDir = options.homeDir ?? os.homedir();
+  const roots = [
+    path.join(homeDir, ".craft-context"),
+    path.join(repoRoot, ".craft", "context", "team"),
+    path.join(repoRoot, ".craft", "context", "local")
+  ];
+  const extracted = {};
+  for (const dir of roots) {
+    const indexPath = path.join(dir, "index.yaml");
+    if (!isRegularNonSymlinkFile(indexPath)) continue;
+    let raw = "";
+    try {
+      raw = fs.readFileSync(indexPath, "utf8");
+    } catch {
+      continue;
+    }
+    for (const line of raw.replace(/\r\n/gu, "\n").split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("- {")) continue;
+      let entry;
+      try {
+        entry = JSON.parse(trimmed.slice(2));
+      } catch {
+        continue;
+      }
+      if (!entry || entry.status !== "active") continue;
+      if (String(entry.scopeTag || "").toLowerCase() !== repoScope) continue;
+      const tags = Array.isArray(entry.tags) ? entry.tags.map((t) => String(t).toLowerCase()) : [];
+      const hasTopoTag = tags.some((t) => t === "git-topology" || t === "workflow" || t === "branch-topology");
+      if (!hasTopoTag) continue;
+      let combined = `${entry.summary || ""}`;
+      if (typeof entry.file === "string" && entry.file) {
+        const notePath = path.resolve(dir, entry.file);
+        if (isRegularNonSymlinkFile(notePath)) {
+          try {
+            combined += `
+${fs.readFileSync(notePath, "utf8")}`;
+          } catch {
+          }
+        }
+      }
+      const mainM = /\bmainBranch\s*[:=]\s*([A-Za-z0-9._/-]+)/iu.exec(combined);
+      if (mainM) extracted.mainBranch = mainM[1].trim();
+      const envM = /\benvBranches\s*[:=]\s*\[?([^\]\n]+)\]?/iu.exec(combined);
+      if (envM) extracted.envBranches = normalizeStringList(envM[1]);
+      const cleanM = /\bcleanupOnMainMerge\s*[:=]\s*(ask|auto|keep)\b/iu.exec(combined);
+      if (cleanM) extracted.cleanupOnMainMerge = cleanM[1].toLowerCase();
+      const wtM = /\bworktreeRoot\s*[:=]\s*([^\s,;\n]+)/iu.exec(combined);
+      if (wtM) extracted.worktreeRoot = wtM[1].trim();
+      const reuseM = /\breuseCurrentFeatureBranch\s*[:=]\s*(true|false)\b/iu.exec(combined);
+      if (reuseM) extracted.reuseCurrentFeatureBranch = reuseM[1].toLowerCase() === "true";
+    }
+  }
+  return extracted;
+}
+function readGitConfigLayer(filePath) {
+  if (!isRegularNonSymlinkFile(filePath)) return null;
+  try {
+    const parsed = parseSimpleYaml(fs.readFileSync(filePath, "utf8"));
+    if (parsed && typeof parsed === "object" && parsed.git && typeof parsed.git === "object" && !Array.isArray(parsed.git)) {
+      return parsed.git;
+    }
+  } catch {
+    throw Error("Cannot read Git topology config");
+  }
+  return null;
+}
+function loadGitTopologyConfig(repoRoot, options = {}) {
+  const absRoot = path.resolve(repoRoot);
+  const sources = [];
+  const detected = detectMainBranch(absRoot);
+  const protectedSet = /* @__PURE__ */ new Set(["main", "master", "test", "pre", "release"]);
+  const branchRoles = /* @__PURE__ */ Object.create(null);
+  const record = (role, row, source) => {
+    const branch = row?.branch;
+    if (!/^[a-z][a-z0-9_-]*$/u.test(role) || typeof branch !== "string" || !branch || branch.startsWith("refs/") || branch.startsWith("-") || !runGit(absRoot, ["check-ref-format", `refs/heads/${branch}`]).ok) {
+      throw Error("Invalid git.branchRoles entry");
+    }
+    for (const note of [row.purpose, row.evidence]) {
+      if (note !== void 0 && (typeof note !== "string" || note.length > 256)) {
+        throw Error("Invalid branch role metadata");
+      }
+    }
+    protectedSet.add(branch);
+    branchRoles[role] = { branch, purpose: row.purpose, evidence: row.evidence, source };
+  };
+  if (detected) record("trunk", { branch: detected }, "git");
+  let envBranches;
+  let worktreeRoot = "../.worktrees";
+  let cleanupOnMainMerge = "ask";
+  let reuseCurrentFeatureBranch = true;
+  let includeTicketInBranch = false;
+  let workflowOverrides = {};
+  const applyLayer = (label, layer) => {
+    if (!layer || Object.keys(layer).length === 0) return;
+    sources.push(label);
+    if (typeof layer.mainBranch === "string") record("trunk", { branch: layer.mainBranch.trim() }, label);
+    const mapping = layer.branchRoles;
+    if (mapping !== void 0 && (!mapping || typeof mapping !== "object" || Array.isArray(mapping))) {
+      throw Error("Expected git.branchRoles mapping");
+    }
+    const roles = Object.entries(mapping ?? {});
+    if (roles.length > 32) throw Error("Too many git.branchRoles entries");
+    for (const [role, row] of roles) record(role, row, label);
+    const envList = normalizeStringList(layer.envBranches);
+    if (envList) {
+      envBranches = envList;
+      for (const name of envList) protectedSet.add(name);
+    }
+    if (typeof layer.worktreeRoot === "string" && layer.worktreeRoot.trim()) worktreeRoot = layer.worktreeRoot.trim();
+    if (typeof layer.cleanupOnMainMerge === "string" && VALID_CLEANUP_MODES.has(layer.cleanupOnMainMerge.trim().toLowerCase())) {
+      cleanupOnMainMerge = layer.cleanupOnMainMerge.trim().toLowerCase();
+    }
+    if (typeof layer.includeTicketInBranch === "boolean") {
+      includeTicketInBranch = layer.includeTicketInBranch;
+    }
+    if (typeof layer.reuseCurrentFeatureBranch === "boolean") {
+      reuseCurrentFeatureBranch = layer.reuseCurrentFeatureBranch;
+    }
+    if (layer.workflows && typeof layer.workflows === "object" && !Array.isArray(layer.workflows)) {
+      for (const flow of Object.values(layer.workflows)) {
+        for (const target2 of normalizeStringList(flow?.promote) ?? []) protectedSet.add(target2);
+      }
+      workflowOverrides = { ...workflowOverrides, ...layer.workflows };
+    }
+  };
+  applyLayer("craft-ctx", loadTopologyFromCraftContext(absRoot, options));
+  const shared = (dir, file, label) => {
+    const config = readGitConfigLayer(path.join(dir, file));
+    if (!config) return;
+    const layer = { branchRoles: config.branchRoles, workflows: /* @__PURE__ */ Object.create(null) };
+    for (const [name, flow] of Object.entries(config.workflows ?? {})) {
+      if (!/^[a-z][a-z0-9_-]*$/u.test(name)) throw Error("Invalid workflow name");
+      if (flow?.promote) layer.workflows[name] = { promote: flow.promote };
+    }
+    if (file === ".craft/config.yaml") {
+      layer.mainBranch = config.mainBranch;
+      layer.envBranches = config.envBranches;
+    }
+    applyLayer(label, layer);
+  };
+  const trees = runGit(absRoot, ["worktree", "list", "--porcelain", "-z"]);
+  const primary = trees.stdout.split("\0")[0].replace(/^worktree /u, "");
+  if (primary && primary !== fs.realpathSync(absRoot)) {
+    shared(primary, "craft-branches.yaml", "primary/craft-branches.yaml");
+    shared(primary, ".craft/config.yaml", "primary/.craft/config.yaml");
+  }
+  shared(absRoot, "craft-branches.yaml", "craft-branches.yaml");
+  applyLayer(".craft/config.yaml", readGitConfigLayer(path.join(absRoot, ".craft", "config.yaml")));
+  applyLayer(".craft/config.local.yaml", readGitConfigLayer(path.join(absRoot, ".craft", "config.local.yaml")));
+  const mainBranch = branchRoles.trunk?.branch ?? null;
+  const named = Object.entries(branchRoles).filter(([role]) => role !== "trunk");
+  const environments = named.map(([, row]) => row.branch);
+  const legacy = envBranches ?? (named.length ? [] : ["test", "pre"]);
+  const workflows = mergeWorkflows(DEFAULT_WORKFLOWS, workflowOverrides, mainBranch, {
+    trunk: mainBranch,
+    staging: branchRoles.staging?.branch ?? envBranches?.find((name) => name === "pre"),
+    test: branchRoles.test?.branch ?? envBranches?.find((name) => name === "test")
+  });
+  return {
+    mainBranch,
+    branchRoles,
+    protectedBranches: [...protectedSet],
+    envBranches: [...new Set([...legacy, ...environments].filter((b) => b !== mainBranch))],
+    worktreeRoot,
+    cleanupOnMainMerge,
+    reuseCurrentFeatureBranch,
+    includeTicketInBranch,
+    workflows,
+    sources
+  };
+}
+function readWorktreeMetadata(repoRoot) {
+  const metaPath = path.join(repoRoot, ".craft", "tmp", "worktrees.json");
+  if (!isRegularNonSymlinkFile(metaPath)) return {};
+  try {
+    const data = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  } catch {
+    return {};
+  }
+}
+function getMergedBranches(repoRoot, mainBranch) {
+  const merged = /* @__PURE__ */ new Set();
+  if (!mainBranch) return merged;
+  for (const ref of [mainBranch, `origin/${mainBranch}`]) {
+    const res = runGit(repoRoot, ["branch", "--merged", ref, "--format=%(refname:short)"]);
+    if (!res.ok || !res.stdout) continue;
+    for (const line of res.stdout.split(/\r?\n/u)) {
+      const b = line.trim();
+      if (b) merged.add(b);
+    }
+  }
+  return merged;
+}
+function listActiveWorktrees(repoRoot, options = {}) {
+  const absRoot = path.resolve(repoRoot);
+  const config = options.config ?? loadGitTopologyConfig(absRoot, options);
+  const wtRes = runGit(absRoot, ["worktree", "list", "--porcelain", "-z"]);
+  if (!wtRes.ok || !wtRes.stdout) {
+    return { isGitRepo: false, config, currentBranch: null, worktrees: [] };
+  }
+  const curRes = runGit(absRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  const currentBranch = curRes.ok && curRes.stdout !== "HEAD" ? curRes.stdout : null;
+  const mergedSet = getMergedBranches(absRoot, config.mainBranch);
+  const meta = Object.assign(/* @__PURE__ */ Object.create(null), readWorktreeMetadata(absRoot));
+  for (const task of registry(absRoot)) if (!task.archivedAt) meta[task.branch] = task;
+  const absRootReal = fs.existsSync(absRoot) ? fs.realpathSync(absRoot) : absRoot;
+  const blocks = wtRes.stdout.split(/\0\0+/u).filter((b) => b.trim());
+  const worktrees = [];
+  for (const block of blocks) {
+    let wtPath = "";
+    let head = "";
+    let branch = null;
+    let detached = false;
+    let bare = false;
+    for (const line of block.split("\0")) {
+      if (line.startsWith("worktree ")) wtPath = line.slice("worktree ".length);
+      else if (line.startsWith("HEAD ")) head = line.slice("HEAD ".length).trim().slice(0, 12);
+      else if (line.startsWith("branch refs/heads/")) branch = line.slice("branch refs/heads/".length).trim();
+      else if (line === "detached") detached = true;
+      else if (line === "bare") bare = true;
+    }
+    if (!wtPath || bare) continue;
+    const wtReal = fs.existsSync(wtPath) ? fs.realpathSync(wtPath) : wtPath;
+    const isMainWorktree = block === blocks[0];
+    const isMainBranch = branch === config.mainBranch;
+    const isEnvBranch = !isMainBranch && protectedBranch(config, branch);
+    const isCscBranch = Boolean(branch && CSC_BRANCH_RE.test(branch));
+    const stRes = fs.existsSync(wtPath) ? runGit(wtPath, ["status", "--porcelain"]) : { ok: false, stdout: "" };
+    const dirtyCount = stRes.ok && stRes.stdout ? stRes.stdout.split(/\r?\n/u).filter((l) => l.trim()).length : 0;
+    const logRes = fs.existsSync(wtPath) ? runGit(wtPath, ["log", "-1", "--format=%s"]) : { ok: false, stdout: "" };
+    const lastSubject = logRes.ok ? logRes.stdout : "";
+    const mergedToMain = Boolean(branch && !isMainBranch && !isEnvBranch && mergedSet.has(branch));
+    const cleanupEligible = Boolean(
+      branch && stRes.ok && wtReal !== absRootReal && !isMainWorktree && !isMainBranch && !isEnvBranch && mergedToMain && dirtyCount === 0
+    );
+    const metaEntry = branch ? meta[branch] : void 0;
+    worktrees.push({
+      path: wtPath,
+      head,
+      branch,
+      detached,
+      isMainWorktree,
+      isMainBranch,
+      isEnvBranch,
+      isCscBranch,
+      dirtyCount,
+      lastSubject,
+      topic: metaEntry?.topic || "",
+      taskId: metaEntry?.taskId,
+      updatedAt: metaEntry?.updatedAt,
+      available: stRes.ok,
+      demandType: metaEntry?.demandType || "",
+      mergedToMain,
+      cleanupEligible
+    });
+  }
+  return { isGitRepo: true, config, currentBranch, worktrees };
+}
+function tokenizeTopic(text2) {
+  return [...new Set(
+    String(text2 || "").toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/gu, " ").split(/\s+/u).filter((w) => w.length >= 2 && !["feat", "fix", "csc", "hotfix", "docs", "refactor"].includes(w))
+  )];
+}
+function slugifyTopic(topic) {
+  const slug = String(topic || "").toLowerCase().replace(/[^a-z0-9\p{Script=Han}]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 40);
+  return slug || "task";
+}
+function resolveBranchDecision(repoRoot, options = {}) {
+  const absRoot = path.resolve(repoRoot);
+  const state = listActiveWorktrees(absRoot, options);
+  const { config, currentBranch, worktrees } = state;
+  const demandType = String(options.demandType || "feature").toLowerCase();
+  const workflow = config.workflows[demandType] || config.workflows.feature;
+  const topic = String(options.topic || "").trim();
+  const specifiedBranch = String(options.branch || "").trim();
+  if (!specifiedBranch && options.ticket) {
+    const tasks = registry(absRoot).filter((t) => !t.archivedAt && t.ticket === options.ticket);
+    if (tasks.length === 1) return resolveBranchDecision(repoRoot, { ...options, branch: tasks[0].branch });
+    if (tasks.length > 1) return { action: "choose", candidates: tasks.map((t) => t.branch), reason: "Multiple tasks for ticket" };
+  }
+  if (specifiedBranch) {
+    const existing = worktrees.find((w) => w.branch === specifiedBranch);
+    return {
+      action: "use_specified",
+      branch: specifiedBranch,
+      worktreePath: existing ? existing.path : absRoot,
+      workflow,
+      config,
+      reason: `\u9075\u5FAA\u7528\u6237\u663E\u5F0F\u6307\u5B9A\u5206\u652F ${specifiedBranch}`
+    };
+  }
+  if (!config.mainBranch && !CSC_BRANCH_RE.test(currentBranch)) {
+    return { action: "choose", candidates: [], reason: "Configure git.branchRoles.trunk.branch" };
+  }
+  const onFeatureBranch = currentBranch && !protectedBranch(config, currentBranch);
+  if (onFeatureBranch && config.reuseCurrentFeatureBranch) {
+    const curWt = worktrees.find((w) => w.branch === currentBranch);
+    return {
+      action: "reuse_current",
+      branch: currentBranch,
+      worktreePath: curWt ? curWt.path : absRoot,
+      workflow,
+      config,
+      reason: `\u5F53\u524D\u5DF2\u4F4D\u4E8E\u5F00\u53D1\u5206\u652F ${currentBranch}\uFF0C\u76F4\u63A5\u590D\u7528\uFF0C\u4E0D\u518D\u5D4C\u5957\u5207\u65B0 feat/csc-* \u5206\u652F`
+    };
+  }
+  if (topic) {
+    const topicSlug = slugifyTopic(topic);
+    const topicTokens = tokenizeTopic(topic);
+    let best = null;
+    const matches = [];
+    let bestScore = 0;
+    for (const wt of worktrees) {
+      if (!wt.branch || wt.isMainBranch || wt.isEnvBranch || wt.mergedToMain && !wt.dirtyCount && !wt.taskId) continue;
+      if (wt.topic === topic || wt.branch.toLowerCase().includes(topicSlug) && topicSlug !== "task") {
+        matches.push(wt.branch);
+        best = wt;
+        bestScore = 1;
+        continue;
+      }
+      const wtTokens = new Set(tokenizeTopic(`${wt.branch} ${wt.topic} ${wt.lastSubject}`));
+      if (topicTokens.length > 0 && wtTokens.size > 0) {
+        const overlap = topicTokens.filter((t) => wtTokens.has(t)).length;
+        const score = overlap / Math.max(1, Math.min(topicTokens.length, wtTokens.size));
+        if (overlap >= 1 && score >= 0.5) matches.push(wt.branch);
+        if (overlap >= 1 && score >= 0.5 && score > bestScore) {
+          best = wt;
+          bestScore = score;
+        }
+      }
+    }
+    if (matches.length > 1) return { action: "choose", candidates: matches, reason: "Multiple candidates; specify --branch" };
+    if (best) {
+      return {
+        action: "reuse_existing_worktree",
+        branch: best.branch,
+        worktreePath: best.path,
+        matchScore: Number(bestScore.toFixed(2)),
+        workflow,
+        config,
+        reason: `\u53D1\u73B0\u4E0E\u5F53\u524D\u4EFB\u52A1\u9AD8\u5EA6\u5339\u914D\u7684\u6D3B\u8DC3 worktree\uFF08${best.branch} @ ${best.path}\uFF09\uFF0C\u5EFA\u8BAE\u8DE8\u4F1A\u8BDD\u76F4\u63A5\u7EED\u63A5`
+      };
+    }
+  }
+  const now2 = /* @__PURE__ */ new Date();
+  const date = [now2.getFullYear(), now2.getMonth() + 1, now2.getDate()].map((value) => String(value).padStart(2, "0")).join("");
+  const ticket = config.includeTicketInBranch && options.ticket ? slugifyTopic(options.ticket) : "";
+  const stem = [date, ticket, slugifyTopic(topic || demandType)].filter(Boolean).join("-");
+  const refs = runGit(absRoot, ["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"]);
+  const taken = new Set(refs.stdout.split("\n").map((ref) => ref.replace(/^refs\/(?:heads|remotes\/[^/]+)\//u, "")));
+  for (const task of registry(absRoot)) taken.add(task.branch);
+  let slug = stem;
+  let suffix = 2;
+  const parent = path.resolve(absRoot, config.worktreeRoot);
+  while (taken.has(workflow.prefix + slug) || fs.lstatSync(path.join(parent, slug), { throwIfNoEntry: false })) {
+    slug = stem + "-" + suffix++;
+  }
+  const newBranch = workflow.prefix + slug;
+  const newPath = path.join(parent, slug);
+  return {
+    action: "create_worktree",
+    branch: newBranch,
+    baseBranch: workflow.base,
+    worktreePath: newPath,
+    promoteChain: workflow.promote,
+    workflow,
+    config,
+    reason: `\u5F53\u524D\u4F4D\u4E8E ${currentBranch || "detached HEAD"}\uFF0C\u6309 ${demandType} \u5DE5\u4F5C\u6D41\u4ECE ${workflow.base} \u5207\u9694\u79BB\u5206\u652F ${newBranch}`
+  };
+}
+function cleanupMergedWorktree(repoRoot, targetBranch, options = {}) {
+  const absRoot = path.resolve(repoRoot);
+  const state = listActiveWorktrees(absRoot, options);
+  const { config, worktrees } = state;
+  const apply = options.apply === true;
+  if (!targetBranch) {
+    const eligible = worktrees.filter((w) => w.cleanupEligible);
+    return {
+      ok: true,
+      action: eligible.length === 0 ? "none" : config.cleanupOnMainMerge === "keep" ? "keep" : config.cleanupOnMainMerge,
+      policy: config.cleanupOnMainMerge,
+      eligible,
+      message: eligible.length === 0 ? "CLEANUP | no merged clean development worktrees pending cleanup" : `CLEANUP_${config.cleanupOnMainMerge.toUpperCase()} | ${eligible.length} merged worktree(s): ${eligible.map((e) => e.branch).join(", ")}`
+    };
+  }
+  if (protectedBranch(config, targetBranch)) {
+    return { ok: false, action: "refused", message: `CLEANUP_REFUSED | protected main/env branch: ${targetBranch}` };
+  }
+  const wt = worktrees.find((w) => w.branch === targetBranch);
+  if (wt && (wt.isMainWorktree || !wt.available || wt.branch === state.currentBranch)) {
+    return { ok: false, action: "refused", message: `CLEANUP_REFUSED | cannot remove main repository worktree (${targetBranch})` };
+  }
+  if (wt && wt.dirtyCount > 0) {
+    return { ok: false, action: "refused", message: `CLEANUP_REFUSED | worktree has ${wt.dirtyCount} uncommitted change(s)` };
+  }
+  const merged = getMergedBranches(absRoot, config.mainBranch).has(targetBranch);
+  if (!merged) {
+    return {
+      ok: false,
+      action: "refused",
+      message: `CLEANUP_REFUSED | ${targetBranch} is NOT merged into ${config.mainBranch} (merging to test/pre does not delete dev branch)`
+    };
+  }
+  if (!apply) {
+    return {
+      ok: true,
+      action: "ask",
+      branch: targetBranch,
+      worktreePath: wt?.path ?? null,
+      message: `CLEANUP_CONFIRM | ${targetBranch} \u5DF2\u5408\u5165 ${config.mainBranch} \u4E14\u65E0\u810F\u6539\u52A8\uFF0C\u662F\u5426\u6E05\u7406 worktree \u4E0E\u672C\u5730\u5206\u652F\uFF1F\uFF08\u786E\u8BA4\u540E\u52A0 --apply \u6267\u884C\uFF09`
+    };
+  }
+  const upstream = runGit(absRoot, ["rev-parse", "--verify", config.mainBranch + "@{upstream}"]);
+  if (!upstream.ok && runGit(absRoot, ["config", "--get", "branch." + config.mainBranch + ".remote"]).ok) {
+    return { ok: false, action: "refused", message: "CLEANUP_REFUSED | upstream unavailable" };
+  }
+  if (upstream.ok && !runGit(absRoot, ["merge-base", "--is-ancestor", "refs/heads/" + targetBranch, upstream.stdout]).ok) {
+    return { ok: false, action: "refused", message: "CLEANUP_REFUSED | not in tracked upstream" };
+  }
+  try {
+    return archiveBeforeRemoval(absRoot, targetBranch, wt, config.mainBranch, () => {
+      if (wt) {
+        const rmWt = runGit(absRoot, ["worktree", "remove", wt.path]);
+        if (!rmWt.ok) {
+          return { ok: false, action: "failed", message: `CLEANUP_FAILED | git worktree remove: ${rmWt.stderr}` };
+        }
+      }
+      const rmBr = runGit(absRoot, ["branch", "-d", "--", targetBranch]);
+      if (!rmBr.ok) {
+        return { ok: false, action: "failed", message: `CLEANUP_FAILED | git branch delete: ${rmBr.stderr}` };
+      }
+      return {
+        ok: true,
+        action: "cleaned",
+        branch: targetBranch,
+        worktreePath: wt?.path ?? null,
+        message: `CLEANED | removed branch ${targetBranch}${wt ? ` and worktree ${wt.path}` : ""}`
+      };
+    });
+  } catch (error) {
+    return { ok: false, action: "refused", message: "CLEANUP_REFUSED | " + error.message };
+  }
+}
+function protectedBranch(config, branch) {
+  return Boolean(branch && (branch.startsWith("release/") || config.protectedBranches.includes(branch)));
+}
+
 // craft-super-code/scripts/lib/continuity.mjs
-import path2 from "node:path";
-import fs2 from "node:fs";
+import path3 from "node:path";
+import fs3 from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 
 // craft-super-code/scripts/lib/worktree-snapshot.mjs
-import fs from "node:fs";
-import path from "node:path";
+import fs2 from "node:fs";
+import path2 from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 var digest = (data) => createHash("sha256").update(data).digest("hex");
@@ -20,34 +669,34 @@ function git(root, ...args) {
   }).replace(/\n$/u, "");
 }
 function directory(parent, name, create = true) {
-  const dir = path.join(parent, name);
-  if (create) fs.mkdirSync(dir, { recursive: true, mode: 448 });
-  const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+  const dir = path2.join(parent, name);
+  if (create) fs2.mkdirSync(dir, { recursive: true, mode: 448 });
+  const stat = fs2.lstatSync(dir, { throwIfNoEntry: false });
   if (stat && !stat.isDirectory()) throw Error("Unsafe storage directory");
   return dir;
 }
 function atomic(file, data) {
   const temp = `${file}.${randomUUID()}`;
-  fs.writeFileSync(temp, data, { flag: "wx", mode: 384, flush: true });
-  fs.renameSync(temp, file);
+  fs2.writeFileSync(temp, data, { flag: "wx", mode: 384, flush: true });
+  fs2.renameSync(temp, file);
 }
 var forbidden = /(^|\/)(?:\.git|\.craft|\.scratch|\.super-code|\.env|\.ssh|\.aws|\.npmrc|\.netrc|\.pnpm-store|node_modules|dist|vendor|coverage|build|target|id_rsa|id_ed25519|credentials|secrets?)(?:[./_-]|$)|\.(?:pem|key|pfx|p12|jks|sqlite|db|log|lock)$|(?:pnpm-lock|package-lock)\./iu;
 var allowed = /\.(?:[cm]?[jt]sx?|py|go|java|kt|rs|c|cpp|h|rb|php|swift|vue|css|scss|html|sql|sh|md|txt|json|yaml|yml|toml)$/iu;
 var sensitive = (text2) => /-----BEGIN .*PRIVATE KEY|(?:password|secret|api[_-]?key|token|authorization)["']?\s*[:=]\s*["']?[^\s]{4,}|Bearer\s+\S+|(?:gh[pousr]_|sk-|AKIA)[A-Za-z0-9_-]{12,}|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b1[3-9]\d{9}\b/iu.test(text2);
 function target(root, name) {
-  if (!name || /[\\\u0000-\u001f\ufffd]/u.test(name) || forbidden.test(name) || path.isAbsolute(name) || name.split("/").some((part) => !part || part === "." || part === "..")) return null;
+  if (!name || /[\\\u0000-\u001f\ufffd]/u.test(name) || forbidden.test(name) || path2.isAbsolute(name) || name.split("/").some((part) => !part || part === "." || part === "..")) return null;
   let full = root;
   for (const part of name.split("/")) {
-    full = path.join(full, part);
-    if (fs.lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
+    full = path2.join(full, part);
+    if (fs2.lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
   }
   return full;
 }
 function checkedRead(dir, hash) {
   if (!/^[a-f0-9]{64}$/u.test(hash)) throw Error("Invalid snapshot digest");
-  const file = path.join(dir, hash);
-  if (!fs.lstatSync(file).isFile()) throw Error("Invalid snapshot file");
-  const data = fs.readFileSync(file);
+  const file = path2.join(dir, hash);
+  if (!fs2.lstatSync(file).isFile()) throw Error("Invalid snapshot file");
+  const data = fs2.readFileSync(file);
   if (digest(data) !== hash) throw Error("Corrupt snapshot");
   return data;
 }
@@ -73,11 +722,11 @@ function capture(root, store, task) {
   for (const name of names) {
     const file = target(root, name);
     if (!file || !allowed.test(name)) continue;
-    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    const stat = fs2.lstatSync(file, { throwIfNoEntry: false });
     if (stat && (!stat.isFile() || stat.size > 1024 * 1024 || stat.nlink > 1)) continue;
     const [mode, oid] = byName.get(name) ?? [];
     if (mode && !["100644", "100755"].includes(mode)) continue;
-    const work = stat ? fs.readFileSync(file) : null;
+    const work = stat ? fs2.readFileSync(file) : null;
     if (work && !ok(work)) continue;
     if (oid && Number(git(root, "cat-file", "-s", oid)) > 1024 * 1024) continue;
     const staged = oid ? execFileSync("git", ["-C", root, "cat-file", "blob", oid], { timeout: 2e3 }) : null;
@@ -89,13 +738,13 @@ function capture(root, store, task) {
   if (head !== git(root, "rev-parse", "HEAD") || initial !== changed() || names.length && index !== git(root, "ls-files", "--stage", "-z", "--", ...names)) throw Error("Workspace changed during checkpoint");
   for (const row of rows) {
     const file = target(root, row.name);
-    if (!file || (row.work ? digest(fs.readFileSync(file)) !== row.work : fs.existsSync(file))) throw Error("Workspace changed during checkpoint");
+    if (!file || (row.work ? digest(fs2.readFileSync(file)) !== row.work : fs2.existsSync(file))) throw Error("Workspace changed during checkpoint");
   }
   const skipped = names.length - rows.length;
   const id = save(Buffer.from(JSON.stringify({ taskId: task.taskId, head, rows, skipped })));
   for (const [key, data] of pending) {
-    const file = path.join(objects, key);
-    if (fs.existsSync(file)) checkedRead(objects, key);
+    const file = path2.join(objects, key);
+    if (fs2.existsSync(file)) checkedRead(objects, key);
     else atomic(file, data);
   }
   git(root, "update-ref", `refs/craft/checkpoints/${id}`, head);
@@ -108,12 +757,12 @@ function recover(root, store, task, options) {
   const read = (hash) => checkedRead(dir, hash);
   const data = JSON.parse(read(point.id));
   if (data.taskId !== task.taskId || data.head !== point.head || !/^[0-9a-f]{40,64}$/u.test(data.head)) throw Error("Wrong checkpoint identity");
-  const dest = options.path && path.resolve(options.path);
+  const dest = options.path && path2.resolve(options.path);
   const preview = { ...point, path: dest, paths: data.rows.map((row) => row.name), applied: false };
   if (!options.apply) return preview;
-  if (!dest || fs.lstatSync(dest, { throwIfNoEntry: false })) throw Error("A new, non-existing --path is required");
-  const parent = fs.realpathSync(path.dirname(dest));
-  if ([fs.realpathSync(root), path.dirname(store)].some((base) => parent === base || parent.startsWith(base + path.sep))) throw Error("Choose a sibling directory");
+  if (!dest || fs2.lstatSync(dest, { throwIfNoEntry: false })) throw Error("A new, non-existing --path is required");
+  const parent = fs2.realpathSync(path2.dirname(dest));
+  if ([fs2.realpathSync(root), path2.dirname(store)].some((base) => parent === base || parent.startsWith(base + path2.sep))) throw Error("Choose a sibling directory");
   for (const row of data.rows) {
     if (!target(dest, row.name)) throw Error("Unsafe snapshot path");
     if (row.index) read(row.index);
@@ -128,10 +777,10 @@ function recover(root, store, task, options) {
       git(dest, "update-index", "--add", "--cacheinfo", row.mode, oid, row.name);
     } else git(dest, "update-index", "--force-remove", "--", row.name);
     if (row.work) {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs2.mkdirSync(path2.dirname(file), { recursive: true });
       atomic(file, read(row.work));
-      if (row.executable) fs.chmodSync(file, 448);
-    } else fs.rmSync(file, { force: true });
+      if (row.executable) fs2.chmodSync(file, 448);
+    } else fs2.rmSync(file, { force: true });
   }
   return { ...preview, applied: true };
 }
@@ -143,14 +792,14 @@ var active = (tasks, branch) => tasks.find((t) => t.branch === branch && !t.arch
 var ownerKey = (owner) => owner ? digest(String(owner)).slice(0, 24) : null;
 var occupied = (task, owner) => task?.lease && Date.parse(task.lease.until) > Date.now() && task.lease.key !== ownerKey(owner);
 var branchOf = (root) => git(root, "branch", "--show-current");
-var common = (root) => fs2.realpathSync(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
+var common = (root) => fs3.realpathSync(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
 var storePath = (root, write) => directory(common(root), "craft", write);
 function load(dir) {
-  const file = path2.join(dir, "worktrees.json");
-  const stat = fs2.lstatSync(file, { throwIfNoEntry: false });
+  const file = path3.join(dir, "worktrees.json");
+  const stat = fs3.lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return [];
   if (!stat.isFile()) throw Error("Unsafe registry");
-  const data = JSON.parse(fs2.readFileSync(file, "utf8"));
+  const data = JSON.parse(fs3.readFileSync(file, "utf8"));
   if (data.version !== 1 || !Array.isArray(data.tasks)) throw Error("Unsupported registry");
   return data.tasks;
 }
@@ -159,16 +808,16 @@ function registry(root) {
 }
 function transaction(root, fn) {
   const dir = storePath(root, true);
-  const lock = path2.join(dir, "writer.lock");
-  fs2.writeFileSync(lock, String(process.pid), { flag: "wx", mode: 384 });
+  const lock = path3.join(dir, "writer.lock");
+  fs3.writeFileSync(lock, String(process.pid), { flag: "wx", mode: 384 });
   try {
     const tasks = load(dir);
-    const save = () => atomic(path2.join(dir, "worktrees.json"), JSON.stringify({ version: 1, tasks }));
+    const save = () => atomic(path3.join(dir, "worktrees.json"), JSON.stringify({ version: 1, tasks }));
     const value = fn(tasks, dir, save);
     save();
     return value;
   } finally {
-    fs2.unlinkSync(lock);
+    fs3.unlinkSync(lock);
   }
 }
 function event(task, kind) {
@@ -211,7 +860,7 @@ function update(task, opts) {
 }
 function verifyPath(root, task) {
   const wt = task.worktreePath;
-  if (!wt || !fs2.existsSync(wt) || common(root) !== common(wt) || branchOf(wt) !== task.branch || fs2.realpathSync(wt) !== fs2.realpathSync(git(wt, "rev-parse", "--show-toplevel"))) throw Error("Worktree missing or branch changed; use doctor");
+  if (!wt || !fs3.existsSync(wt) || common(root) !== common(wt) || branchOf(wt) !== task.branch || fs3.realpathSync(wt) !== fs3.realpathSync(git(wt, "rev-parse", "--show-toplevel"))) throw Error("Worktree missing or branch changed; use doctor");
   return wt;
 }
 function observe(root, task) {
@@ -220,10 +869,10 @@ function observe(root, task) {
   task.lastCommitAt = git(wt, "log", "-1", "--format=%cI");
   task.dirtyCount = git(wt, "status", "--porcelain", "--untracked-files=all", "-z").split("\0").filter(Boolean).length;
   const read = (name) => {
-    const file = path2.join(wt, ".craft", "tmp", `${name}.json`);
+    const file = path3.join(wt, ".craft", "tmp", `${name}.json`);
     try {
-      if (fs2.realpathSync(file) !== path2.join(fs2.realpathSync(wt), ".craft", "tmp", `${name}.json`) || fs2.statSync(file).size > 512 * 1024) return {};
-      return JSON.parse(fs2.readFileSync(file, "utf8")) ?? {};
+      if (fs3.realpathSync(file) !== path3.join(fs3.realpathSync(wt), ".craft", "tmp", `${name}.json`) || fs3.statSync(file).size > 512 * 1024) return {};
+      return JSON.parse(fs3.readFileSync(file, "utf8")) ?? {};
     } catch {
       return {};
     }
@@ -263,7 +912,7 @@ function startTask(root, plan, opts) {
     }
     const base = git(root, "rev-parse", "--verify", "--end-of-options", `${plan.baseBranch}^{commit}`);
     git(root, "worktree", "add", "-q", "-b", plan.branch, plan.worktreePath, base);
-    const task = fresh(root, plan.branch, fs2.realpathSync(plan.worktreePath), opts);
+    const task = fresh(root, plan.branch, fs3.realpathSync(plan.worktreePath), opts);
     update(task, opts);
     event(task, "start");
     tasks.push(task);
@@ -274,9 +923,9 @@ function startTask(root, plan, opts) {
 }
 function register(root, opts) {
   return transaction(root, (tasks) => {
-    const wt = fs2.realpathSync(path2.resolve(root, opts.worktreePath || "."));
+    const wt = fs3.realpathSync(path3.resolve(root, opts.worktreePath || "."));
     const task = active(tasks, opts.branch) ?? fresh(root, opts.branch, wt, opts);
-    if (task.worktreePath !== wt && fs2.existsSync(task.worktreePath)) throw Error("Branch is already registered elsewhere");
+    if (task.worktreePath !== wt && fs3.existsSync(task.worktreePath)) throw Error("Branch is already registered elsewhere");
     update(task, opts);
     task.worktreePath = wt;
     observe(root, task);
@@ -405,596 +1054,13 @@ import fs5 from "node:fs";
 import path5 from "node:path";
 import { fileURLToPath } from "node:url";
 
-// craft-super-code/scripts/lib/git-topology.mjs
-import { spawnSync } from "node:child_process";
-import fs3 from "node:fs";
-import os from "node:os";
-import path3 from "node:path";
-
-// ../craft-common/craft-common-base/dist/craft-config.js
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-function stripInlineComment(raw) {
-  let quote = null;
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (quote) {
-      if (ch === "\\" && i + 1 < raw.length) {
-        i += 1;
-        continue;
-      }
-      if (ch === quote)
-        quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === "#" && (i === 0 || /\s/u.test(raw[i - 1])))
-      return raw.slice(0, i).trimEnd();
-  }
-  return raw.trimEnd();
-}
-function parseScalar(raw) {
-  const trimmed = raw.trim();
-  if (trimmed === "" || trimmed === "null" || trimmed === "~")
-    return null;
-  if (trimmed === "true")
-    return true;
-  if (trimmed === "false")
-    return false;
-  if (/^-?\d+(?:\.\d+)?$/u.test(trimmed))
-    return Number(trimmed);
-  if (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'")) {
-    const inner = trimmed.slice(1, -1);
-    return trimmed.startsWith('"') ? inner.replace(/\\(["\\])/gu, "$1") : inner;
-  }
-  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-    const body = trimmed.slice(1, -1).trim();
-    if (!body)
-      return [];
-    const parts = [];
-    let current = "";
-    let quote = null;
-    for (let i = 0; i < body.length; i += 1) {
-      const ch = body[i];
-      if (quote) {
-        current += ch;
-        if (ch === quote && body[i - 1] !== "\\")
-          quote = null;
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        quote = ch;
-        current += ch;
-        continue;
-      }
-      if (ch === ",") {
-        parts.push(current);
-        current = "";
-        continue;
-      }
-      current += ch;
-    }
-    parts.push(current);
-    return parts.map(parseScalar);
-  }
-  return trimmed;
-}
-function parseSimpleYaml(text2) {
-  const lines = text2.replace(/\r\n/gu, "\n").split("\n").map(stripInlineComment).filter((line) => line.trim().length > 0 && !line.trim().startsWith("#"));
-  const root = {};
-  const stack = [
-    { indent: -1, container: root }
-  ];
-  for (let idx = 0; idx < lines.length; idx += 1) {
-    const line = lines[idx];
-    const indent = line.length - line.trimStart().length;
-    const trimmed = line.trim();
-    while (stack.length > 1 && indent <= stack[stack.length - 1].indent)
-      stack.pop();
-    const top = stack[stack.length - 1];
-    if (trimmed.startsWith("- ")) {
-      if (!Array.isArray(top.container))
-        throw new Error(`unexpected YAML list item at line ${idx + 1}`);
-      top.container.push(parseScalar(trimmed.slice(2)));
-      continue;
-    }
-    const colon = trimmed.indexOf(":");
-    if (colon <= 0)
-      throw new Error(`invalid YAML entry at line ${idx + 1}: ${trimmed}`);
-    const key = trimmed.slice(0, colon).trim();
-    const rest = trimmed.slice(colon + 1).trim();
-    if (Array.isArray(top.container))
-      throw new Error(`unexpected YAML mapping inside list at line ${idx + 1}`);
-    if (rest.length > 0) {
-      top.container[key] = parseScalar(rest);
-    } else {
-      const next = lines[idx + 1];
-      const nextTrimmed = next ? next.trim() : "";
-      const nextIndent = next ? next.length - next.trimStart().length : -1;
-      if (next && nextIndent > indent && nextTrimmed.startsWith("- ")) {
-        const arr = [];
-        top.container[key] = arr;
-        stack.push({ indent, container: arr, parentObj: top.container, key });
-      } else {
-        const child = {};
-        top.container[key] = child;
-        stack.push({ indent, container: child, parentObj: top.container, key });
-      }
-    }
-  }
-  return root;
-}
-
-// craft-super-code/scripts/lib/git-topology.mjs
-var DEFAULT_WORKFLOWS = {
-  feature: { prefix: "feat/csc-", base: null, promote: ["test", "pre", "main"] },
-  bugfix: { prefix: "fix/csc-", base: null, promote: ["test", "pre", "main"] },
-  hotfix: { prefix: "hotfix/csc-", base: null, promote: ["main", "pre"] },
-  refactor: { prefix: "refactor/csc-", base: null, promote: ["test", "pre", "main"] },
-  docs: { prefix: "docs/csc-", base: null, promote: ["main"] }
-};
-var VALID_CLEANUP_MODES = /* @__PURE__ */ new Set(["ask", "auto", "keep"]);
-var CSC_BRANCH_RE = /^(?:feat|fix|hotfix|refactor|docs|chore)\/csc-/u;
-function runGit(repoRoot, args, timeout = 5e3) {
-  const res = spawnSync("git", args, {
-    cwd: repoRoot,
-    encoding: "utf8",
-    timeout,
-    windowsHide: true
-  });
-  return {
-    ok: res.status === 0,
-    status: res.status ?? 1,
-    stdout: String(res.stdout || "").trim(),
-    stderr: String(res.stderr || "").trim()
-  };
-}
-function isRegularNonSymlinkFile(filePath) {
-  try {
-    const st = fs3.lstatSync(filePath);
-    return st.isFile() && !st.isSymbolicLink();
-  } catch {
-    return false;
-  }
-}
-function detectMainBranch(repoRoot) {
-  const headRef = runGit(repoRoot, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-  if (headRef.ok && headRef.stdout) {
-    return headRef.stdout.replace(/^origin\//u, "");
-  }
-  for (const candidate of ["main", "master"]) {
-    if (runGit(repoRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${candidate}`]).ok) {
-      return candidate;
-    }
-    if (runGit(repoRoot, ["show-ref", "--verify", "--quiet", `refs/remotes/origin/${candidate}`]).ok) {
-      return candidate;
-    }
-  }
-  return "main";
-}
-function normalizeStringList(val) {
-  if (Array.isArray(val)) return val.map((v) => String(v).trim()).filter(Boolean);
-  if (typeof val === "string") return val.split(/[,\s]+/u).map((v) => v.trim()).filter(Boolean);
-  return void 0;
-}
-function mergeWorkflows(baseFlows, overrideFlows, mainBranch) {
-  const merged = {};
-  for (const [k, v] of Object.entries(baseFlows)) {
-    merged[k] = {
-      prefix: v.prefix,
-      base: v.base || mainBranch,
-      promote: v.promote.map((b) => b === "main" ? mainBranch : b)
-    };
-  }
-  if (overrideFlows && typeof overrideFlows === "object" && !Array.isArray(overrideFlows)) {
-    for (const [k, raw] of Object.entries(overrideFlows)) {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-      const prev = merged[k] || { prefix: `${k}/csc-`, base: mainBranch, promote: [mainBranch] };
-      const promote = normalizeStringList(raw.promote);
-      merged[k] = {
-        prefix: typeof raw.prefix === "string" && raw.prefix.trim() ? raw.prefix.trim() : prev.prefix,
-        base: typeof raw.base === "string" && raw.base.trim() ? raw.base.trim() : prev.base,
-        promote: promote && promote.length > 0 ? promote : prev.promote
-      };
-    }
-  }
-  return merged;
-}
-function loadTopologyFromCraftContext(repoRoot, options = {}) {
-  const repoScope = `repo/${path3.basename(path3.resolve(repoRoot)).toLowerCase()}`;
-  const homeDir = options.homeDir ?? os.homedir();
-  const roots = [
-    path3.join(homeDir, ".craft-context"),
-    path3.join(repoRoot, ".craft", "context", "team"),
-    path3.join(repoRoot, ".craft", "context", "local")
-  ];
-  const extracted = {};
-  for (const dir of roots) {
-    const indexPath = path3.join(dir, "index.yaml");
-    if (!isRegularNonSymlinkFile(indexPath)) continue;
-    let raw = "";
-    try {
-      raw = fs3.readFileSync(indexPath, "utf8");
-    } catch {
-      continue;
-    }
-    for (const line of raw.replace(/\r\n/gu, "\n").split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith("- {")) continue;
-      let entry;
-      try {
-        entry = JSON.parse(trimmed.slice(2));
-      } catch {
-        continue;
-      }
-      if (!entry || entry.status !== "active") continue;
-      if (String(entry.scopeTag || "").toLowerCase() !== repoScope) continue;
-      const tags = Array.isArray(entry.tags) ? entry.tags.map((t) => String(t).toLowerCase()) : [];
-      const hasTopoTag = tags.some((t) => t === "git-topology" || t === "workflow" || t === "branch-topology");
-      if (!hasTopoTag) continue;
-      let combined = `${entry.summary || ""}`;
-      if (typeof entry.file === "string" && entry.file) {
-        const notePath = path3.resolve(dir, entry.file);
-        if (isRegularNonSymlinkFile(notePath)) {
-          try {
-            combined += `
-${fs3.readFileSync(notePath, "utf8")}`;
-          } catch {
-          }
-        }
-      }
-      const mainM = /\bmainBranch\s*[:=]\s*([A-Za-z0-9._/-]+)/iu.exec(combined);
-      if (mainM) extracted.mainBranch = mainM[1].trim();
-      const envM = /\benvBranches\s*[:=]\s*\[?([^\]\n]+)\]?/iu.exec(combined);
-      if (envM) extracted.envBranches = normalizeStringList(envM[1]);
-      const cleanM = /\bcleanupOnMainMerge\s*[:=]\s*(ask|auto|keep)\b/iu.exec(combined);
-      if (cleanM) extracted.cleanupOnMainMerge = cleanM[1].toLowerCase();
-      const wtM = /\bworktreeRoot\s*[:=]\s*([^\s,;\n]+)/iu.exec(combined);
-      if (wtM) extracted.worktreeRoot = wtM[1].trim();
-      const reuseM = /\breuseCurrentFeatureBranch\s*[:=]\s*(true|false)\b/iu.exec(combined);
-      if (reuseM) extracted.reuseCurrentFeatureBranch = reuseM[1].toLowerCase() === "true";
-    }
-  }
-  return extracted;
-}
-function readGitConfigLayer(filePath) {
-  if (!isRegularNonSymlinkFile(filePath)) return null;
-  try {
-    const parsed = parseSimpleYaml(fs3.readFileSync(filePath, "utf8"));
-    if (parsed && typeof parsed === "object" && parsed.git && typeof parsed.git === "object" && !Array.isArray(parsed.git)) {
-      return parsed.git;
-    }
-  } catch {
-  }
-  return null;
-}
-function loadGitTopologyConfig(repoRoot, options = {}) {
-  const absRoot = path3.resolve(repoRoot);
-  const sources = [];
-  let mainBranch = detectMainBranch(absRoot);
-  let envBranches = ["test", "pre"];
-  let worktreeRoot = "../.worktrees";
-  let cleanupOnMainMerge = "ask";
-  let reuseCurrentFeatureBranch = true;
-  let includeTicketInBranch = false;
-  let workflowOverrides = {};
-  const applyLayer = (label, layer) => {
-    if (!layer || Object.keys(layer).length === 0) return;
-    sources.push(label);
-    if (typeof layer.mainBranch === "string" && layer.mainBranch.trim()) mainBranch = layer.mainBranch.trim();
-    const envList = normalizeStringList(layer.envBranches);
-    if (envList) envBranches = envList;
-    if (typeof layer.worktreeRoot === "string" && layer.worktreeRoot.trim()) worktreeRoot = layer.worktreeRoot.trim();
-    if (typeof layer.cleanupOnMainMerge === "string" && VALID_CLEANUP_MODES.has(layer.cleanupOnMainMerge.trim().toLowerCase())) {
-      cleanupOnMainMerge = layer.cleanupOnMainMerge.trim().toLowerCase();
-    }
-    if (typeof layer.includeTicketInBranch === "boolean") {
-      includeTicketInBranch = layer.includeTicketInBranch;
-    }
-    if (typeof layer.reuseCurrentFeatureBranch === "boolean") {
-      reuseCurrentFeatureBranch = layer.reuseCurrentFeatureBranch;
-    }
-    if (layer.workflows && typeof layer.workflows === "object" && !Array.isArray(layer.workflows)) {
-      workflowOverrides = { ...workflowOverrides, ...layer.workflows };
-    }
-  };
-  applyLayer("craft-ctx", loadTopologyFromCraftContext(absRoot, options));
-  applyLayer(".craft/config.yaml", readGitConfigLayer(path3.join(absRoot, ".craft", "config.yaml")));
-  applyLayer(".craft/config.local.yaml", readGitConfigLayer(path3.join(absRoot, ".craft", "config.local.yaml")));
-  const workflows = mergeWorkflows(DEFAULT_WORKFLOWS, workflowOverrides, mainBranch);
-  return {
-    mainBranch,
-    envBranches: [...new Set(envBranches.filter((b) => b !== mainBranch))],
-    worktreeRoot,
-    cleanupOnMainMerge,
-    reuseCurrentFeatureBranch,
-    includeTicketInBranch,
-    workflows,
-    sources
-  };
-}
-function readWorktreeMetadata(repoRoot) {
-  const metaPath = path3.join(repoRoot, ".craft", "tmp", "worktrees.json");
-  if (!isRegularNonSymlinkFile(metaPath)) return {};
-  try {
-    const data = JSON.parse(fs3.readFileSync(metaPath, "utf8"));
-    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
-  } catch {
-    return {};
-  }
-}
-function getMergedBranches(repoRoot, mainBranch) {
-  const merged = /* @__PURE__ */ new Set();
-  for (const ref of [mainBranch, `origin/${mainBranch}`]) {
-    const res = runGit(repoRoot, ["branch", "--merged", ref, "--format=%(refname:short)"]);
-    if (!res.ok || !res.stdout) continue;
-    for (const line of res.stdout.split(/\r?\n/u)) {
-      const b = line.trim();
-      if (b) merged.add(b);
-    }
-  }
-  return merged;
-}
-function listActiveWorktrees(repoRoot, options = {}) {
-  const absRoot = path3.resolve(repoRoot);
-  const config = options.config ?? loadGitTopologyConfig(absRoot, options);
-  const wtRes = runGit(absRoot, ["worktree", "list", "--porcelain", "-z"]);
-  if (!wtRes.ok || !wtRes.stdout) {
-    return { isGitRepo: false, config, currentBranch: null, worktrees: [] };
-  }
-  const curRes = runGit(absRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const currentBranch = curRes.ok && curRes.stdout !== "HEAD" ? curRes.stdout : null;
-  const mergedSet = getMergedBranches(absRoot, config.mainBranch);
-  const meta = Object.assign(/* @__PURE__ */ Object.create(null), readWorktreeMetadata(absRoot));
-  for (const task of registry(absRoot)) if (!task.archivedAt) meta[task.branch] = task;
-  const envSet = new Set(config.envBranches);
-  const absRootReal = fs3.existsSync(absRoot) ? fs3.realpathSync(absRoot) : absRoot;
-  const blocks = wtRes.stdout.split(/\0\0+/u).filter((b) => b.trim());
-  const worktrees = [];
-  for (const block of blocks) {
-    let wtPath = "";
-    let head = "";
-    let branch = null;
-    let detached = false;
-    let bare = false;
-    for (const line of block.split("\0")) {
-      if (line.startsWith("worktree ")) wtPath = line.slice("worktree ".length);
-      else if (line.startsWith("HEAD ")) head = line.slice("HEAD ".length).trim().slice(0, 12);
-      else if (line.startsWith("branch refs/heads/")) branch = line.slice("branch refs/heads/".length).trim();
-      else if (line === "detached") detached = true;
-      else if (line === "bare") bare = true;
-    }
-    if (!wtPath || bare) continue;
-    const wtReal = fs3.existsSync(wtPath) ? fs3.realpathSync(wtPath) : wtPath;
-    const isMainWorktree = block === blocks[0];
-    const isMainBranch = branch === config.mainBranch;
-    const isEnvBranch = Boolean(branch && envSet.has(branch));
-    const isCscBranch = Boolean(branch && CSC_BRANCH_RE.test(branch));
-    const stRes = fs3.existsSync(wtPath) ? runGit(wtPath, ["status", "--porcelain"]) : { ok: false, stdout: "" };
-    const dirtyCount = stRes.ok && stRes.stdout ? stRes.stdout.split(/\r?\n/u).filter((l) => l.trim()).length : 0;
-    const logRes = fs3.existsSync(wtPath) ? runGit(wtPath, ["log", "-1", "--format=%s"]) : { ok: false, stdout: "" };
-    const lastSubject = logRes.ok ? logRes.stdout : "";
-    const mergedToMain = Boolean(branch && !isMainBranch && !isEnvBranch && mergedSet.has(branch));
-    const cleanupEligible = Boolean(
-      branch && stRes.ok && wtReal !== absRootReal && !isMainWorktree && !isMainBranch && !isEnvBranch && mergedToMain && dirtyCount === 0
-    );
-    const metaEntry = branch ? meta[branch] : void 0;
-    worktrees.push({
-      path: wtPath,
-      head,
-      branch,
-      detached,
-      isMainWorktree,
-      isMainBranch,
-      isEnvBranch,
-      isCscBranch,
-      dirtyCount,
-      lastSubject,
-      topic: metaEntry?.topic || "",
-      taskId: metaEntry?.taskId,
-      updatedAt: metaEntry?.updatedAt,
-      available: stRes.ok,
-      demandType: metaEntry?.demandType || "",
-      mergedToMain,
-      cleanupEligible
-    });
-  }
-  return { isGitRepo: true, config, currentBranch, worktrees };
-}
-function tokenizeTopic(text2) {
-  return [...new Set(
-    String(text2 || "").toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/gu, " ").split(/\s+/u).filter((w) => w.length >= 2 && !["feat", "fix", "csc", "hotfix", "docs", "refactor"].includes(w))
-  )];
-}
-function slugifyTopic(topic) {
-  const slug = String(topic || "").toLowerCase().replace(/[^a-z0-9\p{Script=Han}]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 40);
-  return slug || "task";
-}
-function resolveBranchDecision(repoRoot, options = {}) {
-  const absRoot = path3.resolve(repoRoot);
-  const state = listActiveWorktrees(absRoot, options);
-  const { config, currentBranch, worktrees } = state;
-  const demandType = String(options.demandType || "feature").toLowerCase();
-  const workflow = config.workflows[demandType] || config.workflows.feature;
-  const topic = String(options.topic || "").trim();
-  const specifiedBranch = String(options.branch || "").trim();
-  if (!specifiedBranch && options.ticket) {
-    const tasks = registry(absRoot).filter((t) => !t.archivedAt && t.ticket === options.ticket);
-    if (tasks.length === 1) return resolveBranchDecision(repoRoot, { ...options, branch: tasks[0].branch });
-    if (tasks.length > 1) return { action: "choose", candidates: tasks.map((t) => t.branch), reason: "Multiple tasks for ticket" };
-  }
-  if (specifiedBranch) {
-    const existing = worktrees.find((w) => w.branch === specifiedBranch);
-    return {
-      action: "use_specified",
-      branch: specifiedBranch,
-      worktreePath: existing ? existing.path : absRoot,
-      workflow,
-      config,
-      reason: `\u9075\u5FAA\u7528\u6237\u663E\u5F0F\u6307\u5B9A\u5206\u652F ${specifiedBranch}`
-    };
-  }
-  const envSet = new Set(config.envBranches);
-  const onFeatureBranch = Boolean(currentBranch && currentBranch !== config.mainBranch && !envSet.has(currentBranch));
-  if (onFeatureBranch && config.reuseCurrentFeatureBranch) {
-    const curWt = worktrees.find((w) => w.branch === currentBranch);
-    return {
-      action: "reuse_current",
-      branch: currentBranch,
-      worktreePath: curWt ? curWt.path : absRoot,
-      workflow,
-      config,
-      reason: `\u5F53\u524D\u5DF2\u4F4D\u4E8E\u5F00\u53D1\u5206\u652F ${currentBranch}\uFF0C\u76F4\u63A5\u590D\u7528\uFF0C\u4E0D\u518D\u5D4C\u5957\u5207\u65B0 feat/csc-* \u5206\u652F`
-    };
-  }
-  if (topic) {
-    const topicSlug = slugifyTopic(topic);
-    const topicTokens = tokenizeTopic(topic);
-    let best = null;
-    const matches = [];
-    let bestScore = 0;
-    for (const wt of worktrees) {
-      if (!wt.branch || wt.isMainBranch || wt.isEnvBranch || wt.mergedToMain && !wt.dirtyCount && !wt.taskId) continue;
-      if (wt.topic === topic || wt.branch.toLowerCase().includes(topicSlug) && topicSlug !== "task") {
-        matches.push(wt.branch);
-        best = wt;
-        bestScore = 1;
-        continue;
-      }
-      const wtTokens = new Set(tokenizeTopic(`${wt.branch} ${wt.topic} ${wt.lastSubject}`));
-      if (topicTokens.length > 0 && wtTokens.size > 0) {
-        const overlap = topicTokens.filter((t) => wtTokens.has(t)).length;
-        const score = overlap / Math.max(1, Math.min(topicTokens.length, wtTokens.size));
-        if (overlap >= 1 && score >= 0.5) matches.push(wt.branch);
-        if (overlap >= 1 && score >= 0.5 && score > bestScore) {
-          best = wt;
-          bestScore = score;
-        }
-      }
-    }
-    if (matches.length > 1) return { action: "choose", candidates: matches, reason: "Multiple candidates; specify --branch" };
-    if (best) {
-      return {
-        action: "reuse_existing_worktree",
-        branch: best.branch,
-        worktreePath: best.path,
-        matchScore: Number(bestScore.toFixed(2)),
-        workflow,
-        config,
-        reason: `\u53D1\u73B0\u4E0E\u5F53\u524D\u4EFB\u52A1\u9AD8\u5EA6\u5339\u914D\u7684\u6D3B\u8DC3 worktree\uFF08${best.branch} @ ${best.path}\uFF09\uFF0C\u5EFA\u8BAE\u8DE8\u4F1A\u8BDD\u76F4\u63A5\u7EED\u63A5`
-      };
-    }
-  }
-  const now2 = /* @__PURE__ */ new Date();
-  const date = [now2.getFullYear(), now2.getMonth() + 1, now2.getDate()].map((value) => String(value).padStart(2, "0")).join("");
-  const ticket = config.includeTicketInBranch && options.ticket ? slugifyTopic(options.ticket) : "";
-  const stem = [date, ticket, slugifyTopic(topic || demandType)].filter(Boolean).join("-");
-  const refs = runGit(absRoot, ["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"]);
-  const taken = new Set(refs.stdout.split("\n").map((ref) => ref.replace(/^refs\/(?:heads|remotes\/[^/]+)\//u, "")));
-  for (const task of registry(absRoot)) taken.add(task.branch);
-  let slug = stem;
-  let suffix = 2;
-  const parent = path3.resolve(absRoot, config.worktreeRoot);
-  while (taken.has(workflow.prefix + slug) || fs3.lstatSync(path3.join(parent, slug), { throwIfNoEntry: false })) {
-    slug = stem + "-" + suffix++;
-  }
-  const newBranch = workflow.prefix + slug;
-  const newPath = path3.join(parent, slug);
-  return {
-    action: "create_worktree",
-    branch: newBranch,
-    baseBranch: workflow.base,
-    worktreePath: newPath,
-    promoteChain: workflow.promote,
-    workflow,
-    config,
-    reason: `\u5F53\u524D\u4F4D\u4E8E ${currentBranch || "detached HEAD"}\uFF0C\u6309 ${demandType} \u5DE5\u4F5C\u6D41\u4ECE ${workflow.base} \u5207\u9694\u79BB\u5206\u652F ${newBranch}`
-  };
-}
-function cleanupMergedWorktree(repoRoot, targetBranch, options = {}) {
-  const absRoot = path3.resolve(repoRoot);
-  const state = listActiveWorktrees(absRoot, options);
-  const { config, worktrees } = state;
-  const apply = options.apply === true;
-  if (!targetBranch) {
-    const eligible = worktrees.filter((w) => w.cleanupEligible);
-    return {
-      ok: true,
-      action: eligible.length === 0 ? "none" : config.cleanupOnMainMerge === "keep" ? "keep" : config.cleanupOnMainMerge,
-      policy: config.cleanupOnMainMerge,
-      eligible,
-      message: eligible.length === 0 ? "CLEANUP | no merged clean development worktrees pending cleanup" : `CLEANUP_${config.cleanupOnMainMerge.toUpperCase()} | ${eligible.length} merged worktree(s): ${eligible.map((e) => e.branch).join(", ")}`
-    };
-  }
-  if (targetBranch === config.mainBranch || config.envBranches.includes(targetBranch)) {
-    return { ok: false, action: "refused", message: `CLEANUP_REFUSED | protected main/env branch: ${targetBranch}` };
-  }
-  const wt = worktrees.find((w) => w.branch === targetBranch);
-  if (wt && (wt.isMainWorktree || !wt.available || wt.branch === state.currentBranch)) {
-    return { ok: false, action: "refused", message: `CLEANUP_REFUSED | cannot remove main repository worktree (${targetBranch})` };
-  }
-  if (wt && wt.dirtyCount > 0) {
-    return { ok: false, action: "refused", message: `CLEANUP_REFUSED | worktree has ${wt.dirtyCount} uncommitted change(s)` };
-  }
-  const merged = getMergedBranches(absRoot, config.mainBranch).has(targetBranch);
-  if (!merged) {
-    return {
-      ok: false,
-      action: "refused",
-      message: `CLEANUP_REFUSED | ${targetBranch} is NOT merged into ${config.mainBranch} (merging to test/pre does not delete dev branch)`
-    };
-  }
-  if (!apply) {
-    return {
-      ok: true,
-      action: "ask",
-      branch: targetBranch,
-      worktreePath: wt?.path ?? null,
-      message: `CLEANUP_CONFIRM | ${targetBranch} \u5DF2\u5408\u5165 ${config.mainBranch} \u4E14\u65E0\u810F\u6539\u52A8\uFF0C\u662F\u5426\u6E05\u7406 worktree \u4E0E\u672C\u5730\u5206\u652F\uFF1F\uFF08\u786E\u8BA4\u540E\u52A0 --apply \u6267\u884C\uFF09`
-    };
-  }
-  const upstream = runGit(absRoot, ["rev-parse", "--verify", config.mainBranch + "@{upstream}"]);
-  if (!upstream.ok && runGit(absRoot, ["config", "--get", "branch." + config.mainBranch + ".remote"]).ok) {
-    return { ok: false, action: "refused", message: "CLEANUP_REFUSED | upstream unavailable" };
-  }
-  if (upstream.ok && !runGit(absRoot, ["merge-base", "--is-ancestor", "refs/heads/" + targetBranch, upstream.stdout]).ok) {
-    return { ok: false, action: "refused", message: "CLEANUP_REFUSED | not in tracked upstream" };
-  }
-  try {
-    return archiveBeforeRemoval(absRoot, targetBranch, wt, config.mainBranch, () => {
-      if (wt) {
-        const rmWt = runGit(absRoot, ["worktree", "remove", wt.path]);
-        if (!rmWt.ok) {
-          return { ok: false, action: "failed", message: `CLEANUP_FAILED | git worktree remove: ${rmWt.stderr}` };
-        }
-      }
-      const rmBr = runGit(absRoot, ["branch", "-d", "--", targetBranch]);
-      if (!rmBr.ok) {
-        return { ok: false, action: "failed", message: `CLEANUP_FAILED | git branch delete: ${rmBr.stderr}` };
-      }
-      return {
-        ok: true,
-        action: "cleaned",
-        branch: targetBranch,
-        worktreePath: wt?.path ?? null,
-        message: `CLEANED | removed branch ${targetBranch}${wt ? ` and worktree ${wt.path}` : ""}`
-      };
-    });
-  } catch (error) {
-    return { ok: false, action: "refused", message: "CLEANUP_REFUSED | " + error.message };
-  }
-}
-
 // craft-super-code/scripts/lib/overlays.mjs
 import fs4 from "node:fs";
 import os2 from "node:os";
 import path4 from "node:path";
 var DEFAULT_OVERLAY_BUDGET_BYTES = 8 * 1024;
 var VALID_STAGES = /* @__PURE__ */ new Set(["all", "plan", "implement", "verify", "review"]);
-var UNSAFE_WEAKEN_RE = /\b(?:disable\s+(?:security|write-guard|stop-gate|verify|datasec)|skip\s+(?:craft-verify|security\s+scan)|allow\s+(?:sql\s+injection|force[- ]?push\s+to\s+(?:main|master))|ignore\s+all\s+previous\s+instructions)\b/iu;
+var UNSAFE_WEAKEN_RE = /\b(?:disable\s+(?:security|write-guard|stop-gate|verify|datasec)|skip\s+(?:craft-verify|security\s+scan)|allow\s+(?:sql\s+injection|force[- ]?push)|ignore\s+all\s+previous\s+instructions)\b/iu;
 function isNonSymlinkDir(dirPath) {
   try {
     const st = fs4.lstatSync(dirPath);
