@@ -1429,7 +1429,8 @@ function sample(root, taskId) {
   const file = safePath(root, path11.join(getTaskDir(root, task.taskId), "outcomes.json"));
   const all = fs11.existsSync(file) ? JSON.parse(fs11.readFileSync(file, "utf8")) : {};
   const key = digest(JSON.stringify([task.planHash, task.planVersion]));
-  all[key] ||= { tier: task.recommendedTier, attempts: 0, failures: 0, uses: [], recalled: false };
+  all[key] ||= { mode: task.mode, attempts: 0, failures: 0, uses: [], recalled: false };
+  if (all[key].mode !== task.mode) all[key].mode = "unknown";
   return { row: all[key], save: () => atomic(file, JSON.stringify(all)) };
 }
 function recordAttempt(root, taskId, receipt) {

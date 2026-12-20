@@ -663,15 +663,6 @@ var TASK_STATE_SCHEMA = "super-code.task-state.v1";
 var ACTIVE_TASK_SCHEMA = "super-code.active-task.v1";
 var TASK_GATE_SCHEMA = "super-code.task-gate.v1";
 var TASK_TTL_MS = 24 * 60 * 60 * 1e3;
-var COVERAGE_TOOLING_FILES = [
-  "package.json",
-  "pyproject.toml",
-  "pytest.ini",
-  "pom.xml",
-  "go.mod",
-  "build.gradle",
-  "build.gradle.kts"
-];
 function readJsonSafe(filePath) {
   if (!fs8.existsSync(filePath)) return null;
   try {
@@ -725,7 +716,7 @@ function computePlanHash({
   planSummary = "",
   files = [],
   keywords = [],
-  recommendedTier = "L1",
+  checks = [],
   constraints = [],
   acceptanceItems = [],
   publicApiChange = false,
@@ -736,7 +727,7 @@ function computePlanHash({
     planSummary: String(planSummary || "").trim(),
     files: [...new Set((Array.isArray(files) ? files : []).map((f) => String(f).replace(/\\/gu, "/").trim()).filter(Boolean))].sort(),
     keywords: [...new Set((Array.isArray(keywords) ? keywords : []).map((k) => String(k).trim().toLowerCase()).filter(Boolean))].sort(),
-    recommendedTier: String(recommendedTier || "L1"),
+    checks: [...new Set(checks)].sort(),
     acceptanceItems: [...new Set((Array.isArray(acceptanceItems) ? acceptanceItems : []).map((a) => String(a).trim()).filter(Boolean))].sort(),
     publicApiChange: publicApiChange === true,
     stateOrConcurrency: stateOrConcurrency === true
@@ -746,17 +737,6 @@ function computePlanHash({
 function generateTaskId(root, branch, seed = "") {
   const payload = `${path8.resolve(root)}\0${branch || "detached"}\0${seed || "task"}`;
   return `task-${createHash5("sha256").update(payload).digest("hex").slice(0, 10)}`;
-}
-function hasCoverageTooling(root) {
-  for (const name of COVERAGE_TOOLING_FILES) {
-    if (fs8.existsSync(path8.join(root, name))) return true;
-  }
-  try {
-    const entries = fs8.readdirSync(root);
-    return entries.some((name) => name.startsWith("jest.config.") || name.startsWith("vitest.config."));
-  } catch {
-    return false;
-  }
 }
 function evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs }) {
   const staleReasons = [];
@@ -849,7 +829,7 @@ function writeTaskState(root, input, options = {}) {
     planSummary: input.planSummary,
     files: input.scopeFiles || input.files || [],
     keywords: input.keywords || [],
-    recommendedTier: input.recommendedTier || prev?.recommendedTier || "L1",
+    checks: input.checks ?? prev?.checks ?? [],
     constraints: input.constraints ?? prev?.constraints ?? [],
     acceptanceItems: input.acceptanceItems || [],
     publicApiChange: input.publicApiChange,
@@ -879,7 +859,7 @@ function writeTaskState(root, input, options = {}) {
     gate: input.gate || prev?.gate || "plan",
     mode: input.mode || prev?.mode || "manual",
     action: input.action || prev?.action || (approved ? "IMPLEMENT" : "WAIT_PLAN"),
-    recommendedTier: input.recommendedTier || prev?.recommendedTier || "L1",
+    checks: input.checks ?? prev?.checks ?? [],
     approved,
     scopeFiles: Array.isArray(input.scopeFiles) ? input.scopeFiles : Array.isArray(input.files) ? input.files : prev?.scopeFiles || [],
     acceptanceItems: Array.isArray(input.acceptanceItems) ? input.acceptanceItems : prev?.acceptanceItems || [],
@@ -911,7 +891,7 @@ function writeTaskState(root, input, options = {}) {
     gate: state.gate,
     mode: state.mode,
     action: state.action,
-    recommendedTier: state.recommendedTier,
+    checks: state.checks,
     approved: state.approved,
     branch: state.branch,
     baseSha: state.baseSha,
@@ -972,18 +952,6 @@ function checkReceiptFreshness(receipt, { fp, currentBranch, taskId }) {
   }
   return { fresh: reasons.length === 0, reasons, recordedHash };
 }
-function isCoverageRequired({ root, task, fileClasses, options, env }) {
-  if (!fileClasses.requiresCoverage) return false;
-  if (task?.recommendedTier === "L3" || options.requireCoverage === true) return true;
-  if (options.requireCoverage === false) return false;
-  const envVal = String(env.SC_REQUIRE_COVERAGE || "").trim().toLowerCase();
-  if (envVal === "1" || envVal === "true") return true;
-  if (envVal === "0" || envVal === "off" || envVal === "false") return false;
-  if (task?.requireCoverage === true) return true;
-  if (task?.recommendedTier === "L3") return true;
-  if (task?.recommendedTier === "L2" && hasCoverageTooling(root)) return true;
-  return false;
-}
 function evaluateDeliveryEvidence(root, options = {}) {
   const resolvedRoot = path8.resolve(root);
   const env = options.env || process.env;
@@ -1040,7 +1008,7 @@ function evaluateDeliveryEvidence(root, options = {}) {
       verify = { status: "pass", reason: "ok", diffHash: fresh.recordedHash, receipt: verifyRec };
     }
   }
-  const covRequired = hasChanges && isCoverageRequired({ root: resolvedRoot, task, fileClasses, options, env });
+  const covRequired = hasChanges && fileClasses.requiresCoverage;
   let coverage;
   if (!hasChanges) {
     coverage = { status: "not_applicable", reason: "no_changes", required: false, receipt: covRec };
@@ -1051,7 +1019,7 @@ function evaluateDeliveryEvidence(root, options = {}) {
   } else if (fp.status === "unknown") {
     coverage = { status: "unverified", reason: "target_unknown", required: covRequired, reasons: fp.unknownReasons, receipt: covRec };
   } else if (!covRec) {
-    coverage = covRequired ? { status: "unverified", reason: "missing_coverage", required: true, receipt: null } : { status: "not_applicable", reason: "coverage_optional", required: false, receipt: null };
+    coverage = { status: "unverified", reason: "missing_coverage", required: true, receipt: null };
   } else if (covRec.ok !== true || covRec.status === "fail" || [covRec.lines, covRec.branches].some(
     (item) => !Number.isSafeInteger(item?.total) || item.total < 0 || item.covered !== item.total
   ) || !(covRec.lines.total || covRec.branches.total)) {
@@ -1065,14 +1033,11 @@ function evaluateDeliveryEvidence(root, options = {}) {
     }
   }
   const autoReviewMode = String(options.autoReviewMode ?? env.SC_AUTO_REVIEW ?? "auto").trim().toLowerCase();
-  const needsReview = task?.recommendedTier === "L3" || autoReviewMode === "always" || autoReviewMode !== "off" && task?.recommendedTier !== "L1";
   let review;
   if (!hasChanges) {
     review = { status: "not_applicable", reason: "no_changes", receipt: reviewRec };
   } else if (fp.status !== "unknown" && fileClasses.isPureDocs && autoReviewMode !== "always") {
     review = { status: "not_applicable", reason: "pure_docs", receipt: reviewRec };
-  } else if (!needsReview) {
-    review = { status: "not_applicable", reason: "review_not_required", receipt: reviewRec };
   } else if (fp.status === "unknown") {
     review = { status: "unverified", reason: "target_unknown", reasons: fp.unknownReasons, receipt: reviewRec };
   } else if (!reviewRec) {
@@ -1325,11 +1290,10 @@ function usage() {
   --json           stdout \u4EC5\u8F93\u51FA\u5355\u884C JSON
   --files LIST     \u9017\u53F7\u5206\u9694\u7684\u5F85\u6539\u6587\u4EF6\u8DEF\u5F84\uFF0C\u7528\u4E8E\u53D7\u4FDD\u62A4\u8DEF\u5F84\u547D\u4E2D
   --keywords LIST  \u9017\u53F7\u5206\u9694\u7684\u9700\u6C42\u5173\u952E\u8BCD\uFF0C\u7528\u4E8E\u98CE\u9669\u4E3B\u9898\u4E0E\u9636\u6BB5\u5EFA\u8BAE
-  --mode manual|auto  \u9ED8\u8BA4\u624B\u52A8\u786E\u8BA4\uFF0C\u660E\u786E\u8981\u6C42\u81EA\u52A8\u5B8C\u6210\u65F6\u7528 auto\u3002L5 \u662F\u81EA\u52A8\u5B8C\u6210\u5E76\u4E25\u683C\u68C0\u67E5\u7684\u517C\u5BB9\u5199\u6CD5
-  --min-tier L1|L2|L3  \u5185\u90E8\u68C0\u67E5\u5F3A\u5EA6\uFF0C\u81EA\u52A8\u9009\u62E9\u3002\u5355\u72EC\u6307\u5B9A L5 \u7B49\u540C\u4E25\u683C\u68C0\u67E5\uFF0C\u4E0D\u4F1A\u6388\u4E88\u81EA\u52A8\u6267\u884C\u6743\u9650
+  --mode manual|auto  \u9ED8\u8BA4\u4E3A\u624B\u52A8\u786E\u8BA4\uFF0C\u660E\u786E\u8981\u6C42\u5168\u81EA\u52A8\u65F6\u4F7F\u7528 auto
   --gate plan|acceptance  \u5F00\u5DE5\u6216\u9A8C\u6536\u95E8\u7981\u3002\u7701\u7565\u65F6\u53EA\u91C7\u96C6\u5224\u6863\u4FE1\u53F7
   --verify-exit 0|1|2|3  \u5F53\u524D\u6539\u52A8\u7684\u5B9E\u9645\u9A8C\u8BC1\u9000\u51FA\u7801
-  --review-verdict VALUE  \u53D6\u81EA craft-review --json \u7684 verdict\uFF0CL3 \u53EA\u63A5\u53D7 LGTM
+  --review-verdict VALUE  \u8BC4\u5BA1\u7ED3\u679C\u53D6\u81EA craft-review --json
   --callers N      \u76F4\u63A5\u8C03\u7528\u65B9\u6570\u91CF
   --public-api-change / --state-or-concurrency  \u6807\u660E\u63A5\u53E3\u53D8\u66F4\u6216\u6838\u5FC3\u72B6\u6001\u5E76\u53D1\u98CE\u9669
   --task-id ID     \u7ED1\u5B9A\u6216\u6307\u5B9A\u4EFB\u52A1 ID\uFF08\u9ED8\u8BA4\u590D\u7528\u540C\u5206\u652F\u6D3B\u52A8\u4EFB\u52A1\u6216\u81EA\u52A8\u751F\u6210\uFF09
@@ -1340,15 +1304,14 @@ function usage() {
   --require-coverage  \u6807\u8BB0\u672C\u6B21\u4EFB\u52A1\u5FC5\u987B\u6267\u884C\u589E\u91CF\u8986\u76D6\u7387\u95E8\u7981
   --help           \u663E\u793A\u672C\u5E2E\u52A9
 
-\u8F93\u51FA\uFF1Astack\u3001artifacts\u3001ci\u3001tests\u3001protectedHits\u3001riskHits\u3001tierFloor\u3001
+\u8F93\u51FA\uFF1Astack\u3001artifacts\u3001ci\u3001tests\u3001protectedHits\u3001riskHits\u3001checks\u3001
 reasonCodes\u3001nextStageSuggestion\u3001human_confirmation_required\u3002
-\u6309 recommendedTier \u6267\u884C\u3002\u95E8\u7981\u7ED3\u679C\u89C1 action\uFF0CREADY \u53EA\u8868\u793A\u672C\u5730\u53EF\u4EA4\u4ED8\uFF0C\u4E0D\u6388\u4E88\u5916\u90E8\u64CD\u4F5C\u6743\u9650\u3002
+\u6309 checks \u68C0\u67E5\u53D8\u66F4\u3002READY \u4EC5\u8868\u793A\u672C\u5730\u53EF\u4EA4\u4ED8\uFF0C\u4E0D\u6388\u4E88\u5916\u90E8\u64CD\u4F5C\u6743\u9650\u3002
 
 \u9000\u51FA\u7801\uFF1A0 \u6210\u529F\uFF0C1 \u68C0\u67E5\u5931\u8D25/\u62D2\u7EDD\uFF0C2 \u7528\u6CD5/IO \u9519\u8BEF\u3002`;
 }
 var FLOW_OPTIONS = /* @__PURE__ */ new Map([
-  ["--mode", ["manual", "auto", "L5"]],
-  ["--min-tier", ["L1", "L2", "L3", "L5"]],
+  ["--mode", ["manual", "auto"]],
   ["--gate", ["plan", "acceptance"]],
   ["--verify-exit", ["0", "1", "2", "3"]],
   ["--review-verdict", ["LGTM", "FINDINGS", "EMPTY", "DRY_RUN", "TRUNCATED", "UNCONFIGURED"]]
@@ -1444,11 +1407,6 @@ function parseArgs2(argv) {
   if (args.approvePlan && args.gate !== "plan") {
     throw new UsageError("--approve-plan requires --gate plan");
   }
-  if (args.mode === "L5") {
-    args.mode = "auto";
-    args["min-tier"] = "L3";
-  }
-  if (args["min-tier"] === "L5") args["min-tier"] = "L3";
   return args;
 }
 function exists(p) {
@@ -1540,25 +1498,16 @@ function collectSignals2(root, options = {}) {
   const policyTopics = Array.isArray(policy?.riskOverrides?.topics) ? policy.riskOverrides.topics.filter((t) => typeof t === "string" && t.trim()) : [];
   const riskTopics = [.../* @__PURE__ */ new Set([...DEFAULT_RISK_TOPICS, ...policyTopics])];
   const riskHits = [...new Set(keywords.filter((keyword) => riskTopics.some((topic) => topicMatches(keyword, topic))))];
-  const tierFloor = protectedHits.length > 0 || riskHits.length > 0 ? "L1" : null;
   const callers = Number.isSafeInteger(options.callers) ? options.callers : 0;
   const publicApiChange = options.publicApiChange === true;
   const stateOrConcurrency = options.stateOrConcurrency === true;
-  let recommendedTier = "L1";
-  if (files.length > 8 || stateOrConcurrency || protectedHits.length > 0) {
-    recommendedTier = "L3";
-  } else if (files.length >= 3 || publicApiChange || riskHits.length > 0) {
-    recommendedTier = "L2";
-  }
-  const escalationRequired = callers > 5 && recommendedTier !== "L3";
-  if (escalationRequired) {
-    recommendedTier = recommendedTier === "L1" ? "L2" : "L3";
-  }
+  const escalationRequired = callers > 5;
+  const checks = ["\u9A8C\u8BC1", "\u589E\u91CF\u8986\u76D6\u7387", "\u72EC\u7ACB\u8BC4\u5BA1", "\u4EA7\u54C1\u9A8C\u6536"];
+  if (publicApiChange) checks.push("\u63A5\u53E3\u517C\u5BB9");
+  if (stateOrConcurrency) checks.push("\u72B6\u6001\u4E0E\u5E76\u53D1");
+  if (protectedHits.length || riskHits.length) checks.push("\u5B89\u5168\u8FB9\u754C");
+  if (escalationRequired || files.length > 8) checks.push("\u8C03\u7528\u65B9\u56DE\u5F52");
   const reasonCodes = [];
-  if (options.minTier > recommendedTier) {
-    recommendedTier = options.minTier;
-    reasonCodes.push("TASK_TIER_FLOOR");
-  }
   if (protectedHits.length > 0) reasonCodes.push("RISK_PATH");
   if (riskHits.length > 0) reasonCodes.push("RISK_TOPIC");
   if (escalationRequired) reasonCodes.push("IMPACT_ESCALATION");
@@ -1579,7 +1528,7 @@ function collectSignals2(root, options = {}) {
     planSummary: options.planSummary || "",
     files,
     keywords,
-    recommendedTier,
+    checks,
     acceptanceItems,
     publicApiChange,
     stateOrConcurrency
@@ -1600,8 +1549,7 @@ function collectSignals2(root, options = {}) {
     tests,
     protectedHits,
     riskHits,
-    tierFloor,
-    recommendedTier,
+    checks,
     callers,
     escalationRequired,
     reasonCodes,
@@ -1614,14 +1562,14 @@ function collectSignals2(root, options = {}) {
 }
 function gateAction(report, options) {
   const manual = report.human_confirmation_required;
-  if (options.gate === "plan") return manual ? "WAIT_PLAN" : "IMPLEMENT";
+  if (options.gate === "plan") return manual && !options.approvePlan ? "WAIT_PLAN" : "IMPLEMENT";
   const verify = options["verify-exit"];
   const review = options["review-verdict"];
   if (verify === "3") return "STOP_BREAKER";
   if (verify === "1") return "REPAIR";
   if (verify !== "0") return "BLOCKED";
   if (review === "FINDINGS") return "REPAIR";
-  if ((review || report.recommendedTier === "L3") && review !== "LGTM") return "BLOCKED";
+  if (review && review !== "LGTM") return "BLOCKED";
   return manual ? "WAIT_ACCEPTANCE" : "READY";
 }
 function formatText(report) {
@@ -1635,7 +1583,7 @@ function formatText(report) {
     `riskHits: ${report.riskHits.join(", ") || "(none)"}`,
     `reasonCodes: ${report.reasonCodes.join(", ") || "(none)"}`,
     `nextStageSuggestion: ${report.nextStageSuggestion}`,
-    `\u6267\u884C\u65B9\u5F0F\uFF1A${report.mode === "auto" ? "\u81EA\u52A8\u5B8C\u6210" : "\u624B\u52A8\u786E\u8BA4"} \xB7 ${{ L1: "\u57FA\u7840\u68C0\u67E5", L2: "\u5E38\u89C4\u68C0\u67E5", L3: "\u4E25\u683C\u68C0\u67E5" }[report.recommendedTier]}`,
+    `\u6267\u884C\u65B9\u5F0F\uFF1A${report.mode === "auto" ? "\u81EA\u52A8\u5B8C\u6210" : "\u624B\u52A8\u786E\u8BA4"} \xB7 ${report.checks.join("\u3001")}`,
     `human_confirmation_required: ${report.human_confirmation_required}`
   ];
   if (report.ecosystemHints?.length > 0) {
@@ -1661,7 +1609,11 @@ function persistTaskGate(root, report, options) {
         report.action = "BLOCKED";
         report.ok = false;
       }
-      if (samePlan && evidence.ok && task.acceptanceItems.length && ["READY", "WAIT_ACCEPTANCE"].includes(report.action)) {
+      if (samePlan && evidence.ok && ["READY", "WAIT_ACCEPTANCE"].includes(report.action) && evidence.fileClasses.requiresVerification && !task.acceptanceItems.length) {
+        report.ok = false;
+        report.action = "BLOCKED";
+        report.blockingReason = "missing_acceptance_items";
+      } else if (samePlan && evidence.ok && task.acceptanceItems.length && ["READY", "WAIT_ACCEPTANCE"].includes(report.action)) {
         report.product = productStatus(root, report.taskId, evidence.fingerprint);
         if (!report.product.ready) {
           report.action = "BLOCKED";
@@ -1687,7 +1639,7 @@ function persistTaskGate(root, report, options) {
         gate: options.gate,
         mode: report.mode,
         action: report.action,
-        recommendedTier: report.recommendedTier,
+        checks: report.checks,
         approved,
         scopeFiles: options.files,
         constraints: options.constraints,
@@ -1742,7 +1694,6 @@ function main(argv = process.argv.slice(2)) {
   }
   const report = collectSignals2(root, {
     mode: options.mode,
-    minTier: options["min-tier"],
     files: options.files,
     keywords: options.keywords,
     callers: options.callers,
@@ -1776,7 +1727,7 @@ function main(argv = process.argv.slice(2)) {
     metrics: {
       mode: report.mode,
       action: report.action ?? "CLASSIFY",
-      tier: report.recommendedTier,
+      check_count: report.checks.length,
       file_count: options.files.length,
       callers: report.callers,
       impact_escalated: report.escalationRequired,

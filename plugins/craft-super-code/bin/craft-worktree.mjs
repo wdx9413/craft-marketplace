@@ -530,11 +530,11 @@ function parseSimpleYaml(text2) {
 
 // craft-super-code/scripts/lib/git-topology.mjs
 var DEFAULT_WORKFLOWS = {
-  feature: { prefix: "feat/csc-", base: null, promote: ["test", "pre", "main"], minTier: "L2" },
-  bugfix: { prefix: "fix/csc-", base: null, promote: ["test", "pre", "main"], minTier: "L1" },
-  hotfix: { prefix: "hotfix/csc-", base: null, promote: ["main", "pre"], minTier: "L2" },
-  refactor: { prefix: "refactor/csc-", base: null, promote: ["test", "pre", "main"], minTier: "L2" },
-  docs: { prefix: "docs/csc-", base: null, promote: ["main"], minTier: "L1" }
+  feature: { prefix: "feat/csc-", base: null, promote: ["test", "pre", "main"] },
+  bugfix: { prefix: "fix/csc-", base: null, promote: ["test", "pre", "main"] },
+  hotfix: { prefix: "hotfix/csc-", base: null, promote: ["main", "pre"] },
+  refactor: { prefix: "refactor/csc-", base: null, promote: ["test", "pre", "main"] },
+  docs: { prefix: "docs/csc-", base: null, promote: ["main"] }
 };
 var VALID_CLEANUP_MODES = /* @__PURE__ */ new Set(["ask", "auto", "keep"]);
 var CSC_BRANCH_RE = /^(?:feat|fix|hotfix|refactor|docs|chore)\/csc-/u;
@@ -586,20 +586,18 @@ function mergeWorkflows(baseFlows, overrideFlows, mainBranch) {
     merged[k] = {
       prefix: v.prefix,
       base: v.base || mainBranch,
-      promote: v.promote.map((b) => b === "main" ? mainBranch : b),
-      minTier: v.minTier || "L1"
+      promote: v.promote.map((b) => b === "main" ? mainBranch : b)
     };
   }
   if (overrideFlows && typeof overrideFlows === "object" && !Array.isArray(overrideFlows)) {
     for (const [k, raw] of Object.entries(overrideFlows)) {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-      const prev = merged[k] || { prefix: `${k}/csc-`, base: mainBranch, promote: [mainBranch], minTier: "L1" };
+      const prev = merged[k] || { prefix: `${k}/csc-`, base: mainBranch, promote: [mainBranch] };
       const promote = normalizeStringList(raw.promote);
       merged[k] = {
         prefix: typeof raw.prefix === "string" && raw.prefix.trim() ? raw.prefix.trim() : prev.prefix,
         base: typeof raw.base === "string" && raw.base.trim() ? raw.base.trim() : prev.base,
-        promote: promote && promote.length > 0 ? promote : prev.promote,
-        minTier: typeof raw.minTier === "string" && /^(?:L1|L2|L3)$/u.test(raw.minTier.trim()) ? raw.minTier.trim() : prev.minTier
+        promote: promote && promote.length > 0 ? promote : prev.promote
       };
     }
   }
@@ -911,7 +909,6 @@ function resolveBranchDecision(repoRoot, options = {}) {
     baseBranch: workflow.base,
     worktreePath: newPath,
     promoteChain: workflow.promote,
-    minTier: workflow.minTier,
     workflow,
     config,
     reason: `\u5F53\u524D\u4F4D\u4E8E ${currentBranch || "detached HEAD"}\uFF0C\u6309 ${demandType} \u5DE5\u4F5C\u6D41\u4ECE ${workflow.base} \u5207\u9694\u79BB\u5206\u652F ${newBranch}`

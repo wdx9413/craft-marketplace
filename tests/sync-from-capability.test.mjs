@@ -76,7 +76,7 @@ test("shipped marketplace plugins include datasec/super-code/context hooks, refe
   assert.equal(fs.existsSync(path.join(pluginsRoot, "craft-super-code", "hooks", "hooks.json")), true);
   assert.equal(fs.existsSync(path.join(pluginsRoot, "craft-super-code", "hooks.json")), true);
   assert.equal(fs.existsSync(path.join(pluginsRoot, "craft-super-code", "bin", "craft-classify.mjs")), true);
-  assert.equal(fs.existsSync(path.join(pluginsRoot, "craft-super-code", "skills", "craft-super-code", "references", "tiers.md")), true);
+  assert.equal(fs.existsSync(path.join(pluginsRoot, 'craft-super-code', 'skills', 'craft-super-code', 'references', 'checks.md')), true);
   assert.equal(fs.existsSync(path.join(pluginsRoot, "craft-context", "bin", "craft-ctx-hook.mjs")), true);
   assert.equal(fs.existsSync(path.join(pluginsRoot, "craft-context", "hooks", "hooks.json")), true);
   assert.equal(fs.existsSync(path.join(pluginsRoot, "craft-context", "hooks.json")), true);

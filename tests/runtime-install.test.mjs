@@ -39,7 +39,7 @@ test('offline install replaces stale files and restores the previous tree on man
   probe();
 });
 
-test('installed workflow offers two modes and honors an explicit strict automation request', (t) => {
+test('installed workflow offers two modes with identical quality requirements', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mode-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const source = path.join(import.meta.dirname, '../plugins');
@@ -54,11 +54,25 @@ test('installed workflow offers two modes and honors an explicit strict automati
   };
   assert.match(run(), /手动确认/);
   assert.match(run('--mode', 'auto'), /自动完成/);
-  const strict = JSON.parse(run('--mode', 'L5', '--json'));
-  assert.equal(strict.mode, 'auto');
-  assert.equal(strict.recommendedTier, 'L3');
-  assert.equal(JSON.parse(run('--min-tier', 'L5', '--json')).mode, 'manual');
+  const manual = JSON.parse(run('--json', '--state-or-concurrency'));
+  const auto = JSON.parse(run('--mode', 'auto', '--json', '--state-or-concurrency'));
+  assert.deepEqual(manual.checks, auto.checks);
+  assert.ok(auto.checks.includes('状态与并发'));
+  assert.throws(() => run('--mode', 'L5'), /invalid or duplicate/);
   const skill = fs.readFileSync(path.join(plugin, 'skills/craft-super-code/SKILL.md'), 'utf8');
   assert.match(skill, /手动确认.*自动完成/);
-  assert.match(skill, /--mode L5/);
+  assert.doesNotMatch(skill, /--min-tier|--mode L5/);
+});
+
+test('packaged handoff reports only the active task mode', async (t) => {
+  const { renderHandoff } = await import('../plugins/craft-super-code/scripts/handoff.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const read = () => renderHandoff({ root, reason: 'manual', data: { mode: 'auto' } }).content;
+  assert.match(read(), /^mode: "manual"$/mu);
+  const dir = path.join(root, '.craft', 'tmp');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'task-gate.json'), JSON.stringify({ mode: 'auto' }));
+  assert.match(read(), /^mode: "auto"$/mu);
+  assert.match(read(), /- Mode: auto/u);
 });

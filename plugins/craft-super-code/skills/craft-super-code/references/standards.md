@@ -23,19 +23,19 @@
 - 宿主负责压缩。按提醒自动准备交接，用户选择换会话后才启动。
 
 ## 4. Subagent 决策边界（Context-Centric，拒绝机械按角色拆分）
-- **禁止过度拆分**：单仓 L1 / 简单 L2 改动由主循环直接完成，不按前端/后端/测试机械拆角色（避免 3–10× 无谓 Token 开销）。
+- **禁止过度拆分**：单仓 简单 改动由主循环直接完成，不按前端/后端/测试机械拆角色（避免 3–10× 无谓 Token 开销）。
 - **必须/优先派发只读 Subagent（按 Tool-call 模式返回精炼结论+文件行号，主循环掌控全局状态）的 4 个条件**：
   1. **高噪音数据污染主上下文**：跨 >=2 仓代码审计、海量构建/测试日志排查，把原始噪音隔离在 Subagent 独立窗口内。
   2. **无强依赖的并行探索**：多仓基线盘点、DB/API/前端独立方向排查，并发换取探索覆盖面与速度。
   3. **工具选择退化或指令强冲突**：先用延迟加载/裁剪治理，仍冲突时再隔离指令空间。
-  4. **独立审查与对抗性验证（Verifier）**：L2/L3 改动或高风险链路开发完成后，由不继承完整生成历史、仅看需求+验收标准+diff 的只读 Verifier Subagent 独立核查，降低自我确认偏差。
+  4. **独立审查与对抗性验证（Verifier）**：行为变更或高风险链路开发完成后，由不继承完整生成历史、仅看需求+验收标准+diff 的只读 Verifier Subagent 独立核查，降低自我确认偏差。
 - 仅当子任务必须与用户直接进行多轮独立交互时，才执行控制权 Handoff。
 
 ## 5. 两层分支拓扑、跨会话认领与 Worktree 生命周期（`craft-worktree.mjs`）
 - **仓库分支拓扑与需求映射**：优先读取 `.craft/config.yaml`（团队共享）+ `.craft/config.local.yaml`（个人覆盖）的 `git:` 配置（含 `mainBranch`、`envBranches: [test, pre]`、`cleanupOnMainMerge: ask`、`workflows.{feature,bugfix,hotfix,docs}`）；若仓库不便提交 `.craft/`，自动降级读取 `craft-ctx` 中带 `git-topology` / `workflow` 标签的仓库记忆（零配置）。
 - **第 1 层：复用优先 + 隔离开发分支（`feat/csc-*` / `fix/csc-*` / `hotfix/csc-*`）**：
   - 开工前运行 `craft-worktree.mjs resolve --type <feature|bugfix|hotfix|docs> --topic "<需求>"`：若用户指定分支或当前已在非主干/非环境开发分支上，直接复用，**不再嵌套切新分支**；若跨新会话聊同一任务，命中已有活跃 worktree 时直接续接；否则按需求类型从对应基线创建隔离 worktree 并 `register` 主题。
-  - 改动完成并通过 `craft-verify`（及 L2/L3 子代理增量 Review）后，**精确 `git add` 本次任务改动文件**（禁止 `git add -A`），提交并推送至远端隔离分支（禁止 `--force`）。
+  - 用户限定本地时不推送。仅本插件创建且已有授权的 feat/csc-* 或 fix/csc-* 隔离分支，在验证、独立评审和验收通过后精确暂存任务文件，提交并非强制推送。复用其他分支、hotfix 及合并后推送须另核对明确授权。
 - **第 2 层：环境推进与合并后回收**：
   1. 合并任意目标分支 `<target>`（`test` / `pre` / `main`）均先 `git fetch origin <target>`，在临时 `--detach` worktree 执行 `git merge --no-ff`，绝不污染主工作树；
   2. 解决文本冲突严禁顺手加功能或无关重构；语义互斥冲突须列点请用户拍板；合并后在合并树重跑 `craft-verify`；
@@ -44,5 +44,5 @@
 
 ## 6. 可扩展增强规范插槽（Core + Overlay，不写死、不撑爆上下文）
 - **Core 不可削弱**：内置安全红线（SQLi/PII/禁强推主干/验证门禁）不可被任何增强规范关闭。
-- **L1 程序化扩展槽（0 Prompt Token）**：`.craft/security-rules*.md`、`.craft/datasec-rules*.md`、`.craft/ddl-rules.yaml`（+ `.local.yaml`，可追加保留字、表前缀、PII 列与自定义 SQL 正则）。
-- **L2 条件按需增强槽（`globs` + `stage` 触发，8KB 预算，拒软链）**：`~/.craft_data/overlays/*.md` -> `.craft/overlays/*.md` -> `.craft/overlays/*.local.md`，仅在任务/diff 命中对应路径与阶段时由 `craft-worktree.mjs overlays` 或 `craft-review.mjs` 按需加载。
+- **程序化扩展槽（0 Prompt Token）**：`.craft/security-rules*.md`、`.craft/datasec-rules*.md`、`.craft/ddl-rules.yaml`（+ `.local.yaml`，可追加保留字、表前缀、PII 列与自定义 SQL 正则）。
+- **条件按需增强槽（`globs` + `stage` 触发，8KB 预算，拒软链）**：`~/.craft_data/overlays/*.md` -> `.craft/overlays/*.md` -> `.craft/overlays/*.local.md`，仅在任务/diff 命中对应路径与阶段时由 `craft-worktree.mjs overlays` 或 `craft-review.mjs` 按需加载。

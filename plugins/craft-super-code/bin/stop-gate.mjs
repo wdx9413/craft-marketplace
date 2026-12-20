@@ -733,15 +733,6 @@ function classifyChangedFiles(root, options = {}) {
 // craft-super-code/scripts/lib/task-state.mjs
 var TASK_STATE_SCHEMA = "super-code.task-state.v1";
 var TASK_TTL_MS = 24 * 60 * 60 * 1e3;
-var COVERAGE_TOOLING_FILES = [
-  "package.json",
-  "pyproject.toml",
-  "pytest.ini",
-  "pom.xml",
-  "go.mod",
-  "build.gradle",
-  "build.gradle.kts"
-];
 function readJsonSafe(filePath) {
   if (!fs8.existsSync(filePath)) return null;
   try {
@@ -780,17 +771,6 @@ function getTaskDir(root, taskId) {
     if (fs8.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
   }
   return cursor;
-}
-function hasCoverageTooling(root) {
-  for (const name of COVERAGE_TOOLING_FILES) {
-    if (fs8.existsSync(path8.join(root, name))) return true;
-  }
-  try {
-    const entries = fs8.readdirSync(root);
-    return entries.some((name) => name.startsWith("jest.config.") || name.startsWith("vitest.config."));
-  } catch {
-    return false;
-  }
 }
 function evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs }) {
   const staleReasons = [];
@@ -930,18 +910,6 @@ function checkReceiptFreshness(receipt, { fp, currentBranch, taskId }) {
   }
   return { fresh: reasons.length === 0, reasons, recordedHash };
 }
-function isCoverageRequired({ root, task, fileClasses, options, env }) {
-  if (!fileClasses.requiresCoverage) return false;
-  if (task?.recommendedTier === "L3" || options.requireCoverage === true) return true;
-  if (options.requireCoverage === false) return false;
-  const envVal = String(env.SC_REQUIRE_COVERAGE || "").trim().toLowerCase();
-  if (envVal === "1" || envVal === "true") return true;
-  if (envVal === "0" || envVal === "off" || envVal === "false") return false;
-  if (task?.requireCoverage === true) return true;
-  if (task?.recommendedTier === "L3") return true;
-  if (task?.recommendedTier === "L2" && hasCoverageTooling(root)) return true;
-  return false;
-}
 function evaluateDeliveryEvidence(root, options = {}) {
   const resolvedRoot = path8.resolve(root);
   const env = options.env || process.env;
@@ -998,7 +966,7 @@ function evaluateDeliveryEvidence(root, options = {}) {
       verify = { status: "pass", reason: "ok", diffHash: fresh2.recordedHash, receipt: verifyRec };
     }
   }
-  const covRequired = hasChanges && isCoverageRequired({ root: resolvedRoot, task, fileClasses, options, env });
+  const covRequired = hasChanges && fileClasses.requiresCoverage;
   let coverage;
   if (!hasChanges) {
     coverage = { status: "not_applicable", reason: "no_changes", required: false, receipt: covRec };
@@ -1009,7 +977,7 @@ function evaluateDeliveryEvidence(root, options = {}) {
   } else if (fp.status === "unknown") {
     coverage = { status: "unverified", reason: "target_unknown", required: covRequired, reasons: fp.unknownReasons, receipt: covRec };
   } else if (!covRec) {
-    coverage = covRequired ? { status: "unverified", reason: "missing_coverage", required: true, receipt: null } : { status: "not_applicable", reason: "coverage_optional", required: false, receipt: null };
+    coverage = { status: "unverified", reason: "missing_coverage", required: true, receipt: null };
   } else if (covRec.ok !== true || covRec.status === "fail" || [covRec.lines, covRec.branches].some(
     (item) => !Number.isSafeInteger(item?.total) || item.total < 0 || item.covered !== item.total
   ) || !(covRec.lines.total || covRec.branches.total)) {
@@ -1023,14 +991,11 @@ function evaluateDeliveryEvidence(root, options = {}) {
     }
   }
   const autoReviewMode = String(options.autoReviewMode ?? env.SC_AUTO_REVIEW ?? "auto").trim().toLowerCase();
-  const needsReview = task?.recommendedTier === "L3" || autoReviewMode === "always" || autoReviewMode !== "off" && task?.recommendedTier !== "L1";
   let review;
   if (!hasChanges) {
     review = { status: "not_applicable", reason: "no_changes", receipt: reviewRec };
   } else if (fp.status !== "unknown" && fileClasses.isPureDocs && autoReviewMode !== "always") {
     review = { status: "not_applicable", reason: "pure_docs", receipt: reviewRec };
-  } else if (!needsReview) {
-    review = { status: "not_applicable", reason: "review_not_required", receipt: reviewRec };
   } else if (fp.status === "unknown") {
     review = { status: "unverified", reason: "target_unknown", reasons: fp.unknownReasons, receipt: reviewRec };
   } else if (!reviewRec) {
@@ -1285,7 +1250,7 @@ var SECTION_HEADINGS = {
 };
 var SECTION_ORDER = ["goal", "done", "next", "decided", "open", "watch_out"];
 var REQUIRED_SECTIONS = ["Goal", "Done", "Next", "Decided", "Open", "Watch out", "Context snapshot"];
-var FRONTMATTER_FIELDS = ["schema", "reason", "status", "generated_at", "tier", "branch", "head"];
+var FRONTMATTER_FIELDS = ["schema", "reason", "status", "generated_at", "branch", "head"];
 var UsageError = class extends Error {
 };
 function usage() {
@@ -1404,8 +1369,8 @@ function collectSnapshot(root) {
     iteration: loopState.iteration ?? "unavailable",
     promise: loopState.completionPromise ?? loopState.promise ?? "unavailable"
   } : { status: "unavailable", iteration: "unavailable", promise: "unavailable" };
-  const policy = readJsonFile(path13.join(root, ".super-code", "policy.json"));
-  const tier = policy && policy.tier ? String(policy.tier) : "unavailable";
+  const task = readJsonFile(path13.join(root, ".craft", "tmp", "task-gate.json"));
+  const mode = task?.mode === "auto" ? "auto" : "manual";
   const presentPaths = [];
   for (const candidate of ["spec.md", "SPEC.md", "issues", "docs/spec", "spec"]) {
     if (fs13.existsSync(path13.join(root, candidate))) presentPaths.push(candidate);
@@ -1415,7 +1380,7 @@ function collectSnapshot(root) {
     head,
     uncommitted,
     loop,
-    tier,
+    mode,
     spec_issues_paths: presentPaths.length > 0 ? presentPaths.join(", ") : "unavailable"
   };
 }
@@ -1452,7 +1417,7 @@ function renderSnapshot(snapshot) {
     `- Git HEAD: ${snapshot.head}`,
     `- \u672A\u63D0\u4EA4\u6587\u4EF6 (git status --porcelain): ${snapshot.uncommitted}`,
     `- Loop \u72B6\u6001: ${snapshot.loop.status}; \u8FED\u4EE3: ${snapshot.loop.iteration}; promise: ${snapshot.loop.promise}`,
-    `- Tier: ${snapshot.tier}`,
+    `- Mode: ${snapshot.mode}`,
     `- spec/issues \u8DEF\u5F84: ${snapshot.spec_issues_paths}`
   ];
   return `## Context snapshot
@@ -1468,7 +1433,7 @@ function renderHandoff({ root, reason, data = {}, now: now2 = () => (/* @__PURE_
     `reason: ${yamlScalar(reason)}`,
     `status: ${yamlScalar("active")}`,
     `generated_at: ${yamlScalar(generatedAt)}`,
-    `tier: ${yamlScalar(data.tier ?? snapshot.tier)}`,
+    `mode: ${yamlScalar(snapshot.mode)}`,
     `branch: ${yamlScalar(data.branch ?? snapshot.branch)}`,
     `head: ${yamlScalar(data.head ?? snapshot.head)}`,
     "---"

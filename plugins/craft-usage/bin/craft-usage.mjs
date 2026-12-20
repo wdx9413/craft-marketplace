@@ -46,11 +46,12 @@ function outcomes(directories) {
       if (!stat3.isFile() || --remainingFiles < 0 || remainingBytes < 0) throw Error("Unsafe or oversized history");
       const plans = JSON.parse(fs.readFileSync(file, "utf8"));
       for (const row of Object.values(plans)) {
-        if (!Number.isSafeInteger(row?.attempts) || row.attempts < 1 || !["L1", "L2", "L3"].includes(row.tier) || !Array.isArray(row.uses) || typeof row.passed !== "boolean" || typeof row.firstPass !== "boolean") {
+        if (!Number.isSafeInteger(row?.attempts) || row.attempts < 1 || !Array.isArray(row.uses) || typeof row.passed !== "boolean" || typeof row.firstPass !== "boolean") {
           incomplete = true;
           continue;
         }
-        const key = row.tier + (row.uses.length ? "/used" : "/unrecorded");
+        const mode = ["manual", "auto"].includes(row.mode) ? row.mode : "unknown";
+        const key = mode + (row.uses.length ? "/used" : "/unrecorded");
         const group = groups.get(key) ?? empty();
         groups.set(key, group);
         const usage = row.usage?.tokens;
@@ -1698,7 +1699,7 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
   if (subagentVerdict === "UNDERUSED") {
     recommendations.push("Subagents UNDERUSED (0 calls on heavy session): delegate noisy multi-repo exploration and independent Verifier review to read-only subagents.");
   } else if (subagentVerdict === "OVERUSED") {
-    recommendations.push("Subagents OVERUSED on a small task: keep L1/simple single-repo work in the main loop to save 3-10x tokens.");
+    recommendations.push("Subagents OVERUSED on a small task: keep simple single-repo work in the main loop to save 3-10x tokens.");
   }
   for (const [sType, stats] of Object.entries(subagentTypes)) {
     if (stats.calls > 0 && stats.tokens / stats.calls > 1e6) {

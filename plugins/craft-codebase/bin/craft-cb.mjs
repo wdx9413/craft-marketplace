@@ -3305,7 +3305,7 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
     if (cmd === "impact") {
       const res = index.impact(target, { maxItems: opts.maxItems });
       const lines = [...res.lines];
-      if (res.escalate) lines.push(`ESCALATE | callers=${res.callerCount} (>5), pause direct edit and upgrade complexity tier`);
+      if (res.escalate) lines.push(`ESCALATE | callers=${res.callerCount} (>5), check affected callers and regression tests`);
       const output = opts.json ? JSON.stringify(res) : lines.join("\n") || "(no callers)";
       recordTrace({
         plugin: "craft-codebase",
