@@ -320,6 +320,9 @@ function scriptText(cwd, target) {
     fs3.closeSync(fd);
   }
 }
+function printsEnvironment(command) {
+  return /(?:^|[|;&\n])\s*(?:printenv|env|export\s+-p|Get-ChildItem\s+Env:)\s*(?:$|[|;&\n>])/iu.test(command) || /(?:^|[|;&\n])\s*(?:echo|printf)\s+["']?\$\{?(?:[A-Z0-9_]+_)?(?:SECRET|TOKEN|PASSWORD|API_KEY)\b/iu.test(command) || /(?:console\.(?:log|error)\(\s*process\.env|print\(\s*os\.environ)\s*\)/u.test(command);
+}
 function preflight(name, args, cwd, rules) {
   if (!/^(Bash|PowerShell)$/iu.test(name)) return;
   const { command } = args;
@@ -344,11 +347,26 @@ function preflight(name, args, cwd, rules) {
       const source = scriptText(cwd, target);
       const scan = new Sanitizer(rules, () => "");
       scan.text(source);
-      if (scan.count) return "sensitive";
+      if (scan.count || printsEnvironment(source)) return "sensitive";
     } catch {
       return "unknown";
     }
   }
+}
+function nativeShellRisk(name, args, cwd, rules, env) {
+  const mode = env.CRAFT_DATASEC_SCRIPT_PREFLIGHT;
+  if (mode === "off" || !/^(?:exec_command|shell_command|run_command|shell)$/iu.test(name)) return;
+  const input = args;
+  const raw = input.cmd ?? input.CommandLine ?? input.command;
+  const command = Array.isArray(raw) && raw.length === 3 && /^-(?:lc|c)$/u.test(String(raw[1])) ? raw[2] : raw;
+  const directory = input.workdir ?? input.Cwd ?? cwd;
+  if (typeof command !== "string") return;
+  if (printsEnvironment(command)) {
+    return "craft-datasec\uFF1A\u547D\u4EE4\u53EF\u80FD\u8F93\u51FA\u73AF\u5883\u51ED\u636E\uFF0C\u8BF7\u5728\u672C\u5730\u68C0\u67E5\u3002";
+  }
+  const status = preflight("Bash", { command }, directory === cwd ? cwd : void 0, rules);
+  if (status === "sensitive") return "craft-datasec\uFF1A\u811A\u672C\u53EF\u80FD\u8F93\u51FA\u654F\u611F\u5185\u5BB9\uFF0C\u8BF7\u5728\u672C\u5730\u68C0\u67E5\u3002";
+  if (status === "unknown" && mode === "strict") return "craft-datasec\uFF1A\u4E25\u683C\u6A21\u5F0F\u65E0\u6CD5\u5B89\u5168\u9884\u68C0\u811A\u672C\u3002";
 }
 
 // craft-datasec/hook.ts
@@ -897,6 +915,10 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
       if (name === "Read" && typeof args === "object" && args !== null && !Array.isArray(args) && typeof args.file_path === "string" && BINARY.test(extname(args.file_path))) {
         return denied("craft-datasec\uFF1A\u6B64\u6587\u4EF6\u4E0D\u662F\u53D7\u652F\u6301\u7684\u7EAF\u6587\u672C\uFF0C\u8BF7\u5148\u5728\u672C\u5730\u5BFC\u51FA\u7EAF\u6587\u672C\u5E76\u8131\u654F\u3002");
       }
+      if (host === "codex") {
+        const risk = nativeShellRisk(name, args, input.cwd, rules, env);
+        if (risk) return denied(risk);
+      }
       const containsToken = JSON.stringify(args).includes(TOKEN_MARK);
       if (host === "claude" && !containsToken) {
         const status = preflight(name, args, input.cwd, rules);
@@ -912,6 +934,15 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
       return { hookSpecificOutput: { hookEventName: event, updatedInput: restore(args, getVault()) } };
     }
     if (opaqueAttachments(input)) return { ...hidden(host, FAILURE, null), continue: false, stopReason: FAILURE };
+    const companions = new Sanitizer(rules, () => "");
+    for (const field of ["error", "stderr", "stdout", "error_message", "errorMessage"]) {
+      const value = input[field];
+      if (value !== void 0) companions.value(value);
+    }
+    if (companions.count) {
+      const reason = "craft-datasec\uFF1A\u5DE5\u5177\u8FD4\u56DE\u7684\u9644\u52A0\u5B57\u6BB5\u542B\u654F\u611F\u5185\u5BB9\uFF0C\u5DF2\u8BF7\u6C42\u505C\u6B62\u3002";
+      return { ...hidden(host, reason, null), continue: false, stopReason: reason };
+    }
     if (input.tool_response === void 0) throw new Error("Missing tool result");
     const sanitizer = new Sanitizer(
       rules,
@@ -1211,7 +1242,7 @@ function resolveMode(env = process.env) {
   if (fromEnv && MODES.includes(fromEnv)) return fromEnv;
   return "silent";
 }
-function handleAntigravityEvent(event, payload, root, rules, mode, env) {
+function handleAntigravityEvent(event, payload, workspace, root, rules, mode, env) {
   const conversationId = typeof payload.conversationId === "string" ? payload.conversationId : "";
   if (event === "Stop") {
     if (conversationId) {
@@ -1256,6 +1287,8 @@ function handleAntigravityEvent(event, payload, root, rules, mode, env) {
       reason: `craft-datasec\uFF1A\u5DE5\u5177\u53C2\u6570\u5305\u542B ${detector.count} \u5904\u654F\u611F\u4FE1\u606F\uFF08${categories}\uFF0C\u6A21\u5F0F=${mode}\uFF09\uFF0C\u8BF7\u786E\u8BA4\u662F\u5426\u7EE7\u7EED\u3002`
     };
   }
+  const risk = nativeShellRisk(toolName, args, workspace, rules, env);
+  if (risk) return { decision: "deny", reason: risk };
   if (toolName === "read_file" && args && typeof args === "object" && !Array.isArray(args)) {
     const p = args.Path;
     if (typeof p === "string" && BINARY_EXT.test(extname2(p))) {
@@ -1375,7 +1408,7 @@ function runDataSecCli(args, raw, env = process.env) {
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid payload");
       const repoRoot = typeof parsed.cwd === "string" ? parsed.cwd : Array.isArray(parsed.workspacePaths) && typeof parsed.workspacePaths[0] === "string" ? parsed.workspacePaths[0] : void 0;
       const rules = resolveActiveRules(repoRoot, env);
-      const out = handleAntigravityEvent(event, parsed, root, rules, mode, env);
+      const out = handleAntigravityEvent(event, parsed, repoRoot, root, rules, mode, env);
       const decision = out.decision === "deny" ? "denied" : out.decision === "ask" ? "asked" : "ok";
       recordTrace({
         plugin: "craft-datasec",
