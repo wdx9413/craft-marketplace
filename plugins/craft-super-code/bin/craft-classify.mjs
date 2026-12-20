@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // craft-super-code/scripts/classify.mjs
-import fs14 from "node:fs";
+import fs15 from "node:fs";
 
 // craft-super-code/scripts/lib/assertion-evidence.mjs
 import fs4 from "node:fs";
@@ -1149,33 +1149,43 @@ function productStatus(root, taskId, fp) {
   return { stages, observations, verification, ready: rows.every((r) => r.qa?.result === "pass"), author: data.author, reviewer: data.reviewer, rows };
 }
 
-// craft-super-code/scripts/lib/continuity.mjs
-import path12 from "node:path";
+// craft-super-code/scripts/lib/git-topology.mjs
+import { spawnSync as spawnSync3 } from "node:child_process";
 import fs13 from "node:fs";
+import os4 from "node:os";
+import path12 from "node:path";
+
+// ../craft-common/craft-common-base/dist/craft-config.js
+import { existsSync, readFileSync as readFileSync2 } from "node:fs";
+import { join as join3 } from "node:path";
+
+// craft-super-code/scripts/lib/continuity.mjs
+import path13 from "node:path";
+import fs14 from "node:fs";
 import { randomUUID as randomUUID3 } from "node:crypto";
 var active = (tasks, branch) => tasks.find((t) => t.branch === branch && !t.archivedAt);
-var common = (root) => fs13.realpathSync(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
+var common = (root) => fs14.realpathSync(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
 var storePath = (root, write) => directory(common(root), "craft", write);
 function load2(dir) {
-  const file = path12.join(dir, "worktrees.json");
-  const stat3 = fs13.lstatSync(file, { throwIfNoEntry: false });
+  const file = path13.join(dir, "worktrees.json");
+  const stat3 = fs14.lstatSync(file, { throwIfNoEntry: false });
   if (!stat3) return [];
   if (!stat3.isFile()) throw Error("Unsafe registry");
-  const data = JSON.parse(fs13.readFileSync(file, "utf8"));
+  const data = JSON.parse(fs14.readFileSync(file, "utf8"));
   if (data.version !== 1 || !Array.isArray(data.tasks)) throw Error("Unsupported registry");
   return data.tasks;
 }
 function currentTaskId(root, branch) {
-  if (!branch || !fs13.existsSync(path12.join(root, ".git"))) return null;
+  if (!branch || !fs14.existsSync(path13.join(root, ".git"))) return null;
   const task = active(registry(root), branch);
-  return task?.worktreePath === fs13.realpathSync(root) ? task.taskId : null;
+  return task?.worktreePath === fs14.realpathSync(root) ? task.taskId : null;
 }
 function registry(root) {
   return load2(storePath(root, false));
 }
 
 // craft-super-code/scripts/classify.mjs
-import path13 from "node:path";
+import path14 from "node:path";
 import { fileURLToPath } from "node:url";
 var UsageError = class extends Error {
 };
@@ -1422,21 +1432,21 @@ function parseArgs2(argv) {
 }
 function exists(p) {
   try {
-    return fs14.existsSync(p);
+    return fs15.existsSync(p);
   } catch {
     return false;
   }
 }
 function isDir(p) {
   try {
-    return fs14.existsSync(p) && fs14.statSync(p).isDirectory();
+    return fs15.existsSync(p) && fs15.statSync(p).isDirectory();
   } catch {
     return false;
   }
 }
 function readJsonSafe2(p) {
   try {
-    return JSON.parse(fs14.readFileSync(p, "utf8"));
+    return JSON.parse(fs15.readFileSync(p, "utf8"));
   } catch {
     return null;
   }
@@ -1460,15 +1470,15 @@ function matchesGlobFlexible(file, glob) {
 }
 function hasMarkdown(dir) {
   if (!isDir(dir)) return false;
-  return fs14.readdirSync(dir, { withFileTypes: true }).some((entry) => entry.isFile() && /\.md$/i.test(entry.name));
+  return fs15.readdirSync(dir, { withFileTypes: true }).some((entry) => entry.isFile() && /\.md$/i.test(entry.name));
 }
 function scratchHas(scratchRoot, predicate) {
   if (!isDir(scratchRoot)) return false;
-  return fs14.readdirSync(scratchRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory()).some((entry) => predicate(path13.join(scratchRoot, entry.name)));
+  return fs15.readdirSync(scratchRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory()).some((entry) => predicate(path14.join(scratchRoot, entry.name)));
 }
 function hasConfigWithPrefix(root, prefixes) {
   if (!isDir(root)) return false;
-  return fs14.readdirSync(root, { withFileTypes: true }).some((entry) => entry.isFile() && prefixes.some((prefix) => entry.name.startsWith(prefix)));
+  return fs15.readdirSync(root, { withFileTypes: true }).some((entry) => entry.isFile() && prefixes.some((prefix) => entry.name.startsWith(prefix)));
 }
 function suggestStage(keywords) {
   for (const keyword of keywords) {
@@ -1481,22 +1491,22 @@ function suggestStage(keywords) {
 function collectSignals2(root, options = {}) {
   const files = Array.isArray(options.files) ? options.files : [];
   const keywords = Array.isArray(options.keywords) ? options.keywords : [];
-  const policy = readJsonSafe2(path13.join(root, ".super-code", "policy.json"));
+  const policy = readJsonSafe2(path14.join(root, ".super-code", "policy.json"));
   const stack = policy && policy.stack && typeof policy.stack === "object" && !Array.isArray(policy.stack) ? policy.stack : null;
   const artifacts = {};
   for (const key of ARTIFACT_KEYS) artifacts[key] = false;
-  artifacts["CONTEXT.md"] = exists(path13.join(root, "CONTEXT.md"));
-  artifacts["CONTEXT-MAP.md"] = exists(path13.join(root, "CONTEXT-MAP.md"));
-  artifacts["docs/adr"] = isDir(path13.join(root, "docs", "adr"));
-  artifacts["docs/domain/aggregates.md"] = exists(path13.join(root, "docs", "domain", "aggregates.md"));
-  artifacts["docs/data/*.md"] = hasMarkdown(path13.join(root, "docs", "data"));
-  const scratchRoot = path13.join(root, ".scratch");
-  artifacts[".scratch/*/spec.md"] = scratchHas(scratchRoot, (dir) => exists(path13.join(dir, "spec.md")));
-  artifacts[".scratch/*/issues/"] = scratchHas(scratchRoot, (dir) => isDir(path13.join(dir, "issues")));
-  const ci = CI_PATHS.some((p) => exists(path13.join(root, p)));
-  const pkg = readJsonSafe2(path13.join(root, "package.json"));
+  artifacts["CONTEXT.md"] = exists(path14.join(root, "CONTEXT.md"));
+  artifacts["CONTEXT-MAP.md"] = exists(path14.join(root, "CONTEXT-MAP.md"));
+  artifacts["docs/adr"] = isDir(path14.join(root, "docs", "adr"));
+  artifacts["docs/domain/aggregates.md"] = exists(path14.join(root, "docs", "domain", "aggregates.md"));
+  artifacts["docs/data/*.md"] = hasMarkdown(path14.join(root, "docs", "data"));
+  const scratchRoot = path14.join(root, ".scratch");
+  artifacts[".scratch/*/spec.md"] = scratchHas(scratchRoot, (dir) => exists(path14.join(dir, "spec.md")));
+  artifacts[".scratch/*/issues/"] = scratchHas(scratchRoot, (dir) => isDir(path14.join(dir, "issues")));
+  const ci = CI_PATHS.some((p) => exists(path14.join(root, p)));
+  const pkg = readJsonSafe2(path14.join(root, "package.json"));
   const hasTestScript = Boolean(pkg && pkg.scripts && typeof pkg.scripts.test === "string" && pkg.scripts.test.trim());
-  const tests = TEST_DIRS.some((dir) => isDir(path13.join(root, dir))) || hasTestScript || hasConfigWithPrefix(root, TEST_CONFIG_PREFIXES);
+  const tests = TEST_DIRS.some((dir) => isDir(path14.join(root, dir))) || hasTestScript || hasConfigWithPrefix(root, TEST_CONFIG_PREFIXES);
   const policyProtected = Array.isArray(policy?.protectedPaths) ? policy.protectedPaths.filter((p) => typeof p === "string" && p.trim()) : [];
   const protectedPatterns = [.../* @__PURE__ */ new Set([...DEFAULT_PROTECTED, ...policyProtected])];
   const protectedHits = [...new Set(files.filter((file) => protectedPatterns.some((glob) => matchesGlobFlexible(file, glob))))];
@@ -1529,7 +1539,7 @@ function collectSignals2(root, options = {}) {
   });
   if (contractHints.length > 0) reasonCodes.push("CONTRACT_CHECK");
   if (CORE_ARTIFACTS.some((key) => !artifacts[key])) reasonCodes.push("ARTIFACT_GAP");
-  const resolvedRoot = path13.resolve(root);
+  const resolvedRoot = path14.resolve(root);
   const branch = getCurrentBranch(resolvedRoot);
   const updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   const acceptanceItems = Array.isArray(options.acceptanceItems) ? options.acceptanceItems : [];
@@ -1689,7 +1699,7 @@ function main(argv = process.argv.slice(2)) {
     console.log(usage());
     return 0;
   }
-  const root = path13.resolve(options.root);
+  const root = path14.resolve(options.root);
   if (!isDir(root)) {
     console.error(`classify: \u9879\u76EE\u6839\u76EE\u5F55\u4E0D\u5B58\u5728\u6216\u4E0D\u662F\u76EE\u5F55: ${root}`);
     return 2;
@@ -1748,7 +1758,7 @@ function main(argv = process.argv.slice(2)) {
   else console.log(formatText(report));
   return report.ok ? 0 : 1;
 }
-var invokedDirectly = fs14.existsSync(process.argv[1]) && fs14.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+var invokedDirectly = fs15.existsSync(process.argv[1]) && fs15.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   try {
     process.exitCode = main();

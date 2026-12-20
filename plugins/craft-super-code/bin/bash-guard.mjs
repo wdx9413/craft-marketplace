@@ -1,24 +1,411 @@
 #!/usr/bin/env node
 
-// craft-super-code/hooks/bash-guard.mjs
-import { existsSync, readFileSync, writeSync } from "node:fs";
+// craft-super-code/scripts/lib/continuity.mjs
+import path2 from "node:path";
+import fs2 from "node:fs";
+import { randomUUID as randomUUID2 } from "node:crypto";
+
+// craft-super-code/scripts/lib/worktree-snapshot.mjs
+import fs from "node:fs";
+import path from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+
+// craft-super-code/scripts/lib/git-topology.mjs
 import { spawnSync } from "node:child_process";
+import fs3 from "node:fs";
+import os from "node:os";
+import path3 from "node:path";
+
+// ../craft-common/craft-common-base/dist/craft-config.js
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+function stripInlineComment(raw) {
+  let quote = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < raw.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote)
+        quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "#" && (i === 0 || /\s/u.test(raw[i - 1])))
+      return raw.slice(0, i).trimEnd();
+  }
+  return raw.trimEnd();
+}
+function parseScalar(raw) {
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed === "null" || trimmed === "~")
+    return null;
+  if (trimmed === "true")
+    return true;
+  if (trimmed === "false")
+    return false;
+  if (/^-?\d+(?:\.\d+)?$/u.test(trimmed))
+    return Number(trimmed);
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    const inner = trimmed.slice(1, -1);
+    return trimmed.startsWith('"') ? inner.replace(/\\(["\\])/gu, "$1") : inner;
+  }
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+    const body = trimmed.slice(1, -1).trim();
+    if (!body)
+      return [];
+    const parts = [];
+    let current = "";
+    let quote = null;
+    for (let i = 0; i < body.length; i += 1) {
+      const ch = body[i];
+      if (quote) {
+        current += ch;
+        if (ch === quote && body[i - 1] !== "\\")
+          quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        current += ch;
+        continue;
+      }
+      if (ch === ",") {
+        parts.push(current);
+        current = "";
+        continue;
+      }
+      current += ch;
+    }
+    parts.push(current);
+    return parts.map(parseScalar);
+  }
+  return trimmed;
+}
+function parseSimpleYaml(text) {
+  const lines = text.replace(/\r\n/gu, "\n").split("\n").map(stripInlineComment).filter((line) => line.trim().length > 0 && !line.trim().startsWith("#"));
+  const root = {};
+  const stack = [
+    { indent: -1, container: root }
+  ];
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx];
+    const indent = line.length - line.trimStart().length;
+    const trimmed = line.trim();
+    while (stack.length > 1 && indent <= stack[stack.length - 1].indent)
+      stack.pop();
+    const top = stack[stack.length - 1];
+    if (trimmed.startsWith("- ")) {
+      if (!Array.isArray(top.container))
+        throw new Error(`unexpected YAML list item at line ${idx + 1}`);
+      top.container.push(parseScalar(trimmed.slice(2)));
+      continue;
+    }
+    const colon = trimmed.indexOf(":");
+    if (colon <= 0)
+      throw new Error(`invalid YAML entry at line ${idx + 1}: ${trimmed}`);
+    const key = trimmed.slice(0, colon).trim();
+    const rest = trimmed.slice(colon + 1).trim();
+    if (Array.isArray(top.container))
+      throw new Error(`unexpected YAML mapping inside list at line ${idx + 1}`);
+    if (rest.length > 0) {
+      top.container[key] = parseScalar(rest);
+    } else {
+      const next = lines[idx + 1];
+      const nextTrimmed = next ? next.trim() : "";
+      const nextIndent = next ? next.length - next.trimStart().length : -1;
+      if (next && nextIndent > indent && nextTrimmed.startsWith("- ")) {
+        const arr = [];
+        top.container[key] = arr;
+        stack.push({ indent, container: arr, parentObj: top.container, key });
+      } else {
+        const child = {};
+        top.container[key] = child;
+        stack.push({ indent, container: child, parentObj: top.container, key });
+      }
+    }
+  }
+  return root;
+}
+
+// craft-super-code/scripts/lib/git-topology.mjs
+var DEFAULT_WORKFLOWS = {
+  feature: { prefix: "feat/csc-", base: null, promote: ["test", "staging", "trunk"] },
+  bugfix: { prefix: "fix/csc-", base: null, promote: ["test", "staging", "trunk"] },
+  hotfix: { prefix: "hotfix/csc-", base: null, promote: ["trunk", "staging"] },
+  refactor: { prefix: "refactor/csc-", base: null, promote: ["test", "staging", "trunk"] },
+  docs: { prefix: "docs/csc-", base: null, promote: ["trunk"] }
+};
+var VALID_CLEANUP_MODES = /* @__PURE__ */ new Set(["ask", "auto", "keep"]);
+function runGit(repoRoot, args, timeout = 5e3) {
+  const res = spawnSync("git", args, {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout,
+    windowsHide: true
+  });
+  return {
+    ok: res.status === 0,
+    status: res.status ?? 1,
+    stdout: String(res.stdout || "").trim(),
+    stderr: String(res.stderr || "").trim()
+  };
+}
+function isRegularNonSymlinkFile(filePath) {
+  try {
+    const st = fs3.lstatSync(filePath);
+    return st.isFile() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+function detectMainBranch(repoRoot) {
+  const headRef = runGit(repoRoot, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+  if (headRef.ok && headRef.stdout) {
+    return headRef.stdout.replace(/^origin\//u, "");
+  }
+  for (const candidate of ["main", "master"]) {
+    if (runGit(repoRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${candidate}`]).ok) {
+      return candidate;
+    }
+    if (runGit(repoRoot, ["show-ref", "--verify", "--quiet", `refs/remotes/origin/${candidate}`]).ok) {
+      return candidate;
+    }
+  }
+  return null;
+}
+function normalizeStringList(val) {
+  if (Array.isArray(val)) return val.map((v) => String(v).trim()).filter(Boolean);
+  if (typeof val === "string") return val.split(/[,\s]+/u).map((v) => v.trim()).filter(Boolean);
+  return void 0;
+}
+function mergeWorkflows(baseFlows, overrideFlows, mainBranch, roles) {
+  const merged = {};
+  for (const [k, v] of Object.entries(baseFlows)) {
+    merged[k] = {
+      prefix: v.prefix,
+      base: v.base || mainBranch,
+      promote: v.promote.map((b) => roles[b]).filter(Boolean)
+    };
+  }
+  if (overrideFlows && typeof overrideFlows === "object" && !Array.isArray(overrideFlows)) {
+    for (const [k, raw] of Object.entries(overrideFlows)) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const prev = merged[k] || { prefix: `${k}/csc-`, base: mainBranch, promote: [mainBranch] };
+      const promote = normalizeStringList(raw.promote);
+      merged[k] = {
+        prefix: typeof raw.prefix === "string" && raw.prefix.trim() ? raw.prefix.trim() : prev.prefix,
+        base: typeof raw.base === "string" && raw.base.trim() ? raw.base.trim() : prev.base,
+        promote: promote && promote.length > 0 ? promote : prev.promote
+      };
+    }
+  }
+  return merged;
+}
+function loadTopologyFromCraftContext(repoRoot, options = {}) {
+  const repoScope = `repo/${path3.basename(path3.resolve(repoRoot)).toLowerCase()}`;
+  const homeDir = options.homeDir ?? os.homedir();
+  const roots = [
+    path3.join(homeDir, ".craft-context"),
+    path3.join(repoRoot, ".craft", "context", "team"),
+    path3.join(repoRoot, ".craft", "context", "local")
+  ];
+  const extracted = {};
+  for (const dir of roots) {
+    const indexPath = path3.join(dir, "index.yaml");
+    if (!isRegularNonSymlinkFile(indexPath)) continue;
+    let raw = "";
+    try {
+      raw = fs3.readFileSync(indexPath, "utf8");
+    } catch {
+      continue;
+    }
+    for (const line of raw.replace(/\r\n/gu, "\n").split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("- {")) continue;
+      let entry;
+      try {
+        entry = JSON.parse(trimmed.slice(2));
+      } catch {
+        continue;
+      }
+      if (!entry || entry.status !== "active") continue;
+      if (String(entry.scopeTag || "").toLowerCase() !== repoScope) continue;
+      const tags = Array.isArray(entry.tags) ? entry.tags.map((t) => String(t).toLowerCase()) : [];
+      const hasTopoTag = tags.some((t) => t === "git-topology" || t === "workflow" || t === "branch-topology");
+      if (!hasTopoTag) continue;
+      let combined = `${entry.summary || ""}`;
+      if (typeof entry.file === "string" && entry.file) {
+        const notePath = path3.resolve(dir, entry.file);
+        if (isRegularNonSymlinkFile(notePath)) {
+          try {
+            combined += `
+${fs3.readFileSync(notePath, "utf8")}`;
+          } catch {
+          }
+        }
+      }
+      const mainM = /\bmainBranch\s*[:=]\s*([A-Za-z0-9._/-]+)/iu.exec(combined);
+      if (mainM) extracted.mainBranch = mainM[1].trim();
+      const envM = /\benvBranches\s*[:=]\s*\[?([^\]\n]+)\]?/iu.exec(combined);
+      if (envM) extracted.envBranches = normalizeStringList(envM[1]);
+      const cleanM = /\bcleanupOnMainMerge\s*[:=]\s*(ask|auto|keep)\b/iu.exec(combined);
+      if (cleanM) extracted.cleanupOnMainMerge = cleanM[1].toLowerCase();
+      const wtM = /\bworktreeRoot\s*[:=]\s*([^\s,;\n]+)/iu.exec(combined);
+      if (wtM) extracted.worktreeRoot = wtM[1].trim();
+      const reuseM = /\breuseCurrentFeatureBranch\s*[:=]\s*(true|false)\b/iu.exec(combined);
+      if (reuseM) extracted.reuseCurrentFeatureBranch = reuseM[1].toLowerCase() === "true";
+    }
+  }
+  return extracted;
+}
+function readGitConfigLayer(filePath) {
+  if (!isRegularNonSymlinkFile(filePath)) return null;
+  try {
+    const parsed = parseSimpleYaml(fs3.readFileSync(filePath, "utf8"));
+    if (parsed && typeof parsed === "object" && parsed.git && typeof parsed.git === "object" && !Array.isArray(parsed.git)) {
+      return parsed.git;
+    }
+  } catch {
+    throw Error("Cannot read Git topology config");
+  }
+  return null;
+}
+function loadGitTopologyConfig(repoRoot, options = {}) {
+  const absRoot = path3.resolve(repoRoot);
+  const sources = [];
+  const detected = detectMainBranch(absRoot);
+  const protectedSet = /* @__PURE__ */ new Set(["main", "master", "test", "pre", "release"]);
+  const branchRoles = /* @__PURE__ */ Object.create(null);
+  const record = (role, row, source) => {
+    const branch = row?.branch;
+    if (!/^[a-z][a-z0-9_-]*$/u.test(role) || typeof branch !== "string" || !branch || branch.startsWith("refs/") || branch.startsWith("-") || !runGit(absRoot, ["check-ref-format", `refs/heads/${branch}`]).ok) {
+      throw Error("Invalid git.branchRoles entry");
+    }
+    for (const note of [row.purpose, row.evidence]) {
+      if (note !== void 0 && (typeof note !== "string" || note.length > 256)) {
+        throw Error("Invalid branch role metadata");
+      }
+    }
+    protectedSet.add(branch);
+    branchRoles[role] = { branch, purpose: row.purpose, evidence: row.evidence, source };
+  };
+  if (detected) record("trunk", { branch: detected }, "git");
+  let envBranches;
+  let worktreeRoot = "../.worktrees";
+  let cleanupOnMainMerge = "ask";
+  let reuseCurrentFeatureBranch = true;
+  let includeTicketInBranch = false;
+  let workflowOverrides = {};
+  const applyLayer = (label, layer) => {
+    if (!layer || Object.keys(layer).length === 0) return;
+    sources.push(label);
+    if (typeof layer.mainBranch === "string") record("trunk", { branch: layer.mainBranch.trim() }, label);
+    const mapping = layer.branchRoles;
+    if (mapping !== void 0 && (!mapping || typeof mapping !== "object" || Array.isArray(mapping))) {
+      throw Error("Expected git.branchRoles mapping");
+    }
+    const roles = Object.entries(mapping ?? {});
+    if (roles.length > 32) throw Error("Too many git.branchRoles entries");
+    for (const [role, row] of roles) record(role, row, label);
+    const envList = normalizeStringList(layer.envBranches);
+    if (envList) {
+      envBranches = envList;
+      for (const name of envList) protectedSet.add(name);
+    }
+    if (typeof layer.worktreeRoot === "string" && layer.worktreeRoot.trim()) worktreeRoot = layer.worktreeRoot.trim();
+    if (typeof layer.cleanupOnMainMerge === "string" && VALID_CLEANUP_MODES.has(layer.cleanupOnMainMerge.trim().toLowerCase())) {
+      cleanupOnMainMerge = layer.cleanupOnMainMerge.trim().toLowerCase();
+    }
+    if (typeof layer.includeTicketInBranch === "boolean") {
+      includeTicketInBranch = layer.includeTicketInBranch;
+    }
+    if (typeof layer.reuseCurrentFeatureBranch === "boolean") {
+      reuseCurrentFeatureBranch = layer.reuseCurrentFeatureBranch;
+    }
+    if (layer.workflows && typeof layer.workflows === "object" && !Array.isArray(layer.workflows)) {
+      for (const flow of Object.values(layer.workflows)) {
+        for (const target of normalizeStringList(flow?.promote) ?? []) protectedSet.add(target);
+      }
+      workflowOverrides = { ...workflowOverrides, ...layer.workflows };
+    }
+  };
+  applyLayer("craft-ctx", loadTopologyFromCraftContext(absRoot, options));
+  const shared = (dir, file, label) => {
+    const config = readGitConfigLayer(path3.join(dir, file));
+    if (!config) return;
+    const layer = { branchRoles: config.branchRoles, workflows: /* @__PURE__ */ Object.create(null) };
+    for (const [name, flow] of Object.entries(config.workflows ?? {})) {
+      if (!/^[a-z][a-z0-9_-]*$/u.test(name)) throw Error("Invalid workflow name");
+      if (flow?.promote) layer.workflows[name] = { promote: flow.promote };
+    }
+    if (file === ".craft/config.yaml") {
+      layer.mainBranch = config.mainBranch;
+      layer.envBranches = config.envBranches;
+    }
+    applyLayer(label, layer);
+  };
+  const trees = runGit(absRoot, ["worktree", "list", "--porcelain", "-z"]);
+  const primary = trees.stdout.split("\0")[0].replace(/^worktree /u, "");
+  if (primary && primary !== fs3.realpathSync(absRoot)) {
+    shared(primary, "craft-branches.yaml", "primary/craft-branches.yaml");
+    shared(primary, ".craft/config.yaml", "primary/.craft/config.yaml");
+  }
+  shared(absRoot, "craft-branches.yaml", "craft-branches.yaml");
+  applyLayer(".craft/config.yaml", readGitConfigLayer(path3.join(absRoot, ".craft", "config.yaml")));
+  applyLayer(".craft/config.local.yaml", readGitConfigLayer(path3.join(absRoot, ".craft", "config.local.yaml")));
+  const mainBranch = branchRoles.trunk?.branch ?? null;
+  const named = Object.entries(branchRoles).filter(([role]) => role !== "trunk");
+  const environments = named.map(([, row]) => row.branch);
+  const legacy = envBranches ?? (named.length ? [] : ["test", "pre"]);
+  const workflows = mergeWorkflows(DEFAULT_WORKFLOWS, workflowOverrides, mainBranch, {
+    trunk: mainBranch,
+    staging: branchRoles.staging?.branch ?? envBranches?.find((name) => name === "pre"),
+    test: branchRoles.test?.branch ?? envBranches?.find((name) => name === "test")
+  });
+  return {
+    mainBranch,
+    branchRoles,
+    protectedBranches: [...protectedSet],
+    envBranches: [...new Set([...legacy, ...environments].filter((b) => b !== mainBranch))],
+    worktreeRoot,
+    cleanupOnMainMerge,
+    reuseCurrentFeatureBranch,
+    includeTicketInBranch,
+    workflows,
+    sources
+  };
+}
+function protectedBranch(config, branch) {
+  return Boolean(branch && (branch.startsWith("release/") || config.protectedBranches.includes(branch)));
+}
+
+// craft-super-code/hooks/bash-guard.mjs
+import { existsSync as existsSync2, readFileSync as readFileSync2, writeSync } from "node:fs";
+import { spawnSync as spawnSync2 } from "node:child_process";
+import path6 from "node:path";
 import process2 from "node:process";
 
 // ../craft-common/craft-common-base/dist/task-signals.js
-import { createHash } from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
+import { createHash as createHash2 } from "node:crypto";
+import fs4 from "node:fs";
+import path4 from "node:path";
 function taskHash(root, taskId, group) {
-  const scope = group?.trim() ? ["group", group, taskId] : [path.resolve(root), taskId];
-  return createHash("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+  const scope = group?.trim() ? ["group", group, taskId] : [path4.resolve(root), taskId];
+  return createHash2("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { randomUUID } from "node:crypto";
-import fs2 from "node:fs";
-import os from "node:os";
-import path2 from "node:path";
+import { randomUUID as randomUUID3 } from "node:crypto";
+import fs5 from "node:fs";
+import os2 from "node:os";
+import path5 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
 function detectTraceHost(env = process.env) {
@@ -36,9 +423,9 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path2.join(os.homedir(), ".craft-traces");
-  const primaryDir = path2.resolve(rawPrimary.startsWith("~/") ? path2.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
-  const fallbackDir = options.repoRoot ? path2.join(path2.resolve(options.repoRoot), ".craft", "tmp") : null;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path5.join(os2.homedir(), ".craft-traces");
+  const primaryDir = path5.resolve(rawPrimary.startsWith("~/") ? path5.join(os2.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path5.join(path5.resolve(options.repoRoot), ".craft", "tmp") : null;
   return { primaryDir, fallbackDir };
 }
 function formatDayUtc(date) {
@@ -48,13 +435,13 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
   let removed = 0;
   try {
-    for (const name of fs2.readdirSync(dir)) {
+    for (const name of fs5.readdirSync(dir)) {
       const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
       if (!m)
         continue;
       const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
-        fs2.rmSync(path2.join(dir, name), { force: true });
+        fs5.rmSync(path5.join(dir, name), { force: true });
         removed += 1;
       }
     }
@@ -65,10 +452,10 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
 }
 function appendJsonl(dir, filename, line, retentionDays, nowMs) {
   try {
-    fs2.mkdirSync(dir, { recursive: true, mode: 448 });
-    const target = path2.join(dir, filename);
-    const isNewFile = !fs2.existsSync(target);
-    fs2.appendFileSync(target, `${line}
+    fs5.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path5.join(dir, filename);
+    const isNewFile = !fs5.existsSync(target);
+    fs5.appendFileSync(target, `${line}
 `, { encoding: "utf8", mode: 384 });
     if (isNewFile)
       pruneOldTraces(dir, retentionDays, nowMs);
@@ -85,13 +472,13 @@ function recordTrace(input, options = {}) {
   const now = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event = {
-    eventId: randomUUID(),
+    eventId: randomUUID3(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now.toISOString(),
     plugin: input.plugin,
     cmd: input.cmd,
     host: input.host ?? detectTraceHost(env),
-    repo: repoRoot ? path2.basename(path2.resolve(repoRoot)) : "(unknown)",
+    repo: repoRoot ? path5.basename(path5.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
     metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
@@ -209,7 +596,7 @@ async function readInput(payloadArg) {
   const arg = String(payloadArg || "").trim();
   if (arg) {
     if (arg.startsWith("{")) return JSON.parse(arg);
-    if (existsSync(arg)) return JSON.parse(readFileSync(arg, "utf8"));
+    if (existsSync2(arg)) return JSON.parse(readFileSync2(arg, "utf8"));
     log("payload \u65E2\u4E0D\u662F JSON \u4E5F\u4E0D\u662F\u5B58\u5728\u7684\u6587\u4EF6\uFF1B\u56DE\u9000\u5230 stdin");
   }
   const raw = (await readStdin()).trim();
@@ -410,7 +797,7 @@ function baseName(token) {
 function currentBranch(cwd) {
   const run = (args) => {
     try {
-      const result = spawnSync("git", args, {
+      const result = spawnSync2("git", args, {
         cwd: cwd || process2.cwd(),
         encoding: "utf8",
         timeout: 3e3,
@@ -520,23 +907,39 @@ function checkDd(tokens, start) {
   }
   return [];
 }
-function isMainRef(ref) {
-  const value = String(ref || "").trim().toLowerCase().replace(/^\+/, "");
-  if (!value) return false;
-  const dest = value.includes(":") ? value.split(":").pop() : value;
-  return dest === "main" || dest === "master" || dest === "refs/heads/main" || dest === "refs/heads/master";
+function protectedRef(ctx, ref) {
+  const dest = ref.trim().replace(/^refs\/heads\//iu, "");
+  if (/^(main|master)$/iu.test(dest)) return true;
+  try {
+    const result = spawnSync2("git", ["rev-parse", "--show-toplevel"], {
+      cwd: ctx.cwd,
+      encoding: "utf8",
+      timeout: 3e3
+    });
+    const root = result.stdout.trim() || ctx.cwd;
+    return protectedBranch(loadGitTopologyConfig(root), dest);
+  } catch {
+    return true;
+  }
 }
 function refDestination(arg) {
   const value = String(arg || "").replace(/^\+/, "");
   return value.includes(":") ? value.split(":").pop() : value;
 }
-function checkGit(tokens, start, ctx) {
+function checkGit(tokens, start, context) {
+  let ctx = context;
   const verdicts = [];
   let index = start;
   while (index < tokens.length && tokens[index].startsWith("-")) {
     const flag = tokens[index];
     index++;
-    if (/^(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env)$/.test(flag) && index < tokens.length) {
+    if (flag.startsWith("-C")) {
+      const dir = flag.slice(2) || tokens[index++];
+      const cwd = dir ? path6.resolve(ctx.cwd, dir) : ctx.cwd;
+      ctx = { cwd, branchOf: () => currentBranch(cwd) };
+      continue;
+    }
+    if (/^(-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env)$/.test(flag) && index < tokens.length) {
       index++;
     }
   }
@@ -544,19 +947,20 @@ function checkGit(tokens, start, ctx) {
   const args = tokens.slice(index + 1);
   if (sub === "push") {
     const forceFlag = args.some(
-      (arg) => /^(?:-f|--force|--force-with-lease|--force-if-includes)$/i.test(arg) || /^-[a-z]+$/i.test(arg) && !arg.startsWith("--") && /f/i.test(arg)
+      (arg) => /^(?:-f|--force|--force-with-lease(?:=.*)?|--force-if-includes)$/i.test(arg) || /^-[a-z]+$/i.test(arg) && !arg.startsWith("--") && /f/i.test(arg)
     );
     const forceRefspec = args.some((arg) => /^\+/.test(arg));
     if (forceFlag || forceRefspec) {
       const refspecs = args.filter((arg) => !arg.startsWith("-"));
       const explicit = refspecs.length >= 2 ? refspecs.slice(1) : [];
-      if (explicit.some((arg) => isMainRef(refDestination(arg)))) {
-        verdicts.push(makeVerdict("deny", "git push --force \u8986\u76D6 main/master"));
+      const destination = (arg) => /^\+?HEAD$/u.test(arg) ? ctx.branchOf() : refDestination(arg);
+      if (explicit.some((arg) => protectedRef(ctx, destination(arg)))) {
+        verdicts.push(makeVerdict("deny", "git push --force \u8986\u76D6\u53D7\u4FDD\u62A4\u5206\u652F"));
       } else if (explicit.length > 0) {
         verdicts.push(makeVerdict("ask", "git push --force \u4F1A\u6539\u5199\u8FDC\u7AEF\u5386\u53F2"));
       } else {
         const branch = ctx.branchOf();
-        if (branch === "main" || branch === "master") {
+        if (protectedRef(ctx, branch)) {
           verdicts.push(makeVerdict("deny", `\u5728 ${branch} \u4E0A git push --force`));
         } else {
           verdicts.push(makeVerdict("ask", "git push --force \u4F1A\u6539\u5199\u8FDC\u7AEF\u5386\u53F2"));
@@ -570,7 +974,7 @@ function checkGit(tokens, start, ctx) {
   } else if (sub === "reset") {
     if (args.includes("--hard")) {
       const branch = ctx.branchOf();
-      if (branch === "main" || branch === "master") {
+      if (protectedRef(ctx, branch)) {
         verdicts.push(makeVerdict("deny", `\u5728 ${branch} \u4E0A git reset --hard`));
       } else {
         verdicts.push(makeVerdict("ask", "git reset --hard \u4F1A\u4E22\u5F03\u672A\u63D0\u4EA4\u6539\u52A8"));
