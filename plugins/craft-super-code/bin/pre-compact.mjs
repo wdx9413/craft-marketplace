@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 // craft-super-code/scripts/lib/task-brief.mjs
-import fs5 from "node:fs";
-import path5 from "node:path";
-import os from "node:os";
+import fs18 from "node:fs";
+import path15 from "node:path";
+import os4 from "node:os";
 
 // craft-super-code/scripts/lib/worktree-snapshot.mjs
 import fs from "node:fs";
@@ -22,8 +22,8 @@ function git(root, ...args) {
 function directory(parent, name, create = true) {
   const dir = path.join(parent, name);
   if (create) fs.mkdirSync(dir, { recursive: true, mode: 448 });
-  const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
-  if (stat && !stat.isDirectory()) throw Error("Unsafe storage directory");
+  const stat3 = fs.lstatSync(dir, { throwIfNoEntry: false });
+  if (stat3 && !stat3.isDirectory()) throw Error("Unsafe storage directory");
   return dir;
 }
 function atomic(file, data) {
@@ -31,11 +31,11 @@ function atomic(file, data) {
   fs.writeFileSync(temp, data, { flag: "wx", mode: 384, flush: true });
   fs.renameSync(temp, file);
 }
-var forbidden = /(^|\/)(?:\.git|\.craft|\.scratch|\.super-code|\.env|\.ssh|\.aws|\.npmrc|\.netrc|\.pnpm-store|node_modules|dist|vendor|coverage|build|target|id_rsa|id_ed25519|credentials|secrets?)(?:[./_-]|$)|\.(?:pem|key|pfx|p12|jks|sqlite|db|log|lock)$|(?:pnpm-lock|package-lock)\./iu;
+var forbidden = /(^|\/)(?:\.git|\.craft|\.super-code|\.env|\.ssh|\.aws|\.npmrc|\.netrc|\.pnpm-store|node_modules|dist|vendor|coverage|build|target|id_rsa|id_ed25519|credentials|secrets?)(?:[./_-]|$)|\.(?:pem|key|pfx|p12|jks|sqlite|db|log|lock)$|(?:pnpm-lock|package-lock)\./iu;
 var allowed = /\.(?:[cm]?[jt]sx?|py|go|java|kt|rs|c|cpp|h|rb|php|swift|vue|css|scss|html|sql|sh|md|txt|json|yaml|yml|toml)$/iu;
 var sensitive = (text2) => /-----BEGIN .*PRIVATE KEY|(?:password|secret|api[_-]?key|token|authorization)["']?\s*[:=]\s*["']?[^\s]{4,}|Bearer\s+\S+|(?:gh[pousr]_|sk-|AKIA)[A-Za-z0-9_-]{12,}|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b1[3-9]\d{9}\b/iu.test(text2);
 function target(root, name) {
-  if (!name || /[\\\u0000-\u001f\ufffd]/u.test(name) || forbidden.test(name) || path.isAbsolute(name) || name.split("/").some((part) => !part || part === "." || part === "..")) return null;
+  if (!name || name.startsWith(".tmp/craft/") || /[\\\u0000-\u001f\ufffd]/u.test(name) || forbidden.test(name) || path.isAbsolute(name) || name.split("/").some((part) => !part || part === "." || part === "..")) return null;
   let full = root;
   for (const part of name.split("/")) {
     full = path.join(full, part);
@@ -73,18 +73,18 @@ function capture(root, store, task) {
   for (const name of names) {
     const file = target(root, name);
     if (!file || !allowed.test(name)) continue;
-    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (stat && (!stat.isFile() || stat.size > 1024 * 1024 || stat.nlink > 1)) continue;
+    const stat3 = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat3 && (!stat3.isFile() || stat3.size > 1024 * 1024 || stat3.nlink > 1)) continue;
     const [mode, oid] = byName.get(name) ?? [];
     if (mode && !["100644", "100755"].includes(mode)) continue;
-    const work = stat ? fs.readFileSync(file) : null;
+    const work = stat3 ? fs.readFileSync(file) : null;
     if (work && !ok(work)) continue;
     if (oid && Number(git(root, "cat-file", "-s", oid)) > 1024 * 1024) continue;
     const staged = oid ? execFileSync("git", ["-C", root, "cat-file", "blob", oid], { timeout: 2e3 }) : null;
     if (staged && !ok(staged)) continue;
     bytes += (work?.length ?? 0) + (staged?.length ?? 0);
     if (bytes > 12 * 1024 * 1024) throw Error("Checkpoint exceeds 12 MiB");
-    rows.push({ name, mode, index: staged && save(staged), work: work && save(work), executable: Boolean(stat?.mode & 73) });
+    rows.push({ name, mode, index: staged && save(staged), work: work && save(work), executable: Boolean(stat3?.mode & 73) });
   }
   if (head !== git(root, "rev-parse", "HEAD") || initial !== changed() || names.length && index !== git(root, "ls-files", "--stage", "-z", "--", ...names)) throw Error("Workspace changed during checkpoint");
   for (const row of rows) {
@@ -102,26 +102,115 @@ function capture(root, store, task) {
   return { id, head, skipped, files: rows.length, at: (/* @__PURE__ */ new Date()).toISOString() };
 }
 
-// craft-super-code/scripts/lib/task-state.mjs
-import { spawnSync as spawnSync2 } from "node:child_process";
-import { createHash as createHash3 } from "node:crypto";
-import fs3 from "node:fs";
-import path3 from "node:path";
+// craft-super-code/scripts/lib/source-baseline.mjs
+import path5 from "node:path";
+import fs5 from "node:fs";
 
-// craft-super-code/scripts/lib/diff-fingerprint.mjs
-import { spawnSync } from "node:child_process";
+// craft-super-code/scripts/lib/tool-cli.mjs
+import fs4 from "node:fs";
+import path4 from "node:path";
+import { parseArgs } from "node:util";
+import { execFileSync as execFileSync2 } from "node:child_process";
+
+// ../craft-common/craft-common-base/dist/task-signals.js
 import { createHash as createHash2 } from "node:crypto";
 import fs2 from "node:fs";
 import path2 from "node:path";
+
+// ../craft-common/craft-common-base/dist/trace.js
+import { randomUUID as randomUUID2 } from "node:crypto";
+import fs3 from "node:fs";
+import os from "node:os";
+import path3 from "node:path";
+
+// craft-super-code/scripts/lib/tool-cli.mjs
+function requireInput(condition, message) {
+  if (!condition) throw Object.assign(new Error(message), { exitCode: 2 });
+}
+function safePath(root, file) {
+  const full = path4.resolve(root, file);
+  const rel = path4.relative(root, full);
+  requireInput(rel && !rel.startsWith("..") && !path4.isAbsolute(rel) && !rel.split(path4.sep).includes(".git"), "unsafe path");
+  let cursor = root;
+  for (const part of rel.split(path4.sep)) {
+    cursor = path4.join(cursor, part);
+    requireInput(!fs4.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink(), "symlink not allowed");
+  }
+  return full;
+}
+
+// craft-super-code/scripts/lib/progress.mjs
+import fs13 from "node:fs";
+
+// craft-super-code/scripts/lib/diff-fingerprint.mjs
+import { spawnSync } from "node:child_process";
+import { createHash as createHash3 } from "node:crypto";
+import fs6 from "node:fs";
+import path6 from "node:path";
 var DEFAULT_MAX_FILE_BYTES = 4 * 1024 * 1024;
 
+// craft-super-code/scripts/lib/assertion-evidence.mjs
+import fs7 from "node:fs";
+import os2 from "node:os";
+import path7 from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+var fileLimit = 32 * 1024 * 1024;
+var executionLimit = 512 * 1024 * 1024;
+
+// craft-super-code/scripts/lib/steering.mjs
+import fs9 from "node:fs";
+import path8 from "node:path";
+
+// craft-super-code/scripts/lib/report.mjs
+import fs8 from "node:fs";
+
+// craft-usage/transcripts.ts
+import { readdir, readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+// craft-usage/antigravity-transcripts.ts
+import { readdir as readdir2, readFile as readFile2, stat as stat2 } from "node:fs/promises";
+import { homedir as homedir2 } from "node:os";
+import { join as join2 } from "node:path";
+
+// craft-usage/task.ts
+import { createHash as createHash4 } from "node:crypto";
+
+// craft-usage/pricing.ts
+import fs10 from "node:fs";
+import os3 from "node:os";
+import path9 from "node:path";
+
+// craft-usage/price-history.ts
+import { lstatSync, readFileSync } from "node:fs";
+
+// craft-super-code/scripts/lib/outcomes.mjs
+import path10 from "node:path";
+import fs11 from "node:fs";
+
+// craft-super-code/scripts/lib/delivery.mjs
+import fs12 from "node:fs";
+import path11 from "node:path";
+
+// craft-super-code/scripts/lib/delivery-plan.mjs
+import fs14 from "node:fs";
+
+// craft-super-code/scripts/lib/lifecycle.mjs
+import fs15 from "node:fs";
+import path12 from "node:path";
+
 // craft-super-code/scripts/lib/task-state.mjs
+import { spawnSync as spawnSync2 } from "node:child_process";
+import { createHash as createHash5 } from "node:crypto";
+import fs16 from "node:fs";
+import path13 from "node:path";
 var TASK_STATE_SCHEMA = "super-code.task-state.v1";
 var TASK_TTL_MS = 24 * 60 * 60 * 1e3;
 function readJsonSafe(filePath) {
-  if (!fs3.existsSync(filePath)) return null;
+  if (!fs16.existsSync(filePath)) return null;
   try {
-    const parsed = JSON.parse(fs3.readFileSync(filePath, "utf8"));
+    const parsed = JSON.parse(fs16.readFileSync(filePath, "utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
@@ -145,8 +234,8 @@ function getCurrentBranch(root) {
 function getTaskDir(root, taskId) {
   let cursor = root;
   for (const part of [".craft", "tmp", "tasks", sanitizeTaskId(taskId)]) {
-    cursor = path3.join(cursor, part);
-    if (fs3.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
+    cursor = path13.join(cursor, part);
+    if (fs16.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
   }
   return cursor;
 }
@@ -170,26 +259,26 @@ function evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs }) {
   return { stale, staleReasons, planChanged, effectiveApproved };
 }
 function readTaskState(root, options = {}) {
-  const resolvedRoot = path3.resolve(root);
+  const resolvedRoot = path13.resolve(root);
   const nowMs = options.nowMs ?? Date.now();
   const ttlMs = options.ttlMs ?? TASK_TTL_MS;
   const currentBranch = options.currentBranch !== void 0 ? options.currentBranch : getCurrentBranch(resolvedRoot);
-  const tmpDir = path3.join(resolvedRoot, ".craft", "tmp");
+  const tmpDir = path13.join(resolvedRoot, ".craft", "tmp");
   let task = null;
   let source = "none";
   let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
   if (taskId) {
-    task = readJsonSafe(path3.join(getTaskDir(resolvedRoot, taskId), "state.json"));
+    task = readJsonSafe(path13.join(getTaskDir(resolvedRoot, taskId), "state.json"));
     if (task) source = "task";
   } else {
-    const active2 = readJsonSafe(path3.join(tmpDir, "active-task.json"));
+    const active2 = readJsonSafe(path13.join(tmpDir, "active-task.json"));
     if (active2 && typeof active2.taskId === "string" && active2.taskId.trim()) {
       taskId = sanitizeTaskId(active2.taskId);
-      task = readJsonSafe(path3.join(getTaskDir(resolvedRoot, taskId), "state.json"));
+      task = readJsonSafe(path13.join(getTaskDir(resolvedRoot, taskId), "state.json"));
       if (task) source = "task";
     }
     if (!task) {
-      const legacy = readJsonSafe(path3.join(tmpDir, "task-gate.json"));
+      const legacy = readJsonSafe(path13.join(tmpDir, "task-gate.json"));
       if (legacy) {
         task = legacy;
         source = "legacy";
@@ -221,30 +310,30 @@ function readTaskState(root, options = {}) {
   };
 }
 function readTaskEvidence(root, kind, options = {}) {
-  const resolvedRoot = path3.resolve(root);
+  const resolvedRoot = path13.resolve(root);
   const taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
   if (taskId) {
-    const perTask = readJsonSafe(path3.join(getTaskDir(resolvedRoot, taskId), `${kind}-last.json`));
+    const perTask = readJsonSafe(path13.join(getTaskDir(resolvedRoot, taskId), `${kind}-last.json`));
     if (!perTask) return null;
-    const task = readJsonSafe(path3.join(getTaskDir(resolvedRoot, taskId), "state.json"));
-    return task?.planHash === perTask.planHash && perTask.taskId === taskId ? perTask : null;
+    const task = readJsonSafe(path13.join(getTaskDir(resolvedRoot, taskId), "state.json"));
+    return task?.planHash === perTask.planHash && task?.planVersion === perTask.planVersion && perTask.taskId === taskId ? perTask : null;
   }
-  const legacy = readJsonSafe(path3.join(resolvedRoot, ".craft", "tmp", `${kind}-last.json`));
+  const legacy = readJsonSafe(path13.join(resolvedRoot, ".craft", "tmp", `${kind}-last.json`));
   if (!legacy) return null;
   return legacy;
 }
 
 // craft-super-code/scripts/lib/circuit-breaker.mjs
-import fs4 from "node:fs";
-import path4 from "node:path";
+import fs17 from "node:fs";
+import path14 from "node:path";
 function breakerStatePath(repoRoot) {
-  return path4.join(repoRoot, ".craft", "tmp", "verify-strikes.json");
+  return path14.join(repoRoot, ".craft", "tmp", "verify-strikes.json");
 }
 function readBreakerState(repoRoot) {
   const file = breakerStatePath(repoRoot);
-  if (!fs4.existsSync(file)) return { lastHash: null, strikes: 0, tripped: false, history: [] };
+  if (!fs17.existsSync(file)) return { lastHash: null, strikes: 0, tripped: false, history: [] };
   try {
-    const parsed = JSON.parse(fs4.readFileSync(file, "utf8"));
+    const parsed = JSON.parse(fs17.readFileSync(file, "utf8"));
     return {
       lastHash: typeof parsed.lastHash === "string" ? parsed.lastHash : null,
       strikes: Number.isSafeInteger(parsed.strikes) ? parsed.strikes : 0,
@@ -262,14 +351,14 @@ var fields = ["goal", "done", "files", "constraints", "decided", "watch_out", "o
 var lines = (value) => [value].flat().filter((item) => typeof item === "string" && item.trim()).map((item) => item.length > 180 || sensitive(item.normalize("NFKC")) || /密码|密钥|口令|验证码|身份证|银行卡|手机号码?|家庭住址|访问令牌|私钥|\d{10,}|\b(?:password|passwd|authorization|secret|api[_-]?key|token)\b|\x60{3}|[\r\n]|https?:\/\/|\b(?:cookie|credential|sessionid)\b/iu.test(item) ? "\u5DF2\u7701\u7565\u654F\u611F\u3001\u8FC7\u957F\u6216\u591A\u884C\u5185\u5BB9\uFF0C\u7EE7\u7EED\u524D\u6838\u5BF9\u539F\u59CB\u8981\u6C42" : item.trim());
 var unique = (items) => [...new Set(items)];
 function briefFile(root, state, session, env) {
-  const key = digest(JSON.stringify([fs5.realpathSync(root), state.currentBranch, state.taskId, session]));
-  return path5.join(env.XDG_STATE_HOME || path5.join(os.homedir(), ".local/state"), "craft", "briefs", key + ".json");
+  const key = digest(JSON.stringify([fs18.realpathSync(root), state.currentBranch, state.taskId, session]));
+  return path15.join(env.XDG_STATE_HOME || path15.join(os4.homedir(), ".local/state"), "craft", "briefs", key + ".json");
 }
 function savedBrief(file) {
-  if (!fs5.existsSync(file)) return {};
-  const stat = fs5.lstatSync(file);
-  if (!stat.isFile() || stat.size > 65536) throw Error("Unsafe task brief");
-  return JSON.parse(fs5.readFileSync(file, "utf8"));
+  if (!fs18.existsSync(file)) return {};
+  const stat3 = fs18.lstatSync(file);
+  if (!stat3.isFile() || stat3.size > 65536) throw Error("Unsafe task brief");
+  return JSON.parse(fs18.readFileSync(file, "utf8"));
 }
 function repeatedFailure(root, state) {
   const breaker = readBreakerState(state.taskId ? getTaskDir(root, state.taskId) : root);
@@ -301,7 +390,7 @@ function updateBrief({ root, session, env, state, snapshot, managed, data = {}, 
     if (notes[field].length > 12) throw Error("\u8BF7\u5148\u5408\u5E76\u540C\u7C7B\u4EA4\u63A5\u8981\u70B9\uFF0C\u6BCF\u9879\u6700\u591A 12 \u6761");
   }
   const task = state.stale ? null : state.task;
-  const dirty = snapshot.uncommitted.split("\n").filter((s) => !["unavailable", "(clean)"].includes(s)).map((s) => s.replace(/^[ MADRCU?!]{1,2} /u, "")).filter((s) => !/^(?:\.scratch|\.craft|\.super-code|\.env)(?:[./]|$)/u.test(s));
+  const dirty = snapshot.uncommitted.split("\n").filter((s) => !["unavailable", "(clean)"].includes(s)).map((s) => s.replace(/^[ MADRCU?!]{1,2} /u, "")).filter((s) => !/^(?:\.tmp\/craft|\.craft|\.super-code|\.env)(?:[./]|$)/u.test(s));
   const files = unique(lines([...notes.files || [], ...dirty, ...lines(task?.scopeFiles)]));
   const repeated = !state.stale && repeatedFailure(root, state);
   const rollback = snapshot.head !== "unavailable" && snapshot.uncommitted !== "unavailable" && previous.head === snapshot.head && previous.dirty >= 4 && dirty.length * 4 <= previous.dirty;
@@ -338,7 +427,7 @@ function updateBrief({ root, session, env, state, snapshot, managed, data = {}, 
   const content = sections.map((items, i) => "## " + headings[i] + "\n- " + items.join("\n- ")).join("\n\n") + "\n";
   if (!validBrief(content) || content.length > 6400) throw Error("\u4EA4\u63A5\u5185\u5BB9\u8FC7\u957F\u6216\u4E0D\u5B8C\u6574\uFF0C\u8BF7\u5148\u7CBE\u7B80");
   if (save && session) {
-    fs5.mkdirSync(path5.dirname(file), { recursive: true, mode: 448 });
+    fs18.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
     atomic(file, JSON.stringify({ notes, content, dirty: dirty.length, head: snapshot.head }));
     if (adopted) atomic(adopted.pending, JSON.stringify({ ...adopted.seed, adopted: state.taskId }));
   }
@@ -346,17 +435,17 @@ function updateBrief({ root, session, env, state, snapshot, managed, data = {}, 
 }
 
 // craft-super-code/scripts/handoff.mjs
-import fs6 from "node:fs";
-import path6 from "node:path";
+import fs19 from "node:fs";
+import path16 from "node:path";
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
 var SCHEMA = "super-code.handoff.v1";
 var DEFAULT_REASON = "manual";
 var VALID_REASONS = ["context-threshold", "compact", "manual", "handover"];
-var DEFAULT_OUTPUT = path6.join(".scratch", "super-code-handoff", "handoff.md");
-var HANDOFF_DIR = path6.join(".scratch", "super-code-handoff");
-var ARCHIVE_DIR = path6.join(HANDOFF_DIR, "archive");
-var INDEX_PATH = path6.join(".super-code", "handoff-index.json");
+var DEFAULT_OUTPUT = path16.join(".tmp", "craft", "super-code-handoff", "handoff.md");
+var HANDOFF_DIR = path16.join(".tmp", "craft", "super-code-handoff");
+var ARCHIVE_DIR = path16.join(HANDOFF_DIR, "archive");
+var INDEX_PATH = path16.join(".super-code", "handoff-index.json");
 var FRESHNESS_MS = 24 * 60 * 60 * 1e3;
 var PLACEHOLDER = "- (\u5F85\u8865\u5145)";
 var SECTION_HEADINGS = {
@@ -383,12 +472,12 @@ Usage:
   node scripts/handoff.mjs --help
 
 REASON: context-threshold | compact | manual | handover\uFF08\u9ED8\u8BA4 manual\uFF09
-\u9ED8\u8BA4\u8F93\u51FA: <root>/.scratch/super-code-handoff/handoff.md
+\u9ED8\u8BA4\u8F93\u51FA: <root>/.tmp/craft/super-code-handoff/handoff.md
 \u7D22\u5F15:     <root>/.super-code/handoff-index.json
 
 Exit codes: 0 \u6210\u529F/pass, 1 \u68C0\u67E5\u5931\u8D25\u6216\u62D2\u7EDD, 2 \u7528\u6CD5/IO \u9519\u8BEF\u3002`;
 }
-function parseArgs(argv) {
+function parseArgs2(argv) {
   if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h") {
     return { command: null, root: process.cwd(), reason: DEFAULT_REASON, data: null, output: null, input: null, json: false, help: true };
   }
@@ -449,18 +538,18 @@ function parseData(raw) {
 }
 function readJsonFile(filePath) {
   try {
-    const parsed = JSON.parse(fs6.readFileSync(filePath, "utf8"));
+    const parsed = JSON.parse(fs19.readFileSync(filePath, "utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }
 }
 function writeJsonFile(filePath, value) {
-  fs6.mkdirSync(path6.dirname(filePath), { recursive: true });
+  fs19.mkdirSync(path16.dirname(filePath), { recursive: true });
   const temp = `${filePath}.${process.pid}.tmp`;
-  fs6.writeFileSync(temp, `${JSON.stringify(value, null, 2)}
+  fs19.writeFileSync(temp, `${JSON.stringify(value, null, 2)}
 `, "utf8");
-  fs6.renameSync(temp, filePath);
+  fs19.renameSync(temp, filePath);
 }
 function gitValue(root, args) {
   try {
@@ -482,25 +571,20 @@ function collectSnapshot(root) {
   const head = gitValue(root, ["rev-parse", "HEAD"]) || "unavailable";
   const status = gitValue(root, ["status", "--porcelain"]);
   const uncommitted = status === null ? "unavailable" : status === "" ? "(clean)" : status;
-  const loopState = readJsonFile(path6.join(root, ".super-code", "loop", "state.json"));
+  const loopState = readJsonFile(path16.join(root, ".super-code", "loop", "state.json"));
   const loop = loopState ? {
     status: loopState.status ?? "unavailable",
     iteration: loopState.iteration ?? "unavailable",
     promise: loopState.completionPromise ?? loopState.promise ?? "unavailable"
   } : { status: "unavailable", iteration: "unavailable", promise: "unavailable" };
-  const task = readJsonFile(path6.join(root, ".craft", "tmp", "task-gate.json"));
+  const task = readJsonFile(path16.join(root, ".craft", "tmp", "task-gate.json"));
   const mode = task?.mode === "auto" ? "auto" : "manual";
-  const presentPaths = [];
-  for (const candidate of ["spec.md", "SPEC.md", "issues", "docs/spec", "spec"]) {
-    if (fs6.existsSync(path6.join(root, candidate))) presentPaths.push(candidate);
-  }
   return {
     branch,
     head,
     uncommitted,
     loop,
-    mode,
-    spec_issues_paths: presentPaths.length > 0 ? presentPaths.join(", ") : "unavailable"
+    mode
   };
 }
 function yamlScalar(value) {
@@ -536,8 +620,7 @@ function renderSnapshot(snapshot) {
     `- Git HEAD: ${snapshot.head}`,
     `- \u672A\u63D0\u4EA4\u6587\u4EF6 (git status --porcelain): ${snapshot.uncommitted}`,
     `- Loop \u72B6\u6001: ${snapshot.loop.status}; \u8FED\u4EE3: ${snapshot.loop.iteration}; promise: ${snapshot.loop.promise}`,
-    `- Mode: ${snapshot.mode}`,
-    `- spec/issues \u8DEF\u5F84: ${snapshot.spec_issues_paths}`
+    `- Mode: ${snapshot.mode}`
   ];
   return `## Context snapshot
 
@@ -616,24 +699,25 @@ function validateContent(content) {
   }
   return { ok: errors.length === 0, errors };
 }
+function handoffLocation(root, target2) {
+  return isWithin(target2, path16.join(root, ".tmp", "craft")) || isWithin(target2, path16.join(root, ".super-code"));
+}
 function indexFilePath(index, root) {
-  if (index && typeof index.path === "string" && index.path) {
-    return path6.isAbsolute(index.path) ? index.path : path6.resolve(root, index.path);
-  }
-  return path6.join(root, ...DEFAULT_OUTPUT.split("/"));
+  const target2 = path16.resolve(root, index?.path || DEFAULT_OUTPUT);
+  return handoffLocation(root, target2) ? safePath(root, target2) : null;
 }
 function readIndex(root) {
-  return readJsonFile(path6.join(root, ...INDEX_PATH.split("/")));
+  return readJsonFile(path16.join(root, ...INDEX_PATH.split("/")));
 }
 function writeIndex(root, entry) {
-  writeJsonFile(path6.join(root, ...INDEX_PATH.split("/")), entry);
+  writeJsonFile(path16.join(root, ...INDEX_PATH.split("/")), entry);
 }
 function readActiveHandoff(root) {
   const index = readIndex(root);
   if (!index || index.status !== "active") return null;
   const filePath = indexFilePath(index, root);
-  if (!fs6.existsSync(filePath)) return null;
-  const content = fs6.readFileSync(filePath, "utf8");
+  if (!filePath || !fs19.existsSync(filePath)) return null;
+  const content = fs19.readFileSync(filePath, "utf8");
   const frontmatter = parseFrontmatter(content);
   if (!frontmatter || frontmatter.status !== "active") return null;
   return { filePath, content, frontmatter, index };
@@ -657,15 +741,14 @@ function emit(result, asJson) {
 }
 function cmdGenerate(args) {
   const data = parseData(args.data);
-  const root = path6.resolve(args.root);
-  if (!fs6.existsSync(root) || !fs6.statSync(root).isDirectory()) {
+  const root = path16.resolve(args.root);
+  if (!fs19.existsSync(root) || !fs19.statSync(root).isDirectory()) {
     console.error(`handoff: \u9879\u76EE\u6839\u76EE\u5F55\u4E0D\u5B58\u5728: ${root}`);
     return 2;
   }
-  const outputPath = args.output ? path6.resolve(args.output) : path6.join(root, ...DEFAULT_OUTPUT.split("/"));
-  const insideWorkspace = isWithin(outputPath, path6.join(root, ".scratch")) || isWithin(outputPath, path6.join(root, ".super-code"));
-  if (!insideWorkspace) {
-    console.error("handoff: --output \u5FC5\u987B\u4F4D\u4E8E <root>/.scratch/ \u6216 <root>/.super-code/ \u4E0B");
+  const outputPath = args.output ? path16.resolve(args.output) : path16.join(root, ...DEFAULT_OUTPUT.split("/"));
+  if (!handoffLocation(root, outputPath)) {
+    console.error("handoff: --output \u5FC5\u987B\u4F4D\u4E8E <root>/.tmp/craft/ \u6216 <root>/.super-code/ \u4E0B");
     return 2;
   }
   const { content, generatedAt } = renderHandoff({ root, reason: args.reason, data });
@@ -674,16 +757,17 @@ function cmdGenerate(args) {
     console.error(`handoff: \u751F\u6210\u7ED3\u679C\u5185\u90E8\u6821\u9A8C\u5931\u8D25: ${check.errors.join("; ")}`);
     return 2;
   }
-  fs6.mkdirSync(path6.dirname(outputPath), { recursive: true });
-  fs6.writeFileSync(outputPath, content, "utf8");
+  safePath(root, outputPath);
+  fs19.mkdirSync(path16.dirname(outputPath), { recursive: true });
+  fs19.writeFileSync(outputPath, content, "utf8");
   writeIndex(root, {
     schema: SCHEMA,
-    path: path6.relative(root, outputPath).split(path6.sep).join("/"),
+    path: path16.relative(root, outputPath).split(path16.sep).join("/"),
     status: "active",
     generated_at: generatedAt,
     reason: args.reason
   });
-  const relative = path6.relative(root, outputPath).split(path6.sep).join("/");
+  const relative = path16.relative(root, outputPath).split(path16.sep).join("/");
   if (args.json) {
     emit({ ok: true, path: relative, generated_at: generatedAt, reason: args.reason, validation: check }, true);
   } else {
@@ -692,21 +776,21 @@ function cmdGenerate(args) {
   return 0;
 }
 function isWithin(target2, dir) {
-  const rel = path6.relative(dir, target2);
-  return rel !== ".." && !rel.startsWith(`..${path6.sep}`) && !path6.isAbsolute(rel);
+  const rel = path16.relative(dir, target2);
+  return rel !== ".." && !rel.startsWith(`..${path16.sep}`) && !path16.isAbsolute(rel);
 }
 function cmdValidate(args) {
-  const root = path6.resolve(args.root);
-  const inputPath = args.input ? path6.resolve(args.input) : indexFilePath(readIndex(root), root);
-  if (!fs6.existsSync(inputPath)) {
+  const root = path16.resolve(args.root);
+  const inputPath = args.input ? path16.resolve(args.input) : indexFilePath(readIndex(root), root);
+  if (!inputPath || !fs19.existsSync(inputPath)) {
     const result2 = { ok: false, path: inputPath, errors: ["\u4EA4\u63A5\u6587\u4EF6\u4E0D\u5B58\u5728"] };
     emit(result2, args.json);
     if (!args.json) console.error(`handoff: \u4EA4\u63A5\u6587\u4EF6\u4E0D\u5B58\u5728: ${inputPath}`);
     return 1;
   }
-  const content = fs6.readFileSync(inputPath, "utf8");
+  const content = fs19.readFileSync(inputPath, "utf8");
   const check = validateContent(content);
-  const result = { ok: check.ok, path: path6.relative(root, inputPath).split(path6.sep).join("/"), errors: check.errors };
+  const result = { ok: check.ok, path: path16.relative(root, inputPath).split(path16.sep).join("/"), errors: check.errors };
   if (args.json) {
     emit(result, true);
   } else if (check.ok) {
@@ -717,7 +801,7 @@ function cmdValidate(args) {
   return check.ok ? 0 : 1;
 }
 function cmdResume(args) {
-  const root = path6.resolve(args.root);
+  const root = path16.resolve(args.root);
   const active2 = readActiveHandoff(root);
   if (!active2) {
     emit(null, args.json);
@@ -732,7 +816,7 @@ function cmdResume(args) {
   const doneLines = done === PLACEHOLDER ? [] : done.split(/\r?\n/).filter((line) => /^\s*[-*]\s+/.test(line));
   const openCount = open === PLACEHOLDER ? 0 : open.split(/\r?\n/).filter((line) => /^\s*[-*]\s+/.test(line)).length;
   const resumePoint = String(nextLines[0] || "\u5F85\u5B9A").replace(/^\s*[-*]\s+/, "");
-  const relPath = path6.relative(root, active2.filePath).split(path6.sep).join("/");
+  const relPath = path16.relative(root, active2.filePath).split(path16.sep).join("/");
   const instruction = [
     `\u5148\u8BFB\u53D6 ${relPath} \u518D\u7EE7\u7EED\u5DE5\u4F5C\u3002`,
     `Goal: ${goal.replace(/\r?\n/g, " ")}`,
@@ -768,7 +852,7 @@ function sectionBody(content, heading) {
   return after.split(/^##\s+/m)[0].trim() || PLACEHOLDER;
 }
 function cmdClear(args) {
-  const root = path6.resolve(args.root);
+  const root = path16.resolve(args.root);
   const active2 = readActiveHandoff(root);
   if (!active2) {
     const result = { ok: false, errors: ["\u6CA1\u6709\u6D3B\u52A8\u4EA4\u63A5\u6E05\u5355\u53EF\u5F52\u6863"] };
@@ -778,15 +862,15 @@ function cmdClear(args) {
   }
   const generatedAt = active2.frontmatter.generated_at || (/* @__PURE__ */ new Date()).toISOString();
   const safeStamp = generatedAt.replace(/[^A-Za-z0-9._-]/g, "-");
-  const archivePath = path6.join(root, ...ARCHIVE_DIR.split("/"), `${safeStamp}.md`);
-  fs6.mkdirSync(path6.dirname(archivePath), { recursive: true });
-  fs6.writeFileSync(archivePath, active2.content, "utf8");
-  fs6.rmSync(path6.join(root, ...INDEX_PATH.split("/")), { force: true });
-  if (fs6.existsSync(path6.join(root, ...INDEX_PATH.split("/")))) {
+  const archivePath = path16.join(root, ...ARCHIVE_DIR.split("/"), `${safeStamp}.md`);
+  fs19.mkdirSync(path16.dirname(archivePath), { recursive: true });
+  fs19.writeFileSync(archivePath, active2.content, "utf8");
+  fs19.rmSync(path16.join(root, ...INDEX_PATH.split("/")), { force: true });
+  if (fs19.existsSync(path16.join(root, ...INDEX_PATH.split("/")))) {
     console.error("handoff: \u6E05\u9664\u7D22\u5F15\u5931\u8D25");
     return 2;
   }
-  const relative = path6.relative(root, archivePath).split(path6.sep).join("/");
+  const relative = path16.relative(root, archivePath).split(path16.sep).join("/");
   if (args.json) {
     emit({ ok: true, archived: relative }, true);
   } else {
@@ -797,7 +881,7 @@ function cmdClear(args) {
 function main(argv = process.argv.slice(2)) {
   let args;
   try {
-    args = parseArgs(argv);
+    args = parseArgs2(argv);
   } catch (err) {
     if (err instanceof UsageError) {
       console.error(`handoff: ${err.message}
@@ -835,20 +919,20 @@ function main(argv = process.argv.slice(2)) {
     return 2;
   }
 }
-var invokedDirectly = Boolean(process.argv[1]) && path6.resolve(process.argv[1]) === fileURLToPath(import.meta.url) && path6.basename(process.argv[1]) === "handoff.mjs";
+var invokedDirectly = Boolean(process.argv[1]) && path16.resolve(process.argv[1]) === fileURLToPath2(import.meta.url) && path16.basename(process.argv[1]) === "handoff.mjs";
 if (invokedDirectly) {
   process.exitCode = main();
 }
 
 // craft-super-code/scripts/lib/git-topology.mjs
 import { spawnSync as spawnSync4 } from "node:child_process";
-import fs7 from "node:fs";
-import os2 from "node:os";
-import path7 from "node:path";
+import fs20 from "node:fs";
+import os5 from "node:os";
+import path17 from "node:path";
 
 // ../craft-common/craft-common-base/dist/craft-config.js
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync as readFileSync2 } from "node:fs";
+import { join as join3 } from "node:path";
 function stripInlineComment(raw) {
   let quote = null;
   for (let i = 0; i < raw.length; i += 1) {
@@ -988,7 +1072,7 @@ function runGit(repoRoot, args, timeout = 5e3) {
 }
 function isRegularNonSymlinkFile(filePath) {
   try {
-    const st = fs7.lstatSync(filePath);
+    const st = fs20.lstatSync(filePath);
     return st.isFile() && !st.isSymbolicLink();
   } catch {
     return false;
@@ -1038,20 +1122,20 @@ function mergeWorkflows(baseFlows, overrideFlows, mainBranch, roles) {
   return merged;
 }
 function loadTopologyFromCraftContext(repoRoot, options = {}) {
-  const repoScope = `repo/${path7.basename(path7.resolve(repoRoot)).toLowerCase()}`;
-  const homeDir = options.homeDir ?? os2.homedir();
+  const repoScope = `repo/${path17.basename(path17.resolve(repoRoot)).toLowerCase()}`;
+  const homeDir = options.homeDir ?? os5.homedir();
   const roots = [
-    path7.join(homeDir, ".craft-context"),
-    path7.join(repoRoot, ".craft", "context", "team"),
-    path7.join(repoRoot, ".craft", "context", "local")
+    path17.join(homeDir, ".craft-context"),
+    path17.join(repoRoot, ".craft", "context", "team"),
+    path17.join(repoRoot, ".craft", "context", "local")
   ];
   const extracted = {};
   for (const dir of roots) {
-    const indexPath = path7.join(dir, "index.yaml");
+    const indexPath = path17.join(dir, "index.yaml");
     if (!isRegularNonSymlinkFile(indexPath)) continue;
     let raw = "";
     try {
-      raw = fs7.readFileSync(indexPath, "utf8");
+      raw = fs20.readFileSync(indexPath, "utf8");
     } catch {
       continue;
     }
@@ -1071,11 +1155,11 @@ function loadTopologyFromCraftContext(repoRoot, options = {}) {
       if (!hasTopoTag) continue;
       let combined = `${entry.summary || ""}`;
       if (typeof entry.file === "string" && entry.file) {
-        const notePath = path7.resolve(dir, entry.file);
+        const notePath = path17.resolve(dir, entry.file);
         if (isRegularNonSymlinkFile(notePath)) {
           try {
             combined += `
-${fs7.readFileSync(notePath, "utf8")}`;
+${fs20.readFileSync(notePath, "utf8")}`;
           } catch {
           }
         }
@@ -1097,7 +1181,7 @@ ${fs7.readFileSync(notePath, "utf8")}`;
 function readGitConfigLayer(filePath) {
   if (!isRegularNonSymlinkFile(filePath)) return null;
   try {
-    const parsed = parseSimpleYaml(fs7.readFileSync(filePath, "utf8"));
+    const parsed = parseSimpleYaml(fs20.readFileSync(filePath, "utf8"));
     if (parsed && typeof parsed === "object" && parsed.git && typeof parsed.git === "object" && !Array.isArray(parsed.git)) {
       return parsed.git;
     }
@@ -1107,7 +1191,7 @@ function readGitConfigLayer(filePath) {
   return null;
 }
 function loadGitTopologyConfig(repoRoot, options = {}) {
-  const absRoot = path7.resolve(repoRoot);
+  const absRoot = path17.resolve(repoRoot);
   const sources = [];
   const detected = detectMainBranch(absRoot);
   const protectedSet = /* @__PURE__ */ new Set(["main", "master", "test", "pre", "release"]);
@@ -1167,7 +1251,7 @@ function loadGitTopologyConfig(repoRoot, options = {}) {
   };
   applyLayer("craft-ctx", loadTopologyFromCraftContext(absRoot, options));
   const shared = (dir, file, label) => {
-    const config = readGitConfigLayer(path7.join(dir, file));
+    const config = readGitConfigLayer(path17.join(dir, file));
     if (!config) return;
     const layer = { branchRoles: config.branchRoles, workflows: /* @__PURE__ */ Object.create(null) };
     for (const [name, flow] of Object.entries(config.workflows ?? {})) {
@@ -1182,13 +1266,13 @@ function loadGitTopologyConfig(repoRoot, options = {}) {
   };
   const trees = runGit(absRoot, ["worktree", "list", "--porcelain", "-z"]);
   const primary = trees.stdout.split("\0")[0].replace(/^worktree /u, "");
-  if (primary && primary !== fs7.realpathSync(absRoot)) {
+  if (primary && primary !== fs20.realpathSync(absRoot)) {
     shared(primary, "craft-branches.yaml", "primary/craft-branches.yaml");
     shared(primary, ".craft/config.yaml", "primary/.craft/config.yaml");
   }
   shared(absRoot, "craft-branches.yaml", "craft-branches.yaml");
-  applyLayer(".craft/config.yaml", readGitConfigLayer(path7.join(absRoot, ".craft", "config.yaml")));
-  applyLayer(".craft/config.local.yaml", readGitConfigLayer(path7.join(absRoot, ".craft", "config.local.yaml")));
+  applyLayer(".craft/config.yaml", readGitConfigLayer(path17.join(absRoot, ".craft", "config.yaml")));
+  applyLayer(".craft/config.local.yaml", readGitConfigLayer(path17.join(absRoot, ".craft", "config.local.yaml")));
   const mainBranch = branchRoles.trunk?.branch ?? null;
   const named = Object.entries(branchRoles).filter(([role]) => role !== "trunk");
   const environments = named.map(([, row]) => row.branch);
@@ -1216,38 +1300,38 @@ function protectedBranch(config, branch) {
 }
 
 // craft-super-code/scripts/lib/continuity.mjs
-import path8 from "node:path";
-import fs8 from "node:fs";
-import { randomUUID as randomUUID2 } from "node:crypto";
+import path18 from "node:path";
+import fs21 from "node:fs";
+import { randomUUID as randomUUID3 } from "node:crypto";
 var now = () => (/* @__PURE__ */ new Date()).toISOString();
 var text = (value) => sensitive(String(value)) ? "[redacted]" : String(value || "").replace(/[\r\n\x00-\x1f]+/gu, " ").trim().slice(0, 320);
 var active = (tasks, branch) => tasks.find((t) => t.branch === branch && !t.archivedAt);
 var ownerKey = (owner) => owner ? digest(String(owner)).slice(0, 24) : null;
 var occupied = (task, owner) => task?.lease && Date.parse(task.lease.until) > Date.now() && task.lease.key !== ownerKey(owner);
 var branchOf = (root) => git(root, "branch", "--show-current");
-var common = (root) => fs8.realpathSync(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
+var common = (root) => fs21.realpathSync(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
 var storePath = (root, write) => directory(common(root), "craft", write);
 function load(dir) {
-  const file = path8.join(dir, "worktrees.json");
-  const stat = fs8.lstatSync(file, { throwIfNoEntry: false });
-  if (!stat) return [];
-  if (!stat.isFile()) throw Error("Unsafe registry");
-  const data = JSON.parse(fs8.readFileSync(file, "utf8"));
+  const file = path18.join(dir, "worktrees.json");
+  const stat3 = fs21.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat3) return [];
+  if (!stat3.isFile()) throw Error("Unsafe registry");
+  const data = JSON.parse(fs21.readFileSync(file, "utf8"));
   if (data.version !== 1 || !Array.isArray(data.tasks)) throw Error("Unsupported registry");
   return data.tasks;
 }
 function transaction(root, fn) {
   const dir = storePath(root, true);
-  const lock = path8.join(dir, "writer.lock");
-  fs8.writeFileSync(lock, String(process.pid), { flag: "wx", mode: 384 });
+  const lock = path18.join(dir, "writer.lock");
+  fs21.writeFileSync(lock, String(process.pid), { flag: "wx", mode: 384 });
   try {
     const tasks = load(dir);
-    const save = () => atomic(path8.join(dir, "worktrees.json"), JSON.stringify({ version: 1, tasks }));
+    const save = () => atomic(path18.join(dir, "worktrees.json"), JSON.stringify({ version: 1, tasks }));
     const value = fn(tasks, dir, save);
     save();
     return value;
   } finally {
-    fs8.unlinkSync(lock);
+    fs21.unlinkSync(lock);
   }
 }
 function event(task, kind) {
@@ -1265,7 +1349,7 @@ function event(task, kind) {
 }
 function fresh(root, branch, worktreePath, opts) {
   const head = git(root, "rev-parse", "--verify", `refs/heads/${branch}`);
-  const taskId = `task-${randomUUID2().slice(0, 12)}`;
+  const taskId = `task-${randomUUID3().slice(0, 12)}`;
   return {
     taskId,
     branch,
@@ -1290,7 +1374,7 @@ function update(task, opts) {
 }
 function verifyPath(root, task) {
   const wt = task.worktreePath;
-  if (!wt || !fs8.existsSync(wt) || common(root) !== common(wt) || branchOf(wt) !== task.branch || fs8.realpathSync(wt) !== fs8.realpathSync(git(wt, "rev-parse", "--show-toplevel"))) throw Error("Worktree missing or branch changed; use doctor");
+  if (!wt || !fs21.existsSync(wt) || common(root) !== common(wt) || branchOf(wt) !== task.branch || fs21.realpathSync(wt) !== fs21.realpathSync(git(wt, "rev-parse", "--show-toplevel"))) throw Error("Worktree missing or branch changed; use doctor");
   return wt;
 }
 function observe(root, task) {
@@ -1299,10 +1383,10 @@ function observe(root, task) {
   task.lastCommitAt = git(wt, "log", "-1", "--format=%cI");
   task.dirtyCount = git(wt, "status", "--porcelain", "--untracked-files=all", "-z").split("\0").filter(Boolean).length;
   const read = (name) => {
-    const file = path8.join(wt, ".craft", "tmp", `${name}.json`);
+    const file = path18.join(wt, ".craft", "tmp", `${name}.json`);
     try {
-      if (fs8.realpathSync(file) !== path8.join(fs8.realpathSync(wt), ".craft", "tmp", `${name}.json`) || fs8.statSync(file).size > 512 * 1024) return {};
-      return JSON.parse(fs8.readFileSync(file, "utf8")) ?? {};
+      if (fs21.realpathSync(file) !== path18.join(fs21.realpathSync(wt), ".craft", "tmp", `${name}.json`) || fs21.statSync(file).size > 512 * 1024) return {};
+      return JSON.parse(fs21.readFileSync(file, "utf8")) ?? {};
     } catch {
       return {};
     }
@@ -1339,16 +1423,16 @@ function ownerFor(input, env = process.env) {
   return env.SC_SESSION_ID || input?.session_id || input?.sessionId || input?.conversationId;
 }
 function hookTask(root, input, kind, env = process.env, protectedBranches = []) {
-  if (env.SC_CONTINUITY === "off" || !fs8.existsSync(path8.join(root, ".git"))) return;
+  if (env.SC_CONTINUITY === "off" || !fs21.existsSync(path18.join(root, ".git"))) return;
   const branch = branchOf(root);
   if (!branch || protectedBranches.includes(branch)) return;
   if (protectedBranch(loadGitTopologyConfig(root), branch)) return;
   const owner = ownerFor(input, env);
   return transaction(root, (tasks, dir) => {
-    const task = active(tasks, branch) ?? fresh(root, branch, fs8.realpathSync(root), {});
-    if (task.worktreePath !== fs8.realpathSync(root)) {
-      if (fs8.existsSync(task.worktreePath)) throw Error("Worktree path changed; check doctor");
-      task.worktreePath = fs8.realpathSync(root);
+    const task = active(tasks, branch) ?? fresh(root, branch, fs21.realpathSync(root), {});
+    if (task.worktreePath !== fs21.realpathSync(root)) {
+      if (fs21.existsSync(task.worktreePath)) throw Error("Worktree path changed; check doctor");
+      task.worktreePath = fs21.realpathSync(root);
     }
     const host = env.CODEX_HOME ? "codex" : "cli";
     update(task, { owner, host: input?.hookEventName ? "antigravity" : host });
@@ -1362,7 +1446,7 @@ function hookTask(root, input, kind, env = process.env, protectedBranches = []) 
 }
 
 // craft-super-code/hooks/pre-compact.mjs
-import { existsSync as existsSync2, readFileSync as readFileSync2, writeSync } from "node:fs";
+import { existsSync as existsSync2, readFileSync as readFileSync3, writeSync } from "node:fs";
 import { resolve } from "node:path";
 function log(message) {
   try {
@@ -1383,7 +1467,7 @@ async function readInput(argv) {
   if (arg) {
     try {
       if (arg.startsWith("{")) return JSON.parse(arg);
-      if (existsSync2(arg)) return JSON.parse(readFileSync2(arg, "utf8"));
+      if (existsSync2(arg)) return JSON.parse(readFileSync3(arg, "utf8"));
     } catch {
     }
   }

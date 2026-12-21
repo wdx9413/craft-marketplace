@@ -1,6 +1,8 @@
-# Craft Marketplace 0.36.0
+# Craft Marketplace 0.37.0
 
-[查看上一版的命令、保护边界和迁移回退步骤](docs/v035.md)
+[Super Code 交付流程与验收](plugins/craft-super-code/skills/craft-super-code/references/lifecycle.md)涵盖需求清单对照、分项交付、可配置的增量单测覆盖率、独立评审和 QA。受保护 CI 可另行校验修复前后的断言和双签名。
+
+[历史安装与回退说明](docs/v035.md)
 
 团队可以在每个仓库根目录提交 [craft-branches.yaml](plugins/craft-super-code/skills/craft-super-code/references/branch-roles.md)，分别记录主干、测试、预发等角色、分支名、用途和依据。在目标仓库运行 `node <plugin_root>/bin/craft-worktree.mjs topology --json` 核对来源和保护范围。未声明的测试、预发环境不会自动加入推广流程。合并、推送和部署仍需单独授权。
 

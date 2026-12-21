@@ -18,7 +18,7 @@
 
 ## 3. 固化验收量具与拦截重修
 - **静态检查与测试**：代码改动必跑类型检查、lint 与相关测试（`craft-verify.mjs [--anti-gaming]`）。
-- **增量覆盖率双 100%**：新增或修改的可执行行与分支覆盖率均须达 **100%**，用 `craft-coverage.mjs --coverage <lcov|cobertura|jacoco> --base HEAD [--include-untracked]` 校验并报告实际覆盖数与总数（生成代码、配置、纯样式、纯转发胶水可排除并说明理由）。
+- **增量单元测试覆盖率**：新增或修改的可执行行、分支分别达到任务阈值，默认各 100%，用 `craft-coverage.mjs --coverage <lcov|cobertura|jacoco> --base HEAD [--include-untracked]` 校验并报告实际覆盖数与总数（生成代码、配置、纯样式、纯转发胶水可排除并说明理由）。
 - **拦截后重修**：`stop-gate` 会在验证未通过或增量覆盖率未达标时自动拦截结单并要求重修；若触发 3-strike 熔断（exit 3）则停止盲改，向用户输出 3 点诊断。
 - 宿主负责压缩。按提醒自动准备交接，用户选择换会话后才启动。
 

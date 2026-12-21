@@ -3858,7 +3858,7 @@ var CraftContextStore = class {
   /**
    * Distill candidate lessons from:
    *   1. `.craft/tmp/ctx-drafts.jsonl` (verify FAIL->PASS drafts & user corrections)
-   *   2. `.scratch/super-code-handoff/handoff.md` (BOTH `## Decided` AND `## Decisions` — Breakpoint 1 fix!)
+   *   2. `.tmp/craft/super-code-handoff/handoff.md` (BOTH `## Decided` AND `## Decisions` — Breakpoint 1 fix!)
    *   3. `.craft/tmp/diagnose-ledger.json` (confirmed root causes)
    *   4. `.craft/tmp/ctx-corrections.jsonl` (user correction drafts)
    * Assigns deterministic stable `candidateId`, deduplicates across repeated runs via event cursor,
@@ -3908,6 +3908,9 @@ var CraftContextStore = class {
     }
     return { capture, direct, derived, optimization: this.usageTrial(taskId) };
   }
+  handoffPath() {
+    return path5.join(this.repoRoot, ".tmp", "craft", "super-code-handoff", "handoff.md");
+  }
   capturePending(taskId) {
     if (process.env.CRAFT_CTX_AUTO_LEARN === "off") return "disabled";
     const dir = path5.join(this.repoRoot, ".craft", "tmp");
@@ -3917,7 +3920,7 @@ var CraftContextStore = class {
       path5.join(target, "diagnose-ledger.json"),
       path5.join(dir, "ctx-drafts.jsonl"),
       path5.join(dir, "ctx-corrections.jsonl"),
-      path5.join(this.repoRoot, ".scratch", "super-code-handoff", "handoff.md")
+      this.handoffPath()
     ];
     if (taskId) inputs.push(path5.join(target, "verify-last.json"));
     const files = inputs.map((file) => fs5.lstatSync(file, { throwIfNoEntry: false }));
@@ -4044,19 +4047,21 @@ var CraftContextStore = class {
       const safeSummary = sanitizeNoteText(draft.headline).replace(/"/gu, "'").trim().slice(0, 100);
       if (!safeSummary) continue;
       const isCorrection = draft.source === "user_correction";
-      const source = isCorrection ? "user_correction" : "verify_draft";
+      const retrospective = draft.source === "retrospective";
+      const origin = isCorrection ? "user_correction" : "verify_draft";
+      const source = retrospective ? "retrospective" : origin;
       const keySeed = `${source}|${draft.errorType.toLowerCase()}|${safeSummary.toLowerCase()}`;
       const candidateId = makeShortId("cand", keySeed);
       const evidenceId = draft.evidenceId ?? makeShortId("ev", `${source}|${draft.file}|${draft.command}|${draft.at}|${safeSummary}`);
       const fp = hashNormalizedText(`${source}|${draft.taskId ?? ""}|${evidenceId}|${safeSummary}`);
-      const hasVerifyEvidence = Boolean(draft.command || draft.evidenceId || draft.strikes >= 1);
+      const initialTrust = draft.command || draft.evidenceId || draft.strikes >= 1 ? "trial" : "draft";
       upsertCandidate(
         {
           candidateId,
           source,
           member: isCorrection ? "memory" : "experience",
           concept: isCorrection ? "preference" : "procedure",
-          trustState: isCorrection ? "candidate" : hasVerifyEvidence ? "trial" : "draft",
+          trustState: isCorrection || retrospective ? "candidate" : initialTrust,
           summary: safeSummary,
           conclusion: safeSummary,
           boundary: draft.file || repoScope,
@@ -4066,11 +4071,11 @@ var CraftContextStore = class {
           scopeTag: repoScope,
           tags: [draft.errorType],
           scenarioKey: draft.errorType,
-          ...draft.file && draft.file !== "unknown" ? { targetPath: draft.file } : {},
+          ...!retrospective && draft.file && draft.file !== "unknown" ? { targetPath: draft.file } : {},
           evidenceRefs: [{
             evidenceId,
             ...draft.taskId ? { taskId: draft.taskId } : {},
-            kind: isCorrection ? "user_confirmed" : "fail_to_pass",
+            ...retrospective ? {} : { kind: isCorrection ? "user_confirmed" : "fail_to_pass" },
             summary: draft.command || "verify recovery",
             recordedAt: draft.at || nowIso
           }],
@@ -4080,7 +4085,7 @@ var CraftContextStore = class {
         fp
       );
     }
-    const handoffPath = path5.join(this.repoRoot, ".scratch", "super-code-handoff", "handoff.md");
+    const handoffPath = this.handoffPath();
     const handoffs = this.archivedDecisions(selectedTask);
     const archiveIds = new Set(handoffs.map((h) => h.taskId));
     if (fs5.existsSync(handoffPath)) handoffs.push({ raw: fs5.readFileSync(handoffPath, "utf8") });

@@ -5,6 +5,20 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+function prepareDelivery(delivery) {
+  const phases = [
+    ['requirements', ['订单接口返回可观察的结果', '保留当前项目结构', '检查状态条件和正常路径']],
+    ['design', ['沿用现有接口调用路径', '只修改受影响的订单逻辑', '回退后重新验证调用链']],
+    ['outcomes', ['订单查询的单个结果', '复验订单接口的关联测试']],
+  ];
+  for (const [name, evidence] of phases) {
+    const { action, stage } = delivery('advance');
+    assert.equal(action, name);
+    const data = { stage: name, binding: stage.binding, result: 'pass', evidence };
+    delivery('stage', '--data', JSON.stringify(data));
+  }
+}
+
 test('shipped packages resolve team roles, route privately and distinguish probe contexts', (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'craft-roles-'));
   const cwd = path.join(home, 'repository');
@@ -48,6 +62,7 @@ test('shipped packages resolve team roles, route privately and distinguish probe
     'commit', '--allow-empty', '-qm', 'start'], { cwd, env });
   env.CODEX_THREAD_ID = event.session_id;
   env.SC_TASK_ID = 'checkout';
+  env.SC_SESSION_ID = event.session_id;
   env.CRAFT_TRACE_DIR = path.join(cwd, '.craft/tmp/events');
   const delivery = (...args) => run(sc, 'craft-delivery.mjs', {}, ...args, '--json');
   assert.equal(delivery('session').status, 'unknown');
@@ -56,6 +71,7 @@ test('shipped packages resolve team roles, route privately and distinguish probe
   run(sc, 'craft-classify.mjs', {}, '--gate', 'plan', '--approve-plan', '--task-id', env.SC_TASK_ID,
     '--mode', 'manual', '--files', 'craft-branches.yaml,calc.ts,calc.test.ts',
     '--acceptance', 'orders', '--plan-summary', '修复接口', '--json');
+  prepareDelivery(delivery);
   fs.writeFileSync(path.join(cwd, 'calc.ts'), 'function calculate() {return 1;}');
   fs.writeFileSync(path.join(cwd, 'calc.test.ts'), 'calculate();');
   const context = run(sc, 'context-monitor.mjs', event).hookSpecificOutput.additionalContext;
@@ -106,6 +122,7 @@ test('approved delivery identifies affected tests and reuses unchanged evidence'
   run('classify', '--mode', 'manual', '--gate', 'plan', '--approve-plan',
     '--files', 'orders.ts,orders.test.ts,package.json', '--acceptance', 'validate',
     '--plan-summary', '修复接口代码并验证测试');
+  prepareDelivery((...args) => run('delivery', ...args));
   write('orders.ts', `export function order() {
   let status = "OPEN";
   if (status === "OPEN") {
@@ -114,6 +131,10 @@ test('approved delivery identifies affected tests and reuses unchanged evidence'
   return status;
 }
 `);
+  const pending = run('delivery', 'advance');
+  assert.equal(pending.action, 'implement');
+  assert.deepEqual(pending.missing, ['package.json']);
+  write('package.json', JSON.stringify({ type: 'module', scripts: { test: 'PRIVATE_MARKER' } }));
   const first = run('delivery', 'run');
   assert.equal(first.action, 'map');
   const { selected } = first.analysis.event;
