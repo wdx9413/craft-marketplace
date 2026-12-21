@@ -4887,6 +4887,23 @@ var EMAIL_LOCAL_MAX2 = 64;
 var MAX_SCAN_CHARS2 = 8 * 1024 * 1024;
 var PHONE2 = String.raw`(?<![0-9A-Za-z])(?:\+?86[ .-]?)?1[3-9]\d(?:\d{8}|[ .-]\d{4}[ .-]\d{4})(?![0-9A-Za-z]|\.\d)`;
 var EMAIL2 = String.raw`(?<![A-Z0-9._%+-])[A-Z0-9][A-Z0-9._%+-]{0,${EMAIL_LOCAL_MAX2}}@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}(?![A-Z0-9.-])`;
+var SSH_SCHEME = /(?:^|[^A-Za-z0-9+.-])(?:git\+)?ssh:\/\/$/i;
+var OTHER_SCHEME = /(?::\/\/|mailto:)$/i;
+var GIT_SSH_URL_PATH = /^(?::\d{1,5})?\/~?[A-Za-z0-9._+-]+(?:\/[A-Za-z0-9._+-]+)*(?![A-Za-z0-9_/@+-]|\.[A-Za-z0-9_/@+-])/;
+var GIT_SSH_URL_DOTGIT_PATH = /^(?::\d{1,5})?\/~?[A-Za-z0-9._+-]+(?:\/[A-Za-z0-9._+-]+)*\.git(?![A-Za-z0-9_/@+-]|\.[A-Za-z0-9_/@+-])/i;
+var GIT_SCP_PATH = /^:\/?~?[A-Za-z0-9._+-]+(?:(?:\/[A-Za-z0-9._+-]+)+(?![A-Za-z0-9_/@+-]|\.[A-Za-z0-9_/@+-])|\.git(?![A-Za-z0-9_/@+-]|\.[A-Za-z0-9_/@+-]))/i;
+var GIT_SCP_DOTGIT_PATH = /^:\/?~?[A-Za-z0-9._+-]+(?:\/[A-Za-z0-9._+-]+)*\.git(?![A-Za-z0-9_/@+-]|\.[A-Za-z0-9_/@+-])/i;
+function isGitSshAddress(subject, start, end) {
+  const local2 = subject.slice(start, subject.indexOf("@", start)).toLowerCase();
+  const prefix = subject.slice(Math.max(0, start - 11), start);
+  const after = subject.slice(end, end + 512);
+  if (SSH_SCHEME.test(prefix)) {
+    return (local2 === "git" ? GIT_SSH_URL_PATH : GIT_SSH_URL_DOTGIT_PATH).test(after);
+  }
+  if (OTHER_SCHEME.test(prefix))
+    return false;
+  return (local2 === "git" ? GIT_SCP_PATH : GIT_SCP_DOTGIT_PATH).test(after);
+}
 var EXTENDED_RULES2 = [
   { name: "phone", pattern: PHONE2 },
   { name: "identity", pattern: String.raw`(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)`, enabled: false },
@@ -4981,6 +4998,8 @@ var Sanitizer2 = class {
       const candidate = subject.slice(match2.start, match2.end);
       if (match2.name === "email" && !/^[^@]+@[^@]+$/.test(candidate))
         throw new Error("Invalid email rule match");
+      if (match2.name === "email" && isGitSshAddress(subject, match2.start, match2.end))
+        continue;
       if (match2.name !== "email" && this.bypass?.(match2.name, value))
         continue;
       const replacement2 = match2.name === "email" ? `${candidate[0]}*@${candidate.slice(candidate.indexOf("@") + 1)}` : this.token(match2.name, value);

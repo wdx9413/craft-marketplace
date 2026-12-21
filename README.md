@@ -1,4 +1,4 @@
-# Craft Marketplace 0.38.0
+# Craft Marketplace 0.38.1
 
 [Super Code 交付流程与验收](plugins/craft-super-code/skills/craft-super-code/references/lifecycle.md)涵盖需求清单对照、分项交付、可配置的增量单测覆盖率、独立评审和 QA。受保护 CI 可另行校验修复前后的断言和双签名。
 
