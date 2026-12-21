@@ -244,10 +244,10 @@ function stripCCommentsPreservingLines(content) {
   }
   return out.join("");
 }
-function lineNumberAt(text, index) {
+function lineNumberAt(text2, index) {
   let line = 1;
   for (let i = 0; i < index; i += 1) {
-    if (text[i] === "\n") line += 1;
+    if (text2[i] === "\n") line += 1;
   }
   return line;
 }
@@ -576,10 +576,10 @@ function locate(frame, repos) {
   if (!repo || !source || !Number.isSafeInteger(source.line)) return null;
   const entry = repo.files.get(source.path);
   if (!entry) return null;
-  const text = git(repo.root, ["cat-file", "blob", entry.blob], 131072);
-  const lines = text.split("\n");
+  const text2 = git(repo.root, ["cat-file", "blob", entry.blob], 131072);
+  const lines = text2.split("\n");
   if (lines.some((line) => line.length > 4096)) return null;
-  const parsed = parseSourceStructure(entry.file, text);
+  const parsed = parseSourceStructure(entry.file, text2);
   const symbols = parsed.symbols.filter((symbol) => symbol.startLine <= source.line && source.line <= symbol.endLine);
   if (!symbols.length) return null;
   return {
@@ -1000,7 +1000,7 @@ function repositoryFiles(root, _query = "", runGit = git2, includeManifests = fa
 }
 
 // craft-codebase/contracts.ts
-function fields(file, text, load) {
+function fields(file, text2, load) {
   const result = /* @__PURE__ */ new Map();
   const add = (owner, name, type, required) => {
     const id = owner + "." + name;
@@ -1008,16 +1008,16 @@ function fields(file, text, load) {
     result.set(id, { name, type, required });
   };
   if (file.endsWith(".json")) {
-    const doc = JSON.parse(text);
+    const doc = JSON.parse(text2);
     const schemas = doc.components?.schemas ?? doc.definitions ?? doc.$defs ?? { root: doc };
     const documents = /* @__PURE__ */ new Map([[file, doc]]);
     let budget = 5e3;
-    const resolve2 = (schema, source = file, depth = 0) => {
+    const resolve3 = (schema, source = file, depth = 0) => {
       if (--budget < 0 || depth > 24 || schema.oneOf || schema.anyOf) throw Error("Unsupported or cyclic schema");
       if (schema.$ref) {
-        const [relative, pointer] = schema.$ref.split("#");
-        if (!/^\/(?:[\w.-]+\/)*[\w.-]+$/u.test(pointer || "") || !/^[\w./-]*$/u.test(relative) || relative.startsWith("/") || relative.split("/").includes("..")) throw Error("Unsafe reference");
-        const target = relative ? posix.join(posix.dirname(source), relative) : source;
+        const [relative2, pointer] = schema.$ref.split("#");
+        if (!/^\/(?:[\w.-]+\/)*[\w.-]+$/u.test(pointer || "") || !/^[\w./-]*$/u.test(relative2) || relative2.startsWith("/") || relative2.split("/").includes("..")) throw Error("Unsafe reference");
+        const target = relative2 ? posix.join(posix.dirname(source), relative2) : source;
         if (!documents.has(target)) {
           if (documents.size >= 16) throw Error("Reference budget exceeded");
           documents.set(target, JSON.parse(load(target)));
@@ -1027,13 +1027,13 @@ function fields(file, text, load) {
           if (!Object.hasOwn(value, key)) throw Error("Missing reference");
           value = value[key];
         }
-        return resolve2(value, target, depth + 1);
+        return resolve3(value, target, depth + 1);
       }
       if (schema.allOf) {
         const properties = /* @__PURE__ */ Object.create(null);
         const required = /* @__PURE__ */ new Set();
         for (const part of [...schema.allOf, { properties: schema.properties, required: schema.required }]) {
-          const item = resolve2(part, source, depth + 1);
+          const item = resolve3(part, source, depth + 1);
           for (const name of item.required ?? []) required.add(name);
           for (const [name, value] of Object.entries(item.properties ?? {})) {
             if (name in properties) throw Error("Overlapping composition");
@@ -1042,11 +1042,11 @@ function fields(file, text, load) {
         }
         return { properties, required: [...required] };
       }
-      if (schema.type === "array") return { ...schema, items: resolve2(schema.items, source, depth + 1) };
+      if (schema.type === "array") return { ...schema, items: resolve3(schema.items, source, depth + 1) };
       if (!schema.properties) return schema;
       return {
         ...schema,
-        properties: Object.fromEntries(Object.entries(schema.properties).map(([name, value]) => [name, resolve2(value, source, depth + 1)]))
+        properties: Object.fromEntries(Object.entries(schema.properties).map(([name, value]) => [name, resolve3(value, source, depth + 1)]))
       };
     };
     const visit = (owner, schema) => {
@@ -1060,10 +1060,10 @@ function fields(file, text, load) {
         if (item.properties) visit(owner + "." + name + (array ? "[]" : ""), item);
       }
     };
-    for (const [key, schema] of Object.entries(schemas)) visit(key, resolve2(schema));
-    if ((doc.definitions || doc.$defs) && doc.properties) visit("root", resolve2(doc));
+    for (const [key, schema] of Object.entries(schemas)) visit(key, resolve3(schema));
+    if ((doc.definitions || doc.$defs) && doc.properties) visit("root", resolve3(doc));
   } else {
-    const source = text.replace(/\/\*[\s\S]*?\*\/|(?:\/\/|#|--).*$/gm, "");
+    const source = text2.replace(/\/\*[\s\S]*?\*\/|(?:\/\/|#|--).*$/gm, "");
     for (const [, owner, body] of source.matchAll(/\bmessage\s+(\w+)\s*\{([^{}]*)\}/g)) {
       for (const [, label, type, name, tag] of body.matchAll(/(?:(required|repeated|optional)\s+)?([\w.]+)\s+(\w+)\s*=\s*(\d+)/g)) {
         add(owner, name, [label === "repeated", type, tag].join("/"), label === "required");
@@ -1193,6 +1193,58 @@ function compareContract(root, file, base, peers, limit = 50) {
   }
 }
 
+// ../craft-common/craft-common-base/dist/context-assets.js
+import { realpathSync as realpathSync2, existsSync as existsSync3 } from "node:fs";
+import { resolve as resolve2, relative, isAbsolute as isAbsolute2, dirname, join as join3, sep } from "node:path";
+
+// ../craft-common/craft-common-base/dist/digest.js
+import { createHash as createHash4 } from "node:crypto";
+
+// ../craft-common/craft-common-base/dist/scope-policy.js
+var COGNITIVE_SCOPE_KINDS = ["user", "project", "workspace", "task", "session", "team", "organization", "global"];
+
+// ../craft-common/craft-common-base/dist/validation.js
+var SCOPE_KINDS = new Set(COGNITIVE_SCOPE_KINDS);
+
+// ../craft-common/craft-common-base/dist/context-assets.js
+function knowledgeEntries(root, targets, locations = []) {
+  const base = realpathSync2(root);
+  const dirs = /* @__PURE__ */ new Set(["."]);
+  for (const target of targets.slice(0, 100)) {
+    const rel = relative(base, resolve2(base, target));
+    if (rel.startsWith("..") || isAbsolute2(rel))
+      continue;
+    let dir = rel;
+    while (dir && dir !== ".") {
+      dirs.add(dir);
+      dir = dirname(dir);
+    }
+  }
+  const candidates = /* @__PURE__ */ new Set();
+  for (const file of ["AGENTS.md", "README.md"])
+    for (const dir of dirs)
+      candidates.add(join3(dir, file));
+  for (const doc of locations.length ? locations : [
+    "docs/domain",
+    "docs/architecture",
+    "docs/decisions",
+    "docs/adr",
+    "docs/contracts",
+    "docs/requirements",
+    "docs/testing",
+    "docs/runbooks"
+  ])
+    candidates.add(doc);
+  const found = [];
+  for (const candidate of candidates) {
+    const full = resolve2(base, candidate);
+    if (!full.startsWith(base + sep) || !existsSync3(full) || realpathSync2(full) !== full)
+      continue;
+    found.push(candidate);
+  }
+  return found;
+}
+
 // craft-codebase/profile.ts
 import { posix as posix2 } from "node:path";
 import { execFileSync as execFileSync5 } from "node:child_process";
@@ -1231,11 +1283,11 @@ function inspectProject(root, command, target, limit = 50) {
     if (/(?:^|\/)(?:main|index|app|server|cli|__main__)\./i.test(file.path)) entries.push(file.path);
     if (command !== "field" || matches.length > limit) continue;
     let line = 0;
-    for (const text of file.content.split("\n")) {
+    for (const text2 of file.content.split("\n")) {
       line++;
-      const match = pattern.exec(text);
+      const match = pattern.exec(text2);
       if (!match) continue;
-      const tail = text.slice(match.index + target.length);
+      const tail = text2.slice(match.index + target.length);
       let kind = "reference";
       if (/^\s*=(?!=|>)/.test(tail)) kind = "possible-write";
       else if (/^\s*\??:/.test(tail)) kind = "possible-definition";
@@ -1255,6 +1307,7 @@ function inspectProject(root, command, target, limit = 50) {
   if (command === "field" || command === "contracts") return { ...coverage, candidates: candidates.slice(0, limit) };
   return {
     ...coverage,
+    knowledge: knowledgeEntries(root, target ? [target] : [...modules.keys()].slice(0, limit)),
     manifests,
     languages: Object.fromEntries(languages),
     modules: Object.fromEntries(modules),
@@ -1301,8 +1354,8 @@ import path7 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // ../craft-common/craft-common-base/dist/craft-config.js
-import { existsSync as existsSync3, readFileSync as readFileSync2 } from "node:fs";
-import { join as join3 } from "node:path";
+import { existsSync as existsSync4, readFileSync as readFileSync2 } from "node:fs";
+import { join as join4 } from "node:path";
 function stripInlineComment(raw) {
   let quote = null;
   for (let i = 0; i < raw.length; i += 1) {
@@ -1371,8 +1424,8 @@ function parseScalar(raw) {
   }
   return trimmed;
 }
-function parseSimpleYaml(text) {
-  const lines = text.replace(/\r\n/gu, "\n").split("\n").map(stripInlineComment).filter((line) => line.trim().length > 0 && !line.trim().startsWith("#"));
+function parseSimpleYaml(text2) {
+  const lines = text2.replace(/\r\n/gu, "\n").split("\n").map(stripInlineComment).filter((line) => line.trim().length > 0 && !line.trim().startsWith("#"));
   const root = {};
   const stack = [
     { indent: -1, container: root }
@@ -1498,8 +1551,8 @@ function normalizeConfig(raw, sourcePath) {
 var CONFIG_CANDIDATES = [".craft/config.yaml", ".craft/config.yml", ".craft/config.json"];
 function loadCraftConfig(repoRoot) {
   for (const rel of CONFIG_CANDIDATES) {
-    const full = join3(repoRoot, rel);
-    if (!existsSync3(full))
+    const full = join4(repoRoot, rel);
+    if (!existsSync4(full))
       continue;
     const rawText = readFileSync2(full, "utf8");
     const parsed = rel.endsWith(".json") ? JSON.parse(rawText) : parseSimpleYaml(rawText);
@@ -1509,12 +1562,12 @@ function loadCraftConfig(repoRoot) {
 }
 
 // ../craft-common/craft-common-base/dist/task-signals.js
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 import fs from "node:fs";
 import path2 from "node:path";
 function taskHash(root, taskId, group) {
   const scope = group?.trim() ? ["group", group, taskId] : [path2.resolve(root), taskId];
-  return createHash4("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+  return createHash5("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
@@ -1616,8 +1669,8 @@ function recordTrace(input, options = {}) {
 }
 
 // craft-codebase/behavior-index.ts
-import { createHash as createHash5 } from "node:crypto";
-var hash = (text) => createHash5("sha256").update(text).digest("hex");
+import { createHash as createHash6 } from "node:crypto";
+var hash = (text2) => createHash6("sha256").update(text2).digest("hex");
 var links = [
   ["implements", /\b(?:implements|extends)\s+([\w$]+)/u],
   ["injection", /\b(?:Autowired|Inject|Resource)\s+(?:(?:private|protected|public|final)\s+)*([\w$]+)/u],
@@ -1653,9 +1706,9 @@ function extract(file) {
       break;
     }
     const line = lines[i].trim();
-    const text = /^@(Autowired|Inject|Resource)$/u.test(line) ? `${line} ${lines[i + 1]}` : line;
+    const text2 = /^@(Autowired|Inject|Resource)$/u.test(line) ? `${line} ${lines[i + 1]}` : line;
     for (const [kind, pattern] of links) {
-      const match = pattern.exec(text);
+      const match = pattern.exec(text2);
       if (match) relations.push({ line: i + 1, target: match[1] ?? "", kind });
     }
   }
@@ -1776,9 +1829,9 @@ function parameterHops(files, byName, calls, limit) {
     const header = source[site.start - 1];
     const bodyStart = header.indexOf(")", header.indexOf(`${name}(`)) + 1;
     for (let i = site.start - 1; i < Math.min(site.end, site.start + 512); i++) {
-      const text = source[i].slice(i === site.start - 1 ? bodyStart : 0).trim();
-      if (/^(?:\/\/|#|\/\*|\*)/u.test(text)) continue;
-      for (const match of text.matchAll(/([\w$]+)\s*\(([^()]*)\)/gu)) {
+      const text2 = source[i].slice(i === site.start - 1 ? bodyStart : 0).trim();
+      if (/^(?:\/\/|#|\/\*|\*)/u.test(text2)) continue;
+      for (const match of text2.matchAll(/([\w$]+)\s*\(([^()]*)\)/gu)) {
         const args = match[2].split(",");
         for (const [index, arg] of args.entries()) {
           if (!aliases.has(arg.trim())) continue;
@@ -1803,7 +1856,7 @@ function parameterHops(files, byName, calls, limit) {
         truncated = true;
         break;
       }
-      const assign = localAssignment.exec(text);
+      const assign = localAssignment.exec(text2);
       if (assign) {
         const rhs = assign[2].replace(/;$/u, "").trim();
         if (aliases.has(rhs)) aliases.add(assign[1]);
@@ -1954,7 +2007,7 @@ function behavior(db, root, mode, target, limit = 50) {
 
 // craft-codebase/structural-index.ts
 import { execFileSync as execFileSync6 } from "node:child_process";
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 import fs3 from "node:fs";
 import path4 from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -2036,8 +2089,8 @@ function normalizePosixPath(p) {
 function readGoModuleName(repoRoot) {
   const goModPath = path4.join(repoRoot, "go.mod");
   if (!fs3.existsSync(goModPath)) return null;
-  const text = fs3.readFileSync(goModPath, "utf8");
-  const m = text.match(/^\s*module\s+(\S+)/mu);
+  const text2 = fs3.readFileSync(goModPath, "utf8");
+  const m = text2.match(/^\s*module\s+(\S+)/mu);
   return m ? m[1] : null;
 }
 function resolveImportTargets(fromRelPath, target, kind, repoFiles, goModule = null) {
@@ -2300,7 +2353,7 @@ var StructuralCodebaseIndex = class {
           continue;
         }
         const content = fs3.readFileSync(full, "utf8");
-        const sha = createHash6("sha256").update(content, "utf8").digest("hex");
+        const sha = createHash7("sha256").update(content, "utf8").digest("hex");
         const language = detectLanguage(rel);
         if (existing && existing.imports_indexed === 1 && existing.sha256 === sha) {
           upsertFile.run(rel, language, st.mtimeMs, st.size, sha);
@@ -2759,8 +2812,8 @@ var LspRpcError = class extends Error {
     this.status = status;
   }
 };
-function escapeRegExp(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+function escapeRegExp(text2) {
+  return text2.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 function maskInlineCommentsPreservingUtf16(line) {
   let out = "";
@@ -2950,18 +3003,18 @@ var SingleShotLspClient = class {
   onData(chunk) {
     this.#buffer = Buffer.concat([this.#buffer, chunk]);
     while (true) {
-      const sep = this.#buffer.indexOf("\r\n\r\n");
-      if (sep === -1) return;
-      const header = this.#buffer.subarray(0, sep).toString("ascii");
+      const sep2 = this.#buffer.indexOf("\r\n\r\n");
+      if (sep2 === -1) return;
+      const header = this.#buffer.subarray(0, sep2).toString("ascii");
       const lenMatch = header.match(/Content-Length:\s*(\d+)/iu);
       if (!lenMatch) {
-        this.#buffer = this.#buffer.subarray(sep + 4);
+        this.#buffer = this.#buffer.subarray(sep2 + 4);
         continue;
       }
       const len = Number(lenMatch[1]);
-      const bodyEnd = sep + 4 + len;
+      const bodyEnd = sep2 + 4 + len;
       if (this.#buffer.length < bodyEnd) return;
-      const jsonText = this.#buffer.subarray(sep + 4, bodyEnd).toString("utf8");
+      const jsonText = this.#buffer.subarray(sep2 + 4, bodyEnd).toString("utf8");
       this.#buffer = this.#buffer.subarray(bodyEnd);
       const msg = JSON.parse(jsonText);
       if (msg.id !== void 0 && msg.method !== void 0) {
@@ -2988,14 +3041,14 @@ var SingleShotLspClient = class {
   request(method, params, timeoutMs) {
     if (this.#closedError) return Promise.reject(this.#closedError);
     const id = this.#nextId++;
-    return new Promise((resolve2, reject) => {
+    return new Promise((resolve3, reject) => {
       const boundedMs = Math.max(10, timeoutMs);
       const timer = setTimeout(() => {
         this.#pending.delete(id);
         reject(new LspRpcError("timeout", `LSP ${method} timed out after ${boundedMs}ms`));
       }, boundedMs);
       timer.unref?.();
-      this.#pending.set(id, { method, resolve: resolve2, reject, timer });
+      this.#pending.set(id, { method, resolve: resolve3, reject, timer });
       this.write({ jsonrpc: "2.0", id, method, params });
     });
   }
@@ -3009,17 +3062,17 @@ var SingleShotLspClient = class {
     }
     this.#child.stdin.end();
     if (this.#child.exitCode === null) {
-      await new Promise((resolve2) => {
+      await new Promise((resolve3) => {
         const killTimer = setTimeout(() => {
           if (this.#child.exitCode === null && !this.#child.killed) {
             this.#child.kill("SIGTERM");
           }
-          resolve2();
+          resolve3();
         }, graceful ? 200 : 10);
         killTimer.unref?.();
         this.#child.once("close", () => {
           clearTimeout(killTimer);
-          resolve2();
+          resolve3();
         });
       });
     }
@@ -3046,12 +3099,12 @@ var LazyLspBroker = class {
     const kind = method.includes("reference") ? "reference" : "implementation";
     if (this.#transport) {
       try {
-        const raw = await new Promise((resolve2, reject) => {
+        const raw = await new Promise((resolve3, reject) => {
           const timer = setTimeout(() => reject(new LspRpcError("timeout", `LSP query timed out after ${timeoutMs}ms`)), timeoutMs);
           timer.unref?.();
           this.#transport(spec, method, params, timeoutMs).then((res) => {
             clearTimeout(timer);
-            resolve2(res);
+            resolve3(res);
           }).catch((err) => {
             clearTimeout(timer);
             reject(err);

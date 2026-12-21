@@ -28,9 +28,9 @@ test("bundled craft-ctx enforces 4 redlines, Upsert dedup, and 2-fail auto-stale
   try {
     const rejected = spawnSync(process.execPath, [
       cli, "upsert", "--root", tmp, "--global-dir", globalDir,
-      "--member", "knowledge", "--kind", "fact", "--scope", "team", "--scope-tag", "repo/test",
+      "--member", "knowledge", "--kind", "fact", "--scope", "team", "--confirm-share", "--scope-tag", "repo/test",
       "--tags", "db", "--summary", "表 orders 包含 id 字段",
-      "--conclusion", "表 orders 包含 id 字段", "--boundary", "全仓", "--verify", "读代码", "--verified",
+      "--conclusion", "表 orders 包含 id 字段", "--boundary", "全仓", "--verify", "读代码", "--verified", "--confirm-user",
     ], { encoding: "utf8" });
     assert.equal(rejected.status, 1);
     assert.match(rejected.stdout, /static_code_fact/);
@@ -40,7 +40,7 @@ test("bundled craft-ctx enforces 4 redlines, Upsert dedup, and 2-fail auto-stale
       "--member", "experience", "--kind", "procedure", "--scope", "local", "--scope-tag", "repo/test",
       "--tags", "spring,tx", "--summary", "Spring 事务禁止同类自调用",
       "--conclusion", "拆分独立 Bean 调用避免 @Transactional 失效",
-      "--boundary", "所有 Spring Service 写路径", "--verify", "craft-verify PASS", "--verified", "--json",
+      "--boundary", "所有 Spring Service 写路径", "--verify", "craft-verify PASS", "--verified", "--confirm-user", "--json",
     ], { encoding: "utf8" });
     assert.equal(created.status, 0, created.stderr);
     const id = JSON.parse(created.stdout).entry.id;

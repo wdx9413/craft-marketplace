@@ -27,7 +27,7 @@ const included = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: 
   .filter((path) => existsSync(join(root, path)));
 // Include newly generated entry points before the release is staged.
 for (const name of release.components) {
-  for (const file of ['craft-doctor.mjs', 'craft-tools.mjs']) {
+  for (const file of ['craft-doctor.mjs', 'craft-tools.mjs', 'detect-stack.mjs', 'init-policy.mjs']) {
     const rel = `plugins/${name}/bin/${file}`;
     if (existsSync(join(root, rel))) included.push(rel);
   }

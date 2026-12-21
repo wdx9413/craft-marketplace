@@ -1006,7 +1006,13 @@ function taskCommand(root, cmd, opts, state) {
     }
     if (task.archivedAt) throw Error("Task archived; use recover");
     if (["claim", "resume"].includes(cmd) && !opts.owner) throw Error("--owner or SC_SESSION_ID required");
+    const relocated = cmd === "resume" && opts.task === task.taskId && current === task && task.lease?.key === ownerKey(opts.owner) && task.worktreePath && !fs3.existsSync(task.worktreePath) && state.worktrees.some((w) => w.available && w.branch === task.branch && w.path === fs3.realpathSync(root)) && git(root, "rev-parse", "HEAD") === task.head;
     update(task, opts);
+    if (relocated) {
+      task.worktreePath = fs3.realpathSync(root);
+      verifyPath(root, task);
+      event(task, "relocated");
+    }
     if (cmd === "checkpoint" || cmd === "release") {
       checkpoint(root, dir, task, cmd);
       if (cmd === "release") delete task.lease;
