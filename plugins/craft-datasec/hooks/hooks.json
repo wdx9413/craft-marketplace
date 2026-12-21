@@ -6,8 +6,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" claude UserPromptSubmit",
-            "timeout": 30,
-            "onFailure": "block"
+            "timeout": 30
           }
         ]
       }
@@ -19,8 +18,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" claude PreToolUse",
-            "timeout": 30,
-            "onFailure": "block"
+            "timeout": 30
           }
         ]
       }
@@ -32,8 +30,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" claude PostToolUse",
-            "timeout": 30,
-            "onFailure": "block"
+            "timeout": 30
           }
         ]
       }
@@ -45,8 +42,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\" claude PostToolUseFailure",
-            "timeout": 30,
-            "onFailure": "block"
+            "timeout": 30
           }
         ]
       }

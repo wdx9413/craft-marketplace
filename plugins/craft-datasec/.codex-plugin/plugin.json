@@ -1,6 +1,6 @@
 {
   "name": "craft-datasec",
-  "version": "0.38.1",
+  "version": "0.38.2",
   "description": "Zero-dependency local sensitive text redaction hook for Claude Code, Codex, and Antigravity.",
   "author": {
     "name": "wdx9413"
@@ -20,8 +20,8 @@
   ],
   "interface": {
     "displayName": "Craft DataSec",
-    "shortDescription": "零依赖本地敏感信息同步脱敏与拦截 Hook（三端统一）。",
-    "longDescription": "默认仅检查手机号和邮箱。附件检查和其他规则需显式启用。",
+    "shortDescription": "零依赖本地敏感信息自动脱敏 Hook（三端统一、不阻塞执行）。",
+    "longDescription": "默认仅自动脱敏手机号和邮箱，能脱敏即原位替换，无法脱敏则放行继续。",
     "developerName": "wdx9413",
     "category": "Security",
     "capabilities": [

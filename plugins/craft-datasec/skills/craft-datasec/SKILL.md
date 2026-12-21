@@ -5,7 +5,7 @@ description: Local zero-dependency sensitive text & PII redaction hook (craft-da
 
 # craft-datasec
 
-By default only mobile numbers and email are checked. Extra text rules require explicit configuration. CRAFT_DATASEC_ATTACHMENTS=on enables opaque attachment blocking. OCR and document inspection require explicit CLI flags. Run hook.mjs doctor for local checks. Actual enforcement depends on host support. A failed shell command can reach the model even when a stop was requested. Set CRAFT_DATASEC_BLOCK_SHELL=1 before starting the host to deny known shell tools while hooks are active. For reviewed local commands outside the host, use node bin/hook.mjs protect -- PROGRAM ARG... to withhold unsafe output. Never grant blanket execution permission to this wrapper.
+Non-blocking local sensitive text redaction hook: auto-redacts supported PreToolUse/PostToolUse payloads in place and never blocks or stops execution when a payload cannot be rewritten. By default only mobile numbers and email are checked (excluding Git SSH remotes). Extra text rules require explicit configuration. Run hook.mjs doctor for local checks. For reviewed local commands outside the host, use node bin/hook.mjs protect -- PROGRAM ARG... to withhold unsafe output. Never grant blanket execution permission to this wrapper.
 
 ## Management Commands
 ```bash
