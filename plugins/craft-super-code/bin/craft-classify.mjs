@@ -1606,6 +1606,7 @@ function writeTaskState(root, input, options = {}) {
     configuration: input.configuration ?? prev?.configuration,
     requirementsBaseline: input.requirementsBaseline ?? prev?.requirementsBaseline,
     lifecycle: input.lifecycle ?? prev?.lifecycle,
+    strictLifecycle: input.strictLifecycle ?? prev?.strictLifecycle,
     retrospective: planChanged ? ["replan"] : prev?.retrospective,
     approvedPlanHash,
     approvedAt: approved ? nowIso : null,
@@ -2330,6 +2331,7 @@ function currentTaskId(root, branch) {
 function registry(root) {
   return load2(storePath(root, false));
 }
+var SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 
 // craft-super-code/scripts/classify.mjs
 import path19 from "node:path";
@@ -2472,6 +2474,7 @@ function usage2() {
   --plan-summary TEXT  \u5F53\u524D\u65B9\u6848\u6458\u8981\uFF0C\u53C2\u4E0E planHash \u8BA1\u7B97
   --acceptance LIST  \u9017\u53F7\u5206\u9694\u7684\u9A8C\u6536\u9879\u5217\u8868\uFF0C\u53C2\u4E0E planHash \u8BA1\u7B97
   --require-coverage  \u6807\u8BB0\u672C\u6B21\u4EFB\u52A1\u5FC5\u987B\u6267\u884C\u589E\u91CF\u8986\u76D6\u7387\u95E8\u7981
+  --strict-lifecycle  \u542F\u7528 15 \u9636\u6BB5\u4E25\u683C\u524D\u7F6E\u751F\u547D\u5468\u671F\u95E8\u7981\uFF08\u9ED8\u8BA4\u5173\u95ED\uFF0Cauto \u83B7\u6279\u540E\u53EF\u76F4\u63A5\u5B9E\u65BD\uFF09
   --help           \u663E\u793A\u672C\u5E2E\u52A9
 
 \u8F93\u51FA\uFF1Astack\u3001artifacts\u3001ci\u3001tests\u3001protectedHits\u3001riskHits\u3001checks\u3001
@@ -2559,6 +2562,9 @@ function parseArgs3(argv) {
       }
       case "--require-coverage":
         args.requireCoverage = true;
+        break;
+      case "--strict-lifecycle":
+        args.strictLifecycle = true;
         break;
       case "--callers": {
         const value = Number(argv[++i]);
@@ -2847,6 +2853,7 @@ function persistTaskGate(root, report, options) {
         configuration: report.configuration,
         requirementsBaseline: report.requirementsBaseline,
         lifecycle: true,
+        strictLifecycle: Boolean(options.strictLifecycle),
         planSummary: options.planSummary || "",
         gate: options.gate,
         mode: report.mode,

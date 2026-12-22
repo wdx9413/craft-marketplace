@@ -363,16 +363,18 @@ function extractImports(content, language) {
   return imports;
 }
 var JAVA_TYPE_RE = /^\s*(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed)\s+)*(class|interface|record|enum)\s+([A-Za-z_][\w$]*)/u;
-var JAVA_METHOD_RE = /^\s*(?:(?:public|protected|private|static|final|abstract|synchronized|native|default)\s+)+(?:<[^>]+>\s+)?(?:[\w$<>,.?[\]\s]+?\s+)?([A-Za-z_][\w$]*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\s*(?:\{|;)?\s*$/u;
-var JAVA_CONTROL = /* @__PURE__ */ new Set(["if", "for", "while", "switch", "catch", "try", "else", "return", "new", "throw", "synchronized"]);
+var JAVA_METHOD_WITH_RETURN_RE = /^\s*(?:(?:public|protected|private|static|final|abstract|synchronized|native|default)\s+)*(?:<[^>]+>\s+)?([A-Za-z_][\w$<>,.?[\]]*(?:\s*\[\s*\])*)\s+([A-Za-z_][\w$]*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\s*(?:\{|;)\s*$/u;
+var JAVA_CTOR_RE = /^\s*(?:(?:public|protected|private)\s+)*([A-Za-z_][\w$]*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\s*\{\s*$/u;
+var JAVA_CONTROL = /* @__PURE__ */ new Set(["if", "for", "while", "switch", "catch", "try", "else", "return", "new", "throw", "synchronized", "assert", "package", "import", "case", "yield"]);
 var TS_DECL_RE = /^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(function|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/u;
 var TS_ARROW_RE = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=>/u;
 var TS_METHOD_RE = /^\s*(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>]+>)?\s*\([^)]*\)\s*(?::[^{;]+)?\s*\{/u;
-var TS_CONTROL = /* @__PURE__ */ new Set(["if", "for", "while", "switch", "catch", "function", "constructor", "return", "super"]);
+var TS_CONTROL = /* @__PURE__ */ new Set(["if", "for", "while", "switch", "catch", "function", "constructor", "return", "super", "else", "try"]);
 var PY_CLASS_RE = /^\s*class\s+([A-Za-z_]\w*)/u;
 var PY_DEF_RE = /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/u;
-var GO_TYPE_RE = /^\s*type\s+([A-Za-z_]\w*)\s+(struct|interface)\b/u;
-var GO_FUNC_RE = /^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]+\])?\s*\(/u;
+var GO_TYPE_RE = /^\s*type\s+([A-Za-z_]\w*)\s*(?:\[[^\]]+\]\s*)?(?:=\s*)?(struct|interface|\S+)/u;
+var GO_GROUP_TYPE_RE = /^\s*([A-Za-z_]\w*)\s*(?:\[[^\]]+\]\s*)?(?:=\s*)?(struct|interface|\S+)/u;
+var GO_FUNC_RE = /^\s*func\s+(?:\(([^)]+)\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]+\])?\s*\(/u;
 var CALL_TOKEN_RE = /\b([A-Za-z_$][\w$]*)\s*\(/gu;
 var SKIP_CALLS = /* @__PURE__ */ new Set([
   "if",
@@ -399,20 +401,60 @@ var SKIP_CALLS = /* @__PURE__ */ new Set([
   "make",
   "append"
 ]);
-function extractReferences(lines, declNamesByLine) {
+function joinMultiLineHeader(codeLines, startIndex, maxLookahead = 8) {
+  const first = codeLines[startIndex];
+  if (!first.includes("(")) return first;
+  let depth = 0;
+  for (const ch of first) {
+    if (ch === "(") depth += 1;
+    else if (ch === ")") depth -= 1;
+  }
+  if (depth <= 0) return first;
+  let combined = first.trimEnd();
+  const end = Math.min(codeLines.length - 1, startIndex + maxLookahead);
+  for (let j = startIndex + 1; j <= end; j += 1) {
+    const next = codeLines[j].trim();
+    if (!next) continue;
+    combined += ` ${next}`;
+    for (const ch of next) {
+      if (ch === "(") depth += 1;
+      else if (ch === ")") depth -= 1;
+    }
+    if (depth <= 0 && (next.includes("{") || next.endsWith(";") || next.includes("=>") || next.endsWith(")"))) {
+      break;
+    }
+  }
+  return combined;
+}
+function enclosingParent(containers, lineNo) {
+  for (let k = containers.length - 1; k >= 0; k -= 1) {
+    if (lineNo <= containers[k].endLine) return containers[k].name;
+  }
+  return void 0;
+}
+function extractGoReceiverType(receiver) {
+  if (!receiver) return void 0;
+  const parts = receiver.trim().split(/\s+/u);
+  const rawType = parts[parts.length - 1] ?? "";
+  const cleaned = rawType.replace(/^\*/u, "").replace(/\[.*$/u, "").trim();
+  return /^[A-Za-z_]\w*$/u.test(cleaned) ? cleaned : void 0;
+}
+function extractReferences(codeLines, rawLines, declNamesByLine, skipLines) {
   const refs = [];
-  for (let i = 0; i < lines.length; i += 1) {
+  for (let i = 0; i < codeLines.length; i += 1) {
     const lineNo = i + 1;
+    if (skipLines.has(lineNo)) continue;
     const declaredHere = declNamesByLine.get(lineNo);
-    const raw = lines[i];
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
+    const code = codeLines[i];
+    const trimmedCode = code.trim();
+    if (!trimmedCode || trimmedCode.startsWith("//") || trimmedCode.startsWith("#") || trimmedCode.startsWith("*") || trimmedCode.startsWith("/*")) continue;
+    const trimmedRaw = (rawLines[i] ?? code).trim();
     const seenOnLine = /* @__PURE__ */ new Set();
-    for (const match of raw.matchAll(CALL_TOKEN_RE)) {
+    for (const match of code.matchAll(CALL_TOKEN_RE)) {
       const name = match[1];
       if (SKIP_CALLS.has(name) || name.length < 2 || seenOnLine.has(name) || declaredHere?.has(name)) continue;
       seenOnLine.add(name);
-      refs.push({ symbolName: name, line: lineNo, snippet: trimmed.slice(0, 120) });
+      refs.push({ symbolName: name, line: lineNo, snippet: trimmedRaw.slice(0, 120) });
     }
   }
   return refs;
@@ -425,39 +467,76 @@ function parseSourceStructure(filePath, content, language) {
   const codeLines = lang === "python" ? lines : stripCCommentsPreservingLines(normalized).split("\n");
   const symbols = [];
   const declNamesByLine = /* @__PURE__ */ new Map();
+  const skipRefLines = /* @__PURE__ */ new Set();
+  const containers = [];
   const recordDecl = (lineNo, name) => {
     const set = declNamesByLine.get(lineNo) ?? /* @__PURE__ */ new Set();
     set.add(name);
     declNamesByLine.set(lineNo, set);
   };
+  const pushSymbol = (sym, explicitParent) => {
+    const parent = explicitParent ?? (sym.kind === "method" || sym.kind === "constructor" ? enclosingParent(containers, sym.startLine) : void 0);
+    symbols.push({
+      ...sym,
+      ...parent ? { parentSymbol: parent, qualifiedName: `${parent}.${sym.name}` } : { qualifiedName: sym.name }
+    });
+    if (["class", "interface", "record", "struct", "enum"].includes(sym.kind)) {
+      containers.push({ name: sym.name, endLine: sym.endLine });
+    }
+    recordDecl(sym.startLine, sym.name);
+  };
   let pyTripleQuote = null;
+  let inGoTypeGroup = false;
+  let javaMethodEndLine = 0;
   for (let i = 0; i < lines.length; i += 1) {
     const line = codeLines[i];
+    const lineNo = i + 1;
     if (lang === "python") {
       if (pyTripleQuote) {
+        skipRefLines.add(lineNo);
         pyTripleQuote = scanPythonTripleQuoteState(line, pyTripleQuote);
         continue;
       }
-      pyTripleQuote = scanPythonTripleQuoteState(line, null);
+      const nextTriple = scanPythonTripleQuoteState(line, null);
+      if (nextTriple) {
+        skipRefLines.add(lineNo);
+        pyTripleQuote = nextTriple;
+        continue;
+      }
+      if (/^\s*(?:"""[\s\S]*"""|'''[\s\S]*''')\s*$/u.test(line)) {
+        skipRefLines.add(lineNo);
+        continue;
+      }
     }
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
-    const lineNo = i + 1;
     if (lang === "java") {
       const typeMatch = line.match(JAVA_TYPE_RE);
       if (typeMatch) {
         const kind = typeMatch[1];
         const name = typeMatch[2];
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         continue;
       }
-      const methodMatch = line.match(JAVA_METHOD_RE);
-      if (methodMatch && !JAVA_CONTROL.has(methodMatch[1])) {
-        const name = methodMatch[1];
-        const kind = /^[A-Z]/u.test(name) ? "constructor" : "method";
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+      if (lineNo <= javaMethodEndLine) continue;
+      const parent = enclosingParent(containers, lineNo);
+      const header = joinMultiLineHeader(codeLines, i);
+      if (!header.includes("=") && !trimmed.startsWith("@")) {
+        const retMatch = header.match(JAVA_METHOD_WITH_RETURN_RE);
+        if (retMatch && !JAVA_CONTROL.has(retMatch[1]) && !JAVA_CONTROL.has(retMatch[2])) {
+          const name = retMatch[2];
+          const endLine = header.trimEnd().endsWith(";") ? lineNo : findBraceBlockEnd(lines, i, lang);
+          if (endLine > lineNo) javaMethodEndLine = endLine;
+          pushSymbol({ name, kind: "method", startLine: lineNo, endLine, docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(header) });
+          continue;
+        }
+        const ctorMatch = parent ? header.match(JAVA_CTOR_RE) : null;
+        if (ctorMatch && ctorMatch[1] === parent && !JAVA_CONTROL.has(ctorMatch[1])) {
+          const name = ctorMatch[1];
+          const endLine = findBraceBlockEnd(lines, i, lang);
+          if (endLine > lineNo) javaMethodEndLine = endLine;
+          pushSymbol({ name, kind: "constructor", startLine: lineNo, endLine, docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(header) });
+        }
       }
       continue;
     }
@@ -466,22 +545,20 @@ function parseSourceStructure(filePath, content, language) {
       if (declMatch) {
         const kind = declMatch[1];
         const name = declMatch[2];
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         continue;
       }
-      const arrowMatch = line.match(TS_ARROW_RE);
+      const header = joinMultiLineHeader(codeLines, i);
+      const arrowMatch = header.match(TS_ARROW_RE);
       if (arrowMatch) {
         const name = arrowMatch[1];
-        symbols.push({ name, kind: "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind: "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(header) });
         continue;
       }
-      const methodMatch = line.match(TS_METHOD_RE);
+      const methodMatch = header.match(TS_METHOD_RE);
       if (methodMatch && !TS_CONTROL.has(methodMatch[1])) {
         const name = methodMatch[1];
-        symbols.push({ name, kind: "method", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind: "method", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(header) });
       }
       continue;
     }
@@ -489,41 +566,64 @@ function parseSourceStructure(filePath, content, language) {
       const clsMatch = line.match(PY_CLASS_RE);
       if (clsMatch) {
         const name = clsMatch[1];
-        symbols.push({ name, kind: "class", startLine: lineNo, endLine: findPythonBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind: "class", startLine: lineNo, endLine: findPythonBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         continue;
       }
       const defMatch = line.match(PY_DEF_RE);
       if (defMatch) {
         const name = defMatch[1];
         const isMethod = line.length - line.trimStart().length > 0;
-        symbols.push({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findPythonBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findPythonBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
       }
       continue;
     }
     if (lang === "go") {
+      if (/^\s*type\s*\(\s*$/u.test(line)) {
+        inGoTypeGroup = true;
+        continue;
+      }
+      if (inGoTypeGroup) {
+        if (/^\s*\)\s*$/u.test(line) && !enclosingParent(containers, lineNo)) {
+          inGoTypeGroup = false;
+          continue;
+        }
+        if (enclosingParent(containers, lineNo)) continue;
+        const groupMatch = line.match(GO_GROUP_TYPE_RE);
+        if (groupMatch) {
+          const name = groupMatch[1];
+          const rawKind = groupMatch[2];
+          const kind = rawKind === "struct" || rawKind === "interface" ? rawKind : "type";
+          const endLine = rawKind === "struct" || rawKind === "interface" ? findBraceBlockEnd(lines, i, lang) : lineNo;
+          pushSymbol({ name, kind, startLine: lineNo, endLine, docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+          continue;
+        }
+      }
       const typeMatch = line.match(GO_TYPE_RE);
       if (typeMatch) {
         const name = typeMatch[1];
-        const kind = typeMatch[2];
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        const rawKind = typeMatch[2];
+        const kind = rawKind === "struct" || rawKind === "interface" ? rawKind : "type";
+        const endLine = rawKind === "struct" || rawKind === "interface" ? findBraceBlockEnd(lines, i, lang) : lineNo;
+        pushSymbol({ name, kind, startLine: lineNo, endLine, docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         continue;
       }
-      const funcMatch = line.match(GO_FUNC_RE);
+      const header = joinMultiLineHeader(codeLines, i);
+      const funcMatch = header.match(GO_FUNC_RE);
       if (funcMatch) {
-        const name = funcMatch[1];
-        const isMethod = /^\s*func\s*\(/u.test(line);
-        symbols.push({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        const receiverType = extractGoReceiverType(funcMatch[1]);
+        const name = funcMatch[2];
+        const isMethod = Boolean(funcMatch[1]);
+        pushSymbol(
+          { name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(header) },
+          receiverType
+        );
       }
     }
   }
   return {
     language: lang,
     symbols,
-    references: extractReferences(lines, declNamesByLine),
+    references: extractReferences(codeLines, lines, declNamesByLine, skipRefLines),
     imports: extractImports(normalized, lang)
   };
 }
@@ -2267,7 +2367,8 @@ var StructuralCodebaseIndex = class {
         start_line INTEGER NOT NULL,
         end_line INTEGER NOT NULL,
         doc_start_line INTEGER NOT NULL,
-        signature TEXT NOT NULL
+        signature TEXT NOT NULL,
+        qualified_name TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
       CREATE INDEX IF NOT EXISTS idx_symbols_path ON symbols(rel_path);
@@ -2292,6 +2393,12 @@ var StructuralCodebaseIndex = class {
     if (!cols.some((c) => c.name === "imports_indexed")) {
       this.#db.exec("ALTER TABLE files ADD COLUMN imports_indexed INTEGER NOT NULL DEFAULT 0");
     }
+    const symCols = this.#db.prepare("PRAGMA table_info(symbols)").all();
+    if (!symCols.some((c) => c.name === "qualified_name")) {
+      this.#db.exec("ALTER TABLE symbols ADD COLUMN qualified_name TEXT");
+      this.#db.exec("UPDATE files SET imports_indexed = 0");
+    }
+    this.#db.exec("CREATE INDEX IF NOT EXISTS idx_symbols_qname ON symbols(qualified_name)");
   }
   behavior(mode, target, limit) {
     return behavior(this.#db, this.repoRoot, mode, target, limit);
@@ -2336,7 +2443,7 @@ var StructuralCodebaseIndex = class {
     const deleteSymbols = this.#db.prepare("DELETE FROM symbols WHERE rel_path = ?");
     const deleteRefs = this.#db.prepare("DELETE FROM refs WHERE rel_path = ?");
     const deleteImports = this.#db.prepare("DELETE FROM imports WHERE rel_path = ?");
-    const insertSymbol = this.#db.prepare("INSERT INTO symbols (rel_path, name, kind, start_line, end_line, doc_start_line, signature) VALUES (?, ?, ?, ?, ?, ?, ?)");
+    const insertSymbol = this.#db.prepare("INSERT INTO symbols (rel_path, name, kind, start_line, end_line, doc_start_line, signature, qualified_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
     const insertRef = this.#db.prepare("INSERT INTO refs (rel_path, symbol_name, line, snippet) VALUES (?, ?, ?, ?)");
     const insertImport = this.#db.prepare("INSERT INTO imports (rel_path, target, kind, line) VALUES (?, ?, ?, ?)");
     let parsed = 0;
@@ -2366,7 +2473,7 @@ var StructuralCodebaseIndex = class {
         deleteRefs.run(rel);
         deleteImports.run(rel);
         for (const sym of result.symbols) {
-          insertSymbol.run(rel, sym.name, sym.kind, sym.startLine, sym.endLine, sym.docStartLine, sym.signature);
+          insertSymbol.run(rel, sym.name, sym.kind, sym.startLine, sym.endLine, sym.docStartLine, sym.signature, sym.qualifiedName ?? sym.name);
         }
         for (const ref2 of result.references) {
           insertRef.run(rel, ref2.symbolName, ref2.line, ref2.snippet);
@@ -2408,7 +2515,10 @@ var StructuralCodebaseIndex = class {
   /** Structured symbol definition lookup used by `symbol` and `--lsp` positioning. */
   findSymbolLocations(name, scopeRel) {
     this.sync(scopeRel);
-    const rows = this.#db.prepare(
+    const isQualified = name.includes(".");
+    const rows = isQualified ? this.#db.prepare(
+      "SELECT rel_path, name, kind, start_line, end_line, signature FROM symbols WHERE qualified_name = ? ORDER BY rel_path ASC, start_line ASC"
+    ).all(name) : this.#db.prepare(
       "SELECT rel_path, name, kind, start_line, end_line, signature FROM symbols WHERE name = ? ORDER BY rel_path ASC, start_line ASC"
     ).all(name);
     const filtered = scopeRel ? rows.filter((r) => r.rel_path === scopeRel || r.rel_path.startsWith(`${scopeRel.replace(/\/+$/u, "")}/`)) : rows;
@@ -2800,11 +2910,33 @@ var StructuralCodebaseIndex = class {
 };
 
 // craft-codebase/lsp-broker.ts
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs4 from "node:fs";
 import path5 from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-var DEFAULT_LSP_QUERY_TIMEOUT_MS = 5e3;
+var envTimeout = Number(process.env.CRAFT_LSP_TIMEOUT_MS);
+var DEFAULT_LSP_QUERY_TIMEOUT_MS = Number.isFinite(envTimeout) && envTimeout >= 500 ? envTimeout : 12e3;
+var KNOWN_LSP_CANDIDATES = {
+  typescript: [{ command: "typescript-language-server", args: ["--stdio"] }],
+  javascript: [{ command: "typescript-language-server", args: ["--stdio"] }],
+  python: [
+    { command: "pyright-langserver", args: ["--stdio"] },
+    { command: "pylsp", args: [] }
+  ],
+  go: [{ command: "gopls", args: [] }],
+  java: [{ command: "jdtls", args: [] }]
+};
+function detectInstalledLspServer(language, env = process.env) {
+  if (env.CRAFT_LSP_AUTODETECT === "off") return void 0;
+  const candidates = KNOWN_LSP_CANDIDATES[language];
+  if (!candidates) return void 0;
+  const finder = process.platform === "win32" ? "where" : "which";
+  for (const cand of candidates) {
+    const res = spawnSync(finder, [cand.command], { env, encoding: "utf8", timeout: 1e3 });
+    if (res.status === 0 && (res.stdout || "").trim()) return cand;
+  }
+  return void 0;
+}
 var LspRpcError = class extends Error {
   status;
   constructor(status, message) {
@@ -3343,7 +3475,7 @@ var LazyLspBroker = class {
 };
 
 // craft-codebase/arch-hotspots.ts
-import { spawnSync } from "node:child_process";
+import { spawnSync as spawnSync2 } from "node:child_process";
 import fs5 from "node:fs";
 import path6 from "node:path";
 function scanArchHotspots(repoRoot, options = {}) {
@@ -3353,7 +3485,7 @@ function scanArchHotspots(repoRoot, options = {}) {
   const hasGlossary = fs5.existsSync(path6.join(absRoot, "GLOSSARY.md"));
   const adrDir = path6.join(absRoot, "docs", "adr");
   const adrCount = fs5.existsSync(adrDir) && fs5.statSync(adrDir).isDirectory() ? fs5.readdirSync(adrDir).filter((f) => f.endsWith(".md")).length : 0;
-  const git3 = spawnSync("git", ["log", `-n`, String(maxCommits), "--name-only", "--pretty=format:"], {
+  const git3 = spawnSync2("git", ["log", `-n`, String(maxCommits), "--name-only", "--pretty=format:"], {
     cwd: absRoot,
     encoding: "utf8",
     timeout: 5e3,
@@ -3620,39 +3752,67 @@ async function runCraftCbAsync(argv, defaultRoot = process.cwd(), broker = new L
   const base = runCraftCb(argv.filter((a) => a !== "--lsp"), defaultRoot);
   if (base.exitCode !== 0) return base;
   const index = new StructuralCodebaseIndex(opts.root);
-  let lang = null;
-  let definition;
-  let locations = [];
+  let defs = [];
   try {
-    const defs = index.findSymbolLocations(target, opts.positional[2]);
-    if (defs.length === 1) {
-      definition = defs[0];
-      lang = detectLanguage(definition.relPath);
-    }
+    defs = index.findSymbolLocations(target, opts.positional[2]);
   } finally {
     index.close();
   }
   const lspStarted = performance.now();
-  const lspCfg = lang ? loadCraftConfig(path7.resolve(opts.root)).codebase.lsp?.[lang] : void 0;
+  const cfgLsp = loadCraftConfig(path7.resolve(opts.root)).codebase.lsp ?? {};
+  const bareSymbol = target.includes(".") ? target.slice(target.lastIndexOf(".") + 1) : target;
+  const locations = [];
+  const seenLocs = /* @__PURE__ */ new Set();
+  const primaryLang = defs.length > 0 ? detectLanguage(defs[0].relPath) : null;
   let lspNote;
   let lspMode = "fallback";
-  if (!definition || !lang || !lspCfg) {
-    lspNote = `[syntactic] LSP not configured for ${lang ?? "unknown"} in .craft/config.yaml`;
-  } else {
-    const res = await broker.querySymbol(
-      {
-        language: lang,
-        command: lspCfg.command,
-        args: lspCfg.args,
-        cwd: path7.resolve(opts.root),
-        queryTimeoutMs: lspCfg.queryTimeoutMs
-      },
-      { relPath: definition.relPath, line: definition.startLine, symbolName: target }
-    );
-    locations = res.items;
+  let lastFallbackReason = null;
+  let anyConfigured = false;
+  let usedLang = primaryLang;
+  try {
+    for (const definition of defs.slice(0, 5)) {
+      const lang = detectLanguage(definition.relPath);
+      if (!lang) continue;
+      const explicitCfg = cfgLsp[lang];
+      const detected = explicitCfg ? void 0 : Object.keys(cfgLsp).length === 0 ? detectInstalledLspServer(lang) : void 0;
+      const server = explicitCfg ?? detected;
+      if (!server) continue;
+      anyConfigured = true;
+      usedLang = lang;
+      const res = await broker.querySymbol(
+        {
+          language: lang,
+          command: server.command,
+          args: server.args,
+          cwd: path7.resolve(opts.root),
+          queryTimeoutMs: explicitCfg?.queryTimeoutMs
+        },
+        { relPath: definition.relPath, line: definition.startLine, symbolName: bareSymbol }
+      );
+      if (res.mode === "lsp") {
+        lspMode = "lsp";
+        for (const item of res.items) {
+          const key = `${item.kind}:${item.location}`;
+          if (!seenLocs.has(key)) {
+            seenLocs.add(key);
+            locations.push(item);
+          }
+        }
+      } else if (res.reason) {
+        lastFallbackReason = res.reason;
+      }
+    }
+  } finally {
     broker.dispose();
-    lspMode = res.mode === "lsp" ? "lsp" : "fallback";
-    lspNote = res.mode === "lsp" ? `[lsp:${lang}] ${res.items.length} semantic implementation/reference item(s) ${res.items.map((i) => i.location).join(", ")}` : `[syntactic] LSP fallback (${res.reason ?? "unavailable"})`;
+  }
+  if (defs.length === 0) {
+    lspNote = `[syntactic] LSP skipped: symbol "${target}" not found in structural index`;
+  } else if (!anyConfigured) {
+    lspNote = `[syntactic] LSP not configured for ${usedLang ?? "unknown"} in .craft/config.yaml`;
+  } else if (lspMode === "lsp") {
+    lspNote = `[lsp:${usedLang ?? "unknown"}] ${locations.length} semantic implementation/reference item(s) ${locations.map((i) => i.location).join(", ")}`;
+  } else {
+    lspNote = `[syntactic] LSP fallback (${lastFallbackReason ?? "unavailable"})`;
   }
   recordTrace({
     plugin: "craft-codebase",
@@ -3660,7 +3820,7 @@ async function runCraftCbAsync(argv, defaultRoot = process.cwd(), broker = new L
     outcome: lspMode === "lsp" ? "ok" : "skipped",
     durationMs: performance.now() - lspStarted,
     repoRoot: opts.root,
-    metrics: { lang: lang ?? "unknown", lsp_used: lspMode === "lsp", lsp_fallback: lspMode !== "lsp" }
+    metrics: { lang: usedLang ?? "unknown", defs_queried: Math.min(defs.length, 5), lsp_used: lspMode === "lsp", lsp_fallback: lspMode !== "lsp" }
   });
   if (opts.json) {
     const parsed = JSON.parse(base.output);

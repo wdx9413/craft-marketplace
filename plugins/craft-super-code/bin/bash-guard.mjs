@@ -11,6 +11,9 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 
+// craft-super-code/scripts/lib/continuity.mjs
+var SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
 // craft-super-code/scripts/lib/git-topology.mjs
 import { spawnSync } from "node:child_process";
 import fs3 from "node:fs";
@@ -771,6 +774,31 @@ function commandIndex(tokens) {
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
       index++;
       continue;
+    }
+    const cmdBase = baseName(token);
+    if (/(?:^|[\\/])(?:craft-)?slim(?:\.mjs)?$/i.test(token)) {
+      const sep = tokens.indexOf("--", index + 1);
+      if (sep !== -1 && sep + 1 < tokens.length) {
+        index = sep + 1;
+        continue;
+      }
+    }
+    if (cmdBase === "node" || cmdBase === "node.exe") {
+      let scriptIdx = index + 1;
+      while (scriptIdx < tokens.length && tokens[scriptIdx].startsWith("-")) {
+        const flag = tokens[scriptIdx];
+        scriptIdx++;
+        if (/^(?:-r|--require|--import|--loader|--conditions|-C|--env-file)$/i.test(flag) && scriptIdx < tokens.length) {
+          scriptIdx++;
+        }
+      }
+      if (scriptIdx < tokens.length && /(?:^|[\\/])(?:craft-)?slim(?:\.mjs)?$/i.test(tokens[scriptIdx])) {
+        const sep = tokens.indexOf("--", scriptIdx + 1);
+        if (sep !== -1 && sep + 1 < tokens.length) {
+          index = sep + 1;
+          continue;
+        }
+      }
     }
     if (WRAPPERS.has(token.toLowerCase())) {
       index++;

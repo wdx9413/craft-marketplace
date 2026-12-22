@@ -1689,7 +1689,7 @@ function isCraftCodebaseServer(server) {
 function detectCraftCliBuckets(commandText) {
   const buckets = [];
   if (/\bcraft-cb(?:\.mjs)?\b/iu.test(commandText)) buckets.push(CRAFT_CODEBASE);
-  if (/\bcraft-(?:verify|review|classify)(?:\.mjs)?\b/iu.test(commandText)) buckets.push(CRAFT_SUPER_CODE);
+  if (/\bcraft-(?:verify|review|classify|delivery|worktree|security|coverage|handoff|ddl-check|loop|git|contract|diagnose|tools)(?:\.mjs)?\b/iu.test(commandText)) buckets.push(CRAFT_SUPER_CODE);
   if (/\bcraft-ctx(?:\.mjs)?\b/iu.test(commandText)) buckets.push(CRAFT_CONTEXT);
   return buckets;
 }
@@ -1859,6 +1859,10 @@ function parseCodexLines(lines) {
   const craftContextTurns = /* @__PURE__ */ new Set();
   const craftCodebaseTurns = /* @__PURE__ */ new Set();
   const craftSuperCodeTurns = /* @__PURE__ */ new Set();
+  const hasTokenUsageRecord = records.some(
+    (obj) => obj.type === "token_usage_record" && isRecord(obj.payload) && codexUsage(obj.payload.usage) !== void 0
+  );
+  const seenTokenCountSnapshots = /* @__PURE__ */ new Set();
   let currentTurn = "";
   for (const obj of records) {
     if (obj.type === "turn_context" && isRecord(obj.payload)) {
@@ -1894,6 +1898,29 @@ function parseCodexLines(lines) {
         model: rawModel === void 0 ? "(unknown)" : normalizeModel(rawModel),
         usage: usageRaw,
         ...taskMetadata(payload2),
+        craftTurn: false,
+        craftCodebaseTurn: false,
+        craftBuckets: []
+      });
+      continue;
+    }
+    if (!hasTokenUsageRecord && obj.type === "event_msg" && isRecord(obj.payload) && obj.payload.type === "token_count" && isRecord(obj.payload.info)) {
+      const lastUsage = codexUsage(obj.payload.info.last_token_usage);
+      const at = asString(obj.timestamp);
+      if (!lastUsage || !at) continue;
+      const turnId = asString(obj.payload.turn_id) ?? currentTurn;
+      const snapshotSig = obj.payload.info.total_token_usage ? JSON.stringify(obj.payload.info.total_token_usage) : `${turnId}:${JSON.stringify(lastUsage)}`;
+      if (seenTokenCountSnapshots.has(snapshotSig)) continue;
+      seenTokenCountSnapshots.add(snapshotSig);
+      const rawModel = asString(obj.payload.model) ?? turnModels.get(turnId);
+      const id2 = asString(obj.payload.response_id) ?? `codex-tc-${turnId || "turn"}-${seenTokenCountSnapshots.size}`;
+      usage2.push({
+        id: id2,
+        at,
+        turnId,
+        model: rawModel === void 0 ? "(unknown)" : normalizeModel(rawModel),
+        usage: lastUsage,
+        ...taskMetadata(obj.payload),
         craftTurn: false,
         craftCodebaseTurn: false,
         craftBuckets: []
@@ -2010,10 +2037,26 @@ function parseCodexLines(lines) {
 import { readdir as readdir2, readFile as readFile2, stat as stat2 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
 import { join as join2 } from "node:path";
-function detectPluginBucket(text6) {
-  if (/\bcraft-cb(?:\.mjs)?\b|craft_codebase|craft-codebase/iu.test(text6)) return "craft-codebase";
-  if (/\bcraft-(?:verify|review|classify)(?:\.mjs)?\b|craft-super-code|super-code/iu.test(text6)) return "craft-super-code";
-  if (/\bcraft-ctx(?:\.mjs)?\b|craft_context|craft-context/iu.test(text6)) return "craft-context";
+function detectPluginBucket(obj) {
+  const structuredParts = [];
+  for (const key2 of ["tool_name", "toolName", "name", "plugin", "skill", "server", "command", "cmd", "path"]) {
+    const val = obj[key2];
+    if (typeof val === "string" && val) structuredParts.push(val);
+  }
+  for (const nestedKey of ["tool_call", "toolCall", "tool_input", "args", "metadata"]) {
+    const nested = obj[nestedKey];
+    if (nested && typeof nested === "object") structuredParts.push(JSON.stringify(nested));
+  }
+  const structured = structuredParts.join(" ");
+  if (/\bcraft-cb(?:\.mjs)?\b|craft_codebase|craft-codebase/iu.test(structured)) return "craft-codebase";
+  if (/\bcraft-(?:verify|review|classify|delivery|worktree|security|coverage|handoff|clarify)(?:\.mjs)?\b|craft-super-code/iu.test(structured)) return "craft-super-code";
+  if (/\bcraft-ctx(?:\.mjs)?\b|craft_context|craft-context/iu.test(structured)) return "craft-context";
+  const content = typeof obj.content === "string" ? obj.content : "";
+  if (content) {
+    if (/\bcraft-cb(?:\.mjs)?\b/iu.test(content)) return "craft-codebase";
+    if (/\bcraft-(?:verify|review|classify|delivery|worktree|security|coverage|handoff)(?:\.mjs)?\b/iu.test(content)) return "craft-super-code";
+    if (/\bcraft-ctx(?:\.mjs)?\b/iu.test(content)) return "craft-context";
+  }
   return null;
 }
 function asNum(value2) {
@@ -2036,7 +2079,7 @@ function extractUsage(raw) {
   };
   return Object.keys(usage2).length > 0 ? usage2 : null;
 }
-function parseAntigravityLines(lines, conversationId = "") {
+function parseAntigravityLines(lines, conversationId = "", fallbackAt = (/* @__PURE__ */ new Date(0)).toISOString()) {
   const usageById = /* @__PURE__ */ new Map();
   const contextCosts = [];
   const instructions = [];
@@ -2052,9 +2095,8 @@ function parseAntigravityLines(lines, conversationId = "") {
     } catch {
       continue;
     }
-    const at = typeof obj.created_at === "string" ? obj.created_at : typeof obj.timestamp === "string" ? obj.timestamp : typeof obj.at === "string" ? obj.at : (/* @__PURE__ */ new Date(0)).toISOString();
-    const serialized = JSON.stringify(obj);
-    const bucket = detectPluginBucket(serialized);
+    const at = typeof obj.created_at === "string" ? obj.created_at : typeof obj.timestamp === "string" ? obj.timestamp : typeof obj.at === "string" ? obj.at : fallbackAt;
+    const bucket = detectPluginBucket(obj);
     if (obj.type === "instruction" && typeof obj.path === "string") {
       const chars = asNum(obj.chars) ?? (typeof obj.content === "string" ? obj.content.length : 0);
       instructions.push({
@@ -2202,15 +2244,24 @@ import fs12 from "node:fs";
 import os4 from "node:os";
 import path10 from "node:path";
 var DEFAULT_PRICING_TABLE = {
+  "claude-opus-4-6": { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 },
+  "claude-opus-4-5": { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 },
   "claude-opus-4": { input: 15, output: 75, cache_read: 1.5, cache_write: 18.75 },
+  "claude-sonnet-4-6": { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 },
+  "claude-sonnet-4-5": { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 },
   "claude-sonnet-4": { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 },
   "claude-3-7-sonnet": { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 },
   "claude-3-5-sonnet": { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 },
+  "claude-haiku-4-5": { input: 1, output: 5, cache_read: 0.1, cache_write: 1.25 },
   "claude-haiku-4": { input: 0.8, output: 4, cache_read: 0.08, cache_write: 1 },
   "claude-3-5-haiku": { input: 0.8, output: 4, cache_read: 0.08, cache_write: 1 },
-  "gpt-5": { input: 1.25, output: 10, cache_read: 0.125 },
+  "gpt-5-mini": { input: 0.25, output: 2, cache_read: 0.025 },
+  "gpt-5-nano": { input: 0.05, output: 0.4, cache_read: 5e-3 },
   "gpt-5-codex": { input: 1.25, output: 10, cache_read: 0.125 },
+  "gpt-5": { input: 1.25, output: 10, cache_read: 0.125 },
+  "gpt-4.1-mini": { input: 0.4, output: 1.6, cache_read: 0.1 },
   "gpt-4.1": { input: 2, output: 8, cache_read: 0.5 },
+  "o3-mini": { input: 1.1, output: 4.4, cache_read: 0.55 },
   "o3": { input: 2, output: 8, cache_read: 0.5 },
   "o4-mini": { input: 1.1, output: 4.4, cache_read: 0.275 },
   "gemini-2.5-pro": { input: 1.25, output: 10, cache_read: 0.3125 },
@@ -2254,7 +2305,11 @@ function matchModelPrice(model, table) {
   let bestKey = null;
   for (const key2 of Object.keys(table)) {
     const k = key2.toLowerCase();
-    if (normalized2 === k || normalized2.startsWith(`${k}-`) || normalized2.startsWith(`${k}.`) || normalized2.startsWith(`${k}_`) || normalized2.startsWith(k)) {
+    if (normalized2 === k || normalized2.startsWith(`${k}-`) || normalized2.startsWith(`${k}.`) || normalized2.startsWith(`${k}_`)) {
+      const suffix = normalized2.slice(k.length + 1);
+      if (suffix && /^(?:mini|nano|flash|lite|haiku)(?:$|[-._])/u.test(suffix) && !/(?:mini|nano|flash|lite|haiku)/u.test(k)) {
+        continue;
+      }
       if (!bestKey || k.length > bestKey.length) bestKey = key2;
     }
   }
@@ -2264,12 +2319,15 @@ function estimateCostUsd(model, totals2, table = DEFAULT_PRICING_TABLE) {
   const hit = matchModelPrice(model, table);
   if (!hit) return { usd: null, matched: null };
   const p = hit.price;
-  const input = Math.max(0, totals2.input_tokens ?? 0);
-  const output = Math.max(0, totals2.output_tokens ?? 0);
+  const rawInput = Math.max(0, totals2.input_tokens ?? 0);
+  const rawOutput = Math.max(0, totals2.output_tokens ?? 0);
   const cacheRead = Math.max(0, totals2.cache_read_tokens ?? 0);
   const cacheWrite = Math.max(0, totals2.cache_write_tokens ?? 0);
   const reasoning = Math.max(0, totals2.reasoning_tokens ?? 0);
-  const usd = (input * p.input + output * p.output + cacheRead * (p.cache_read ?? p.input * 0.25) + cacheWrite * (p.cache_write ?? p.input * 1.25) + reasoning * (p.reasoning ?? p.output)) / 1e6;
+  const isOpenAiFamily = /^(?:gpt-|o[134](?:$|[-._]))/u.test(hit.key);
+  const billableInput = isOpenAiFamily && cacheRead <= rawInput ? rawInput - cacheRead : rawInput;
+  const billableOutput = isOpenAiFamily && reasoning <= rawOutput ? rawOutput - reasoning : rawOutput;
+  const usd = (billableInput * p.input + billableOutput * p.output + cacheRead * (p.cache_read ?? p.input * 0.25) + cacheWrite * (p.cache_write ?? p.input * 1.25) + reasoning * (p.reasoning ?? p.output)) / 1e6;
   return { usd: Number(usd.toFixed(6)), matched: hit.key };
 }
 
@@ -5645,16 +5703,18 @@ function extractImports(content, language) {
   return imports;
 }
 var JAVA_TYPE_RE = /^\s*(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed)\s+)*(class|interface|record|enum)\s+([A-Za-z_][\w$]*)/u;
-var JAVA_METHOD_RE = /^\s*(?:(?:public|protected|private|static|final|abstract|synchronized|native|default)\s+)+(?:<[^>]+>\s+)?(?:[\w$<>,.?[\]\s]+?\s+)?([A-Za-z_][\w$]*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\s*(?:\{|;)?\s*$/u;
-var JAVA_CONTROL = /* @__PURE__ */ new Set(["if", "for", "while", "switch", "catch", "try", "else", "return", "new", "throw", "synchronized"]);
+var JAVA_METHOD_WITH_RETURN_RE = /^\s*(?:(?:public|protected|private|static|final|abstract|synchronized|native|default)\s+)*(?:<[^>]+>\s+)?([A-Za-z_][\w$<>,.?[\]]*(?:\s*\[\s*\])*)\s+([A-Za-z_][\w$]*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\s*(?:\{|;)\s*$/u;
+var JAVA_CTOR_RE = /^\s*(?:(?:public|protected|private)\s+)*([A-Za-z_][\w$]*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\s*\{\s*$/u;
+var JAVA_CONTROL = /* @__PURE__ */ new Set(["if", "for", "while", "switch", "catch", "try", "else", "return", "new", "throw", "synchronized", "assert", "package", "import", "case", "yield"]);
 var TS_DECL_RE = /^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(function|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/u;
 var TS_ARROW_RE = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=>/u;
 var TS_METHOD_RE = /^\s*(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>]+>)?\s*\([^)]*\)\s*(?::[^{;]+)?\s*\{/u;
-var TS_CONTROL = /* @__PURE__ */ new Set(["if", "for", "while", "switch", "catch", "function", "constructor", "return", "super"]);
+var TS_CONTROL = /* @__PURE__ */ new Set(["if", "for", "while", "switch", "catch", "function", "constructor", "return", "super", "else", "try"]);
 var PY_CLASS_RE = /^\s*class\s+([A-Za-z_]\w*)/u;
 var PY_DEF_RE = /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/u;
-var GO_TYPE_RE = /^\s*type\s+([A-Za-z_]\w*)\s+(struct|interface)\b/u;
-var GO_FUNC_RE = /^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]+\])?\s*\(/u;
+var GO_TYPE_RE = /^\s*type\s+([A-Za-z_]\w*)\s*(?:\[[^\]]+\]\s*)?(?:=\s*)?(struct|interface|\S+)/u;
+var GO_GROUP_TYPE_RE = /^\s*([A-Za-z_]\w*)\s*(?:\[[^\]]+\]\s*)?(?:=\s*)?(struct|interface|\S+)/u;
+var GO_FUNC_RE = /^\s*func\s+(?:\(([^)]+)\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]+\])?\s*\(/u;
 var CALL_TOKEN_RE = /\b([A-Za-z_$][\w$]*)\s*\(/gu;
 var SKIP_CALLS = /* @__PURE__ */ new Set([
   "if",
@@ -5681,20 +5741,60 @@ var SKIP_CALLS = /* @__PURE__ */ new Set([
   "make",
   "append"
 ]);
-function extractReferences(lines, declNamesByLine) {
+function joinMultiLineHeader(codeLines, startIndex, maxLookahead = 8) {
+  const first = codeLines[startIndex];
+  if (!first.includes("(")) return first;
+  let depth = 0;
+  for (const ch of first) {
+    if (ch === "(") depth += 1;
+    else if (ch === ")") depth -= 1;
+  }
+  if (depth <= 0) return first;
+  let combined = first.trimEnd();
+  const end = Math.min(codeLines.length - 1, startIndex + maxLookahead);
+  for (let j = startIndex + 1; j <= end; j += 1) {
+    const next = codeLines[j].trim();
+    if (!next) continue;
+    combined += ` ${next}`;
+    for (const ch of next) {
+      if (ch === "(") depth += 1;
+      else if (ch === ")") depth -= 1;
+    }
+    if (depth <= 0 && (next.includes("{") || next.endsWith(";") || next.includes("=>") || next.endsWith(")"))) {
+      break;
+    }
+  }
+  return combined;
+}
+function enclosingParent(containers, lineNo) {
+  for (let k = containers.length - 1; k >= 0; k -= 1) {
+    if (lineNo <= containers[k].endLine) return containers[k].name;
+  }
+  return void 0;
+}
+function extractGoReceiverType(receiver) {
+  if (!receiver) return void 0;
+  const parts = receiver.trim().split(/\s+/u);
+  const rawType = parts[parts.length - 1] ?? "";
+  const cleaned = rawType.replace(/^\*/u, "").replace(/\[.*$/u, "").trim();
+  return /^[A-Za-z_]\w*$/u.test(cleaned) ? cleaned : void 0;
+}
+function extractReferences(codeLines, rawLines, declNamesByLine, skipLines) {
   const refs = [];
-  for (let i = 0; i < lines.length; i += 1) {
+  for (let i = 0; i < codeLines.length; i += 1) {
     const lineNo = i + 1;
+    if (skipLines.has(lineNo)) continue;
     const declaredHere = declNamesByLine.get(lineNo);
-    const raw = lines[i];
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
+    const code = codeLines[i];
+    const trimmedCode = code.trim();
+    if (!trimmedCode || trimmedCode.startsWith("//") || trimmedCode.startsWith("#") || trimmedCode.startsWith("*") || trimmedCode.startsWith("/*")) continue;
+    const trimmedRaw = (rawLines[i] ?? code).trim();
     const seenOnLine = /* @__PURE__ */ new Set();
-    for (const match3 of raw.matchAll(CALL_TOKEN_RE)) {
+    for (const match3 of code.matchAll(CALL_TOKEN_RE)) {
       const name = match3[1];
       if (SKIP_CALLS.has(name) || name.length < 2 || seenOnLine.has(name) || declaredHere?.has(name)) continue;
       seenOnLine.add(name);
-      refs.push({ symbolName: name, line: lineNo, snippet: trimmed.slice(0, 120) });
+      refs.push({ symbolName: name, line: lineNo, snippet: trimmedRaw.slice(0, 120) });
     }
   }
   return refs;
@@ -5707,39 +5807,76 @@ function parseSourceStructure(filePath, content, language) {
   const codeLines = lang === "python" ? lines : stripCCommentsPreservingLines(normalized2).split("\n");
   const symbols = [];
   const declNamesByLine = /* @__PURE__ */ new Map();
+  const skipRefLines = /* @__PURE__ */ new Set();
+  const containers = [];
   const recordDecl = (lineNo, name) => {
     const set = declNamesByLine.get(lineNo) ?? /* @__PURE__ */ new Set();
     set.add(name);
     declNamesByLine.set(lineNo, set);
   };
+  const pushSymbol = (sym, explicitParent) => {
+    const parent = explicitParent ?? (sym.kind === "method" || sym.kind === "constructor" ? enclosingParent(containers, sym.startLine) : void 0);
+    symbols.push({
+      ...sym,
+      ...parent ? { parentSymbol: parent, qualifiedName: `${parent}.${sym.name}` } : { qualifiedName: sym.name }
+    });
+    if (["class", "interface", "record", "struct", "enum"].includes(sym.kind)) {
+      containers.push({ name: sym.name, endLine: sym.endLine });
+    }
+    recordDecl(sym.startLine, sym.name);
+  };
   let pyTripleQuote = null;
+  let inGoTypeGroup = false;
+  let javaMethodEndLine = 0;
   for (let i = 0; i < lines.length; i += 1) {
     const line = codeLines[i];
+    const lineNo = i + 1;
     if (lang === "python") {
       if (pyTripleQuote) {
+        skipRefLines.add(lineNo);
         pyTripleQuote = scanPythonTripleQuoteState(line, pyTripleQuote);
         continue;
       }
-      pyTripleQuote = scanPythonTripleQuoteState(line, null);
+      const nextTriple = scanPythonTripleQuoteState(line, null);
+      if (nextTriple) {
+        skipRefLines.add(lineNo);
+        pyTripleQuote = nextTriple;
+        continue;
+      }
+      if (/^\s*(?:"""[\s\S]*"""|'''[\s\S]*''')\s*$/u.test(line)) {
+        skipRefLines.add(lineNo);
+        continue;
+      }
     }
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
-    const lineNo = i + 1;
     if (lang === "java") {
       const typeMatch = line.match(JAVA_TYPE_RE);
       if (typeMatch) {
         const kind = typeMatch[1];
         const name = typeMatch[2];
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         continue;
       }
-      const methodMatch = line.match(JAVA_METHOD_RE);
-      if (methodMatch && !JAVA_CONTROL.has(methodMatch[1])) {
-        const name = methodMatch[1];
-        const kind = /^[A-Z]/u.test(name) ? "constructor" : "method";
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+      if (lineNo <= javaMethodEndLine) continue;
+      const parent = enclosingParent(containers, lineNo);
+      const header = joinMultiLineHeader(codeLines, i);
+      if (!header.includes("=") && !trimmed.startsWith("@")) {
+        const retMatch = header.match(JAVA_METHOD_WITH_RETURN_RE);
+        if (retMatch && !JAVA_CONTROL.has(retMatch[1]) && !JAVA_CONTROL.has(retMatch[2])) {
+          const name = retMatch[2];
+          const endLine = header.trimEnd().endsWith(";") ? lineNo : findBraceBlockEnd(lines, i, lang);
+          if (endLine > lineNo) javaMethodEndLine = endLine;
+          pushSymbol({ name, kind: "method", startLine: lineNo, endLine, docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(header) });
+          continue;
+        }
+        const ctorMatch = parent ? header.match(JAVA_CTOR_RE) : null;
+        if (ctorMatch && ctorMatch[1] === parent && !JAVA_CONTROL.has(ctorMatch[1])) {
+          const name = ctorMatch[1];
+          const endLine = findBraceBlockEnd(lines, i, lang);
+          if (endLine > lineNo) javaMethodEndLine = endLine;
+          pushSymbol({ name, kind: "constructor", startLine: lineNo, endLine, docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(header) });
+        }
       }
       continue;
     }
@@ -5748,22 +5885,20 @@ function parseSourceStructure(filePath, content, language) {
       if (declMatch) {
         const kind = declMatch[1];
         const name = declMatch[2];
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         continue;
       }
-      const arrowMatch = line.match(TS_ARROW_RE);
+      const header = joinMultiLineHeader(codeLines, i);
+      const arrowMatch = header.match(TS_ARROW_RE);
       if (arrowMatch) {
         const name = arrowMatch[1];
-        symbols.push({ name, kind: "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind: "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(header) });
         continue;
       }
-      const methodMatch = line.match(TS_METHOD_RE);
+      const methodMatch = header.match(TS_METHOD_RE);
       if (methodMatch && !TS_CONTROL.has(methodMatch[1])) {
         const name = methodMatch[1];
-        symbols.push({ name, kind: "method", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind: "method", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(header) });
       }
       continue;
     }
@@ -5771,41 +5906,64 @@ function parseSourceStructure(filePath, content, language) {
       const clsMatch = line.match(PY_CLASS_RE);
       if (clsMatch) {
         const name = clsMatch[1];
-        symbols.push({ name, kind: "class", startLine: lineNo, endLine: findPythonBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind: "class", startLine: lineNo, endLine: findPythonBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         continue;
       }
       const defMatch = line.match(PY_DEF_RE);
       if (defMatch) {
         const name = defMatch[1];
         const isMethod = line.length - line.trimStart().length > 0;
-        symbols.push({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findPythonBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findPythonBlockEnd(lines, i), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
       }
       continue;
     }
     if (lang === "go") {
+      if (/^\s*type\s*\(\s*$/u.test(line)) {
+        inGoTypeGroup = true;
+        continue;
+      }
+      if (inGoTypeGroup) {
+        if (/^\s*\)\s*$/u.test(line) && !enclosingParent(containers, lineNo)) {
+          inGoTypeGroup = false;
+          continue;
+        }
+        if (enclosingParent(containers, lineNo)) continue;
+        const groupMatch = line.match(GO_GROUP_TYPE_RE);
+        if (groupMatch) {
+          const name = groupMatch[1];
+          const rawKind = groupMatch[2];
+          const kind = rawKind === "struct" || rawKind === "interface" ? rawKind : "type";
+          const endLine = rawKind === "struct" || rawKind === "interface" ? findBraceBlockEnd(lines, i, lang) : lineNo;
+          pushSymbol({ name, kind, startLine: lineNo, endLine, docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
+          continue;
+        }
+      }
       const typeMatch = line.match(GO_TYPE_RE);
       if (typeMatch) {
         const name = typeMatch[1];
-        const kind = typeMatch[2];
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        const rawKind = typeMatch[2];
+        const kind = rawKind === "struct" || rawKind === "interface" ? rawKind : "type";
+        const endLine = rawKind === "struct" || rawKind === "interface" ? findBraceBlockEnd(lines, i, lang) : lineNo;
+        pushSymbol({ name, kind, startLine: lineNo, endLine, docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
         continue;
       }
-      const funcMatch = line.match(GO_FUNC_RE);
+      const header = joinMultiLineHeader(codeLines, i);
+      const funcMatch = header.match(GO_FUNC_RE);
       if (funcMatch) {
-        const name = funcMatch[1];
-        const isMethod = /^\s*func\s*\(/u.test(line);
-        symbols.push({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        const receiverType = extractGoReceiverType(funcMatch[1]);
+        const name = funcMatch[2];
+        const isMethod = Boolean(funcMatch[1]);
+        pushSymbol(
+          { name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findBraceBlockEnd(lines, i, lang), docStartLine: expandLeadingContext(lines, lineNo, lang), signature: cleanSignature(header) },
+          receiverType
+        );
       }
     }
   }
   return {
     language: lang,
     symbols,
-    references: extractReferences(lines, declNamesByLine),
+    references: extractReferences(codeLines, lines, declNamesByLine, skipRefLines),
     imports: extractImports(normalized2, lang)
   };
 }
@@ -9344,10 +9502,69 @@ function load3(dir) {
 function registry(root) {
   return load3(storePath(root, false));
 }
+var LOCK_STALE_MS = 15e3;
+var LOCK_RETRIES = 5;
+var LOCK_BACKOFF_MS = 30;
+var SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+function sleepSync(ms) {
+  Atomics.wait(SLEEP_BUF, 0, 0, ms);
+}
+function isPidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+function acquireLock(lock) {
+  const token2 = `${process.pid}:${Date.now()}:${randomUUID3().slice(0, 8)}`;
+  let lastError;
+  for (let attempt = 0; attempt <= LOCK_RETRIES; attempt += 1) {
+    try {
+      fs34.writeFileSync(lock, token2, { flag: "wx", mode: 384 });
+      return token2;
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      lastError = err;
+      let recovered = false;
+      try {
+        const stat3 = fs34.lstatSync(lock);
+        const raw = fs34.readFileSync(lock, "utf8").trim();
+        const pid = Number(raw.split(":")[0]);
+        const ageMs = Date.now() - stat3.mtimeMs;
+        if (ageMs > LOCK_STALE_MS || Number.isSafeInteger(pid) && pid > 0 && !isPidAlive(pid)) {
+          fs34.unlinkSync(lock);
+          recovered = true;
+        }
+      } catch (inspectErr) {
+        if (inspectErr?.code === "ENOENT") recovered = true;
+      }
+      if (recovered) {
+        try {
+          fs34.writeFileSync(lock, token2, { flag: "wx", mode: 384 });
+          return token2;
+        } catch (retryErr) {
+          if (retryErr?.code !== "EEXIST") throw retryErr;
+          lastError = retryErr;
+        }
+      }
+      if (attempt < LOCK_RETRIES) sleepSync(LOCK_BACKOFF_MS * (attempt + 1));
+    }
+  }
+  throw lastError || Error(`Failed to acquire lock: ${lock}`);
+}
+function releaseLock(lock, token2) {
+  try {
+    if (fs34.readFileSync(lock, "utf8").trim() === token2) fs34.unlinkSync(lock);
+  } catch {
+  }
+}
 function transaction(root, fn) {
   const dir = storePath(root, true);
   const lock = path32.join(dir, "writer.lock");
-  fs34.writeFileSync(lock, String(process.pid), { flag: "wx", mode: 384 });
+  const token2 = acquireLock(lock);
   try {
     const tasks = load3(dir);
     const save = () => atomic(path32.join(dir, "worktrees.json"), JSON.stringify({ version: 1, tasks }));
@@ -9355,7 +9572,7 @@ function transaction(root, fn) {
     save();
     return value2;
   } finally {
-    fs34.unlinkSync(lock);
+    releaseLock(lock, token2);
   }
 }
 function update(task, opts) {

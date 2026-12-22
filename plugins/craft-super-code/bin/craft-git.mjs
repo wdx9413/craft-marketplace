@@ -630,10 +630,69 @@ function load(dir) {
 function registry(root) {
   return load(storePath(root, false));
 }
+var LOCK_STALE_MS = 15e3;
+var LOCK_RETRIES = 5;
+var LOCK_BACKOFF_MS = 30;
+var SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+function sleepSync(ms) {
+  Atomics.wait(SLEEP_BUF, 0, 0, ms);
+}
+function isPidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+function acquireLock(lock) {
+  const token = `${process.pid}:${Date.now()}:${randomUUID2().slice(0, 8)}`;
+  let lastError;
+  for (let attempt = 0; attempt <= LOCK_RETRIES; attempt += 1) {
+    try {
+      fs3.writeFileSync(lock, token, { flag: "wx", mode: 384 });
+      return token;
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      lastError = err;
+      let recovered = false;
+      try {
+        const stat3 = fs3.lstatSync(lock);
+        const raw = fs3.readFileSync(lock, "utf8").trim();
+        const pid = Number(raw.split(":")[0]);
+        const ageMs = Date.now() - stat3.mtimeMs;
+        if (ageMs > LOCK_STALE_MS || Number.isSafeInteger(pid) && pid > 0 && !isPidAlive(pid)) {
+          fs3.unlinkSync(lock);
+          recovered = true;
+        }
+      } catch (inspectErr) {
+        if (inspectErr?.code === "ENOENT") recovered = true;
+      }
+      if (recovered) {
+        try {
+          fs3.writeFileSync(lock, token, { flag: "wx", mode: 384 });
+          return token;
+        } catch (retryErr) {
+          if (retryErr?.code !== "EEXIST") throw retryErr;
+          lastError = retryErr;
+        }
+      }
+      if (attempt < LOCK_RETRIES) sleepSync(LOCK_BACKOFF_MS * (attempt + 1));
+    }
+  }
+  throw lastError || Error(`Failed to acquire lock: ${lock}`);
+}
+function releaseLock(lock, token) {
+  try {
+    if (fs3.readFileSync(lock, "utf8").trim() === token) fs3.unlinkSync(lock);
+  } catch {
+  }
+}
 function transaction(root, fn) {
   const dir = storePath(root, true);
   const lock = path3.join(dir, "writer.lock");
-  fs3.writeFileSync(lock, String(process.pid), { flag: "wx", mode: 384 });
+  const token = acquireLock(lock);
   try {
     const tasks = load(dir);
     const save = () => atomic(path3.join(dir, "worktrees.json"), JSON.stringify({ version: 1, tasks }));
@@ -641,7 +700,7 @@ function transaction(root, fn) {
     save();
     return value;
   } finally {
-    fs3.unlinkSync(lock);
+    releaseLock(lock, token);
   }
 }
 function event(task, kind) {

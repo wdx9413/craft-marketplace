@@ -195,15 +195,24 @@ import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
 var DEFAULT_PRICING_TABLE = {
+  "claude-opus-4-6": { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 },
+  "claude-opus-4-5": { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 },
   "claude-opus-4": { input: 15, output: 75, cache_read: 1.5, cache_write: 18.75 },
+  "claude-sonnet-4-6": { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 },
+  "claude-sonnet-4-5": { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 },
   "claude-sonnet-4": { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 },
   "claude-3-7-sonnet": { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 },
   "claude-3-5-sonnet": { input: 3, output: 15, cache_read: 0.3, cache_write: 3.75 },
+  "claude-haiku-4-5": { input: 1, output: 5, cache_read: 0.1, cache_write: 1.25 },
   "claude-haiku-4": { input: 0.8, output: 4, cache_read: 0.08, cache_write: 1 },
   "claude-3-5-haiku": { input: 0.8, output: 4, cache_read: 0.08, cache_write: 1 },
-  "gpt-5": { input: 1.25, output: 10, cache_read: 0.125 },
+  "gpt-5-mini": { input: 0.25, output: 2, cache_read: 0.025 },
+  "gpt-5-nano": { input: 0.05, output: 0.4, cache_read: 5e-3 },
   "gpt-5-codex": { input: 1.25, output: 10, cache_read: 0.125 },
+  "gpt-5": { input: 1.25, output: 10, cache_read: 0.125 },
+  "gpt-4.1-mini": { input: 0.4, output: 1.6, cache_read: 0.1 },
   "gpt-4.1": { input: 2, output: 8, cache_read: 0.5 },
+  "o3-mini": { input: 1.1, output: 4.4, cache_read: 0.55 },
   "o3": { input: 2, output: 8, cache_read: 0.5 },
   "o4-mini": { input: 1.1, output: 4.4, cache_read: 0.275 },
   "gemini-2.5-pro": { input: 1.25, output: 10, cache_read: 0.3125 },
@@ -247,7 +256,11 @@ function matchModelPrice(model, table) {
   let bestKey = null;
   for (const key of Object.keys(table)) {
     const k = key.toLowerCase();
-    if (normalized === k || normalized.startsWith(`${k}-`) || normalized.startsWith(`${k}.`) || normalized.startsWith(`${k}_`) || normalized.startsWith(k)) {
+    if (normalized === k || normalized.startsWith(`${k}-`) || normalized.startsWith(`${k}.`) || normalized.startsWith(`${k}_`)) {
+      const suffix = normalized.slice(k.length + 1);
+      if (suffix && /^(?:mini|nano|flash|lite|haiku)(?:$|[-._])/u.test(suffix) && !/(?:mini|nano|flash|lite|haiku)/u.test(k)) {
+        continue;
+      }
       if (!bestKey || k.length > bestKey.length) bestKey = key;
     }
   }
@@ -257,12 +270,15 @@ function estimateCostUsd(model, totals, table = DEFAULT_PRICING_TABLE) {
   const hit = matchModelPrice(model, table);
   if (!hit) return { usd: null, matched: null };
   const p = hit.price;
-  const input = Math.max(0, totals.input_tokens ?? 0);
-  const output = Math.max(0, totals.output_tokens ?? 0);
+  const rawInput = Math.max(0, totals.input_tokens ?? 0);
+  const rawOutput = Math.max(0, totals.output_tokens ?? 0);
   const cacheRead = Math.max(0, totals.cache_read_tokens ?? 0);
   const cacheWrite = Math.max(0, totals.cache_write_tokens ?? 0);
   const reasoning = Math.max(0, totals.reasoning_tokens ?? 0);
-  const usd = (input * p.input + output * p.output + cacheRead * (p.cache_read ?? p.input * 0.25) + cacheWrite * (p.cache_write ?? p.input * 1.25) + reasoning * (p.reasoning ?? p.output)) / 1e6;
+  const isOpenAiFamily = /^(?:gpt-|o[134](?:$|[-._]))/u.test(hit.key);
+  const billableInput = isOpenAiFamily && cacheRead <= rawInput ? rawInput - cacheRead : rawInput;
+  const billableOutput = isOpenAiFamily && reasoning <= rawOutput ? rawOutput - reasoning : rawOutput;
+  const usd = (billableInput * p.input + billableOutput * p.output + cacheRead * (p.cache_read ?? p.input * 0.25) + cacheWrite * (p.cache_write ?? p.input * 1.25) + reasoning * (p.reasoning ?? p.output)) / 1e6;
   return { usd: Number(usd.toFixed(6)), matched: hit.key };
 }
 
@@ -698,7 +714,7 @@ function isCraftCodebaseServer(server) {
 function detectCraftCliBuckets(commandText) {
   const buckets = [];
   if (/\bcraft-cb(?:\.mjs)?\b/iu.test(commandText)) buckets.push(CRAFT_CODEBASE2);
-  if (/\bcraft-(?:verify|review|classify)(?:\.mjs)?\b/iu.test(commandText)) buckets.push(CRAFT_SUPER_CODE2);
+  if (/\bcraft-(?:verify|review|classify|delivery|worktree|security|coverage|handoff|ddl-check|loop|git|contract|diagnose|tools)(?:\.mjs)?\b/iu.test(commandText)) buckets.push(CRAFT_SUPER_CODE2);
   if (/\bcraft-ctx(?:\.mjs)?\b/iu.test(commandText)) buckets.push(CRAFT_CONTEXT2);
   return buckets;
 }
@@ -868,6 +884,10 @@ function parseCodexLines(lines) {
   const craftContextTurns = /* @__PURE__ */ new Set();
   const craftCodebaseTurns = /* @__PURE__ */ new Set();
   const craftSuperCodeTurns = /* @__PURE__ */ new Set();
+  const hasTokenUsageRecord = records.some(
+    (obj) => obj.type === "token_usage_record" && isRecord(obj.payload) && codexUsage(obj.payload.usage) !== void 0
+  );
+  const seenTokenCountSnapshots = /* @__PURE__ */ new Set();
   let currentTurn = "";
   for (const obj of records) {
     if (obj.type === "turn_context" && isRecord(obj.payload)) {
@@ -903,6 +923,29 @@ function parseCodexLines(lines) {
         model: rawModel === void 0 ? "(unknown)" : normalizeModel(rawModel),
         usage: usageRaw,
         ...taskMetadata(payload2),
+        craftTurn: false,
+        craftCodebaseTurn: false,
+        craftBuckets: []
+      });
+      continue;
+    }
+    if (!hasTokenUsageRecord && obj.type === "event_msg" && isRecord(obj.payload) && obj.payload.type === "token_count" && isRecord(obj.payload.info)) {
+      const lastUsage = codexUsage(obj.payload.info.last_token_usage);
+      const at = asString(obj.timestamp);
+      if (!lastUsage || !at) continue;
+      const turnId = asString(obj.payload.turn_id) ?? currentTurn;
+      const snapshotSig = obj.payload.info.total_token_usage ? JSON.stringify(obj.payload.info.total_token_usage) : `${turnId}:${JSON.stringify(lastUsage)}`;
+      if (seenTokenCountSnapshots.has(snapshotSig)) continue;
+      seenTokenCountSnapshots.add(snapshotSig);
+      const rawModel = asString(obj.payload.model) ?? turnModels.get(turnId);
+      const id = asString(obj.payload.response_id) ?? `codex-tc-${turnId || "turn"}-${seenTokenCountSnapshots.size}`;
+      usage.push({
+        id,
+        at,
+        turnId,
+        model: rawModel === void 0 ? "(unknown)" : normalizeModel(rawModel),
+        usage: lastUsage,
+        ...taskMetadata(obj.payload),
         craftTurn: false,
         craftCodebaseTurn: false,
         craftBuckets: []
@@ -1139,10 +1182,26 @@ function resolveAntigravityLogRoots(env = process.env) {
     join2(gemini, "antigravity-ide", "brain")
   ];
 }
-function detectPluginBucket(text) {
-  if (/\bcraft-cb(?:\.mjs)?\b|craft_codebase|craft-codebase/iu.test(text)) return "craft-codebase";
-  if (/\bcraft-(?:verify|review|classify)(?:\.mjs)?\b|craft-super-code|super-code/iu.test(text)) return "craft-super-code";
-  if (/\bcraft-ctx(?:\.mjs)?\b|craft_context|craft-context/iu.test(text)) return "craft-context";
+function detectPluginBucket(obj) {
+  const structuredParts = [];
+  for (const key of ["tool_name", "toolName", "name", "plugin", "skill", "server", "command", "cmd", "path"]) {
+    const val = obj[key];
+    if (typeof val === "string" && val) structuredParts.push(val);
+  }
+  for (const nestedKey of ["tool_call", "toolCall", "tool_input", "args", "metadata"]) {
+    const nested = obj[nestedKey];
+    if (nested && typeof nested === "object") structuredParts.push(JSON.stringify(nested));
+  }
+  const structured = structuredParts.join(" ");
+  if (/\bcraft-cb(?:\.mjs)?\b|craft_codebase|craft-codebase/iu.test(structured)) return "craft-codebase";
+  if (/\bcraft-(?:verify|review|classify|delivery|worktree|security|coverage|handoff|clarify)(?:\.mjs)?\b|craft-super-code/iu.test(structured)) return "craft-super-code";
+  if (/\bcraft-ctx(?:\.mjs)?\b|craft_context|craft-context/iu.test(structured)) return "craft-context";
+  const content = typeof obj.content === "string" ? obj.content : "";
+  if (content) {
+    if (/\bcraft-cb(?:\.mjs)?\b/iu.test(content)) return "craft-codebase";
+    if (/\bcraft-(?:verify|review|classify|delivery|worktree|security|coverage|handoff)(?:\.mjs)?\b/iu.test(content)) return "craft-super-code";
+    if (/\bcraft-ctx(?:\.mjs)?\b/iu.test(content)) return "craft-context";
+  }
   return null;
 }
 function asNum(value) {
@@ -1165,7 +1224,7 @@ function extractUsage(raw) {
   };
   return Object.keys(usage).length > 0 ? usage : null;
 }
-function parseAntigravityLines(lines, conversationId = "") {
+function parseAntigravityLines(lines, conversationId = "", fallbackAt = (/* @__PURE__ */ new Date(0)).toISOString()) {
   const usageById = /* @__PURE__ */ new Map();
   const contextCosts = [];
   const instructions = [];
@@ -1181,9 +1240,8 @@ function parseAntigravityLines(lines, conversationId = "") {
     } catch {
       continue;
     }
-    const at = typeof obj.created_at === "string" ? obj.created_at : typeof obj.timestamp === "string" ? obj.timestamp : typeof obj.at === "string" ? obj.at : (/* @__PURE__ */ new Date(0)).toISOString();
-    const serialized = JSON.stringify(obj);
-    const bucket = detectPluginBucket(serialized);
+    const at = typeof obj.created_at === "string" ? obj.created_at : typeof obj.timestamp === "string" ? obj.timestamp : typeof obj.at === "string" ? obj.at : fallbackAt;
+    const bucket = detectPluginBucket(obj);
     if (obj.type === "instruction" && typeof obj.path === "string") {
       const chars = asNum(obj.chars) ?? (typeof obj.content === "string" ? obj.content.length : 0);
       instructions.push({
@@ -1244,12 +1302,12 @@ async function readAntigravityLogs(roots, range) {
     for (const convId of entries) {
       const logPath = join2(root, convId, ".system_generated", "logs", "transcript.jsonl");
       try {
+        const st = await stat2(logPath);
         if (fromMs !== void 0 && Number.isFinite(fromMs)) {
-          const st = await stat2(logPath);
           if (st.isFile() && st.mtimeMs < fromMs - 864e5) continue;
         }
         const content = await readFile2(logPath, "utf8");
-        const parsed = parseAntigravityLines(content.split(/\r?\n/u), convId);
+        const parsed = parseAntigravityLines(content.split(/\r?\n/u), convId, new Date(st.mtimeMs).toISOString());
         allUsage.push(...parsed.usage);
         allCosts.push(...parsed.contextCosts);
         allInstructions.push(...parsed.instructions);
@@ -2141,8 +2199,9 @@ function summarizeHighlights(plugin, events) {
     const denied = events.filter((e) => e.outcome === "denied").length;
     const asked = events.filter((e) => e.outcome === "asked").length;
     const redacted = events.filter((e) => e.metrics.decision === "redacted").length;
+    const allowed = events.filter((e) => e.metrics.decision === "allow").length;
     const errors = events.filter((e) => e.outcome === "error").length;
-    return { denied, asked, redacted, errors };
+    return { denied, asked, redacted, allowed, errors };
   }
   return {};
 }
@@ -2162,6 +2221,10 @@ function summarizeTasks(events) {
   return Array.from(groups, ([task_hash, group]) => {
     const slim = group.filter((e) => String(e.plugin) === "craft-slim");
     const sum = (key, rows = group) => rows.length && rows.every((e) => Number.isFinite(e.metrics[key]) && numMetric(e, key) >= 0) ? rows.reduce((n, e) => n + numMetric(e, key), 0) : null;
+    const sumPresent = (key, rows = group) => {
+      const matched = rows.filter((e) => e.metrics[key] !== void 0);
+      return matched.length && matched.every((e) => Number.isFinite(e.metrics[key]) && numMetric(e, key) >= 0) ? matched.reduce((n, e) => n + numMetric(e, key), 0) : null;
+    };
     const compressed = slim.filter((e) => e.cmd !== "expand");
     const expanded = slim.filter((e) => e.cmd === "expand");
     const raw = sum("raw_chars", compressed);
@@ -2175,9 +2238,9 @@ function summarizeTasks(events) {
       duration_ms: group.reduce((n, e) => n + e.duration_ms, 0),
       net_saved_chars: saved,
       estimated_saved_tokens: saved === null ? null : Math.trunc(saved / 3),
-      measured_tokens: sum("measured_tokens"),
-      retries: sum("retries"),
-      cost_usd: sum("cost_usd")
+      measured_tokens: sumPresent("measured_tokens"),
+      retries: sumPresent("retries"),
+      cost_usd: sumPresent("cost_usd")
     };
   });
 }

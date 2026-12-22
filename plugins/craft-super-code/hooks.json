@@ -10,7 +10,7 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "node ./bin/context-monitor.mjs",
+        "command": "node ./bin/context-monitor.mjs --host antigravity",
         "timeout": 3
       }
     ],

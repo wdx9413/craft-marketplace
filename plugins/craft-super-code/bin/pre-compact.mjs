@@ -1383,10 +1383,69 @@ function load(dir) {
   if (data.version !== 1 || !Array.isArray(data.tasks)) throw Error("Unsupported registry");
   return data.tasks;
 }
+var LOCK_STALE_MS = 15e3;
+var LOCK_RETRIES = 5;
+var LOCK_BACKOFF_MS = 30;
+var SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+function sleepSync(ms) {
+  Atomics.wait(SLEEP_BUF, 0, 0, ms);
+}
+function isPidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+function acquireLock(lock) {
+  const token = `${process.pid}:${Date.now()}:${randomUUID3().slice(0, 8)}`;
+  let lastError;
+  for (let attempt = 0; attempt <= LOCK_RETRIES; attempt += 1) {
+    try {
+      fs23.writeFileSync(lock, token, { flag: "wx", mode: 384 });
+      return token;
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      lastError = err;
+      let recovered = false;
+      try {
+        const stat3 = fs23.lstatSync(lock);
+        const raw = fs23.readFileSync(lock, "utf8").trim();
+        const pid = Number(raw.split(":")[0]);
+        const ageMs = Date.now() - stat3.mtimeMs;
+        if (ageMs > LOCK_STALE_MS || Number.isSafeInteger(pid) && pid > 0 && !isPidAlive(pid)) {
+          fs23.unlinkSync(lock);
+          recovered = true;
+        }
+      } catch (inspectErr) {
+        if (inspectErr?.code === "ENOENT") recovered = true;
+      }
+      if (recovered) {
+        try {
+          fs23.writeFileSync(lock, token, { flag: "wx", mode: 384 });
+          return token;
+        } catch (retryErr) {
+          if (retryErr?.code !== "EEXIST") throw retryErr;
+          lastError = retryErr;
+        }
+      }
+      if (attempt < LOCK_RETRIES) sleepSync(LOCK_BACKOFF_MS * (attempt + 1));
+    }
+  }
+  throw lastError || Error(`Failed to acquire lock: ${lock}`);
+}
+function releaseLock(lock, token) {
+  try {
+    if (fs23.readFileSync(lock, "utf8").trim() === token) fs23.unlinkSync(lock);
+  } catch {
+  }
+}
 function transaction(root, fn) {
   const dir = storePath(root, true);
   const lock = path20.join(dir, "writer.lock");
-  fs23.writeFileSync(lock, String(process.pid), { flag: "wx", mode: 384 });
+  const token = acquireLock(lock);
   try {
     const tasks = load(dir);
     const save = () => atomic(path20.join(dir, "worktrees.json"), JSON.stringify({ version: 1, tasks }));
@@ -1394,7 +1453,7 @@ function transaction(root, fn) {
     save();
     return value;
   } finally {
-    fs23.unlinkSync(lock);
+    releaseLock(lock, token);
   }
 }
 function event(task, kind) {

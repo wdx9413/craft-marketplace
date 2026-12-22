@@ -23,7 +23,7 @@
 - 宿主负责压缩。按提醒自动准备交接，用户选择换会话后才启动。
 
 ## 4. Subagent 决策边界（Context-Centric，拒绝机械按角色拆分）
-- **禁止过度拆分**：单仓 简单 改动由主循环直接完成，不按前端/后端/测试机械拆角色（避免 3–10× 无谓 Token 开销）。
+- **禁止过度拆分**：单仓简单改动由主循环直接完成，不按前端/后端/测试机械拆角色（避免 3–10× 无谓 Token 开销）。
 - **必须/优先派发只读 Subagent（按 Tool-call 模式返回精炼结论+文件行号，主循环掌控全局状态）的 4 个条件**：
   1. **高噪音数据污染主上下文**：跨 >=2 仓代码审计、海量构建/测试日志排查，把原始噪音隔离在 Subagent 独立窗口内。
   2. **无强依赖的并行探索**：多仓基线盘点、DB/API/前端独立方向排查，并发换取探索覆盖面与速度。
@@ -32,15 +32,15 @@
 - 仅当子任务必须与用户直接进行多轮独立交互时，才执行控制权 Handoff。
 
 ## 5. 两层分支拓扑、跨会话认领与 Worktree 生命周期（`craft-worktree.mjs`）
-- 先用 craft-worktree topology --json 核实仓库主干、测试、预发及自定义角色。团队可在根目录 craft-branches.yaml 记录角色、用途和依据。详见 references/branch-roles.md。待确认的角色不自动推断，不据此授予合并或推送权限。
+- 先用 `craft-worktree topology --json` 核实仓库主干、测试、预发及自定义角色。团队可在根目录 `craft-branches.yaml` 记录角色、用途和依据。详见 `references/branch-roles.md`。待确认的角色不自动推断，不据此授予合并或推送权限。
 - **第 1 层：复用优先 + 隔离开发分支（`feat/csc-*` / `fix/csc-*` / `hotfix/csc-*`）**：
   - 开工前运行 `craft-worktree.mjs resolve --type <feature|bugfix|hotfix|docs> --topic "<需求>"`：若用户指定分支或当前已在非主干/非环境开发分支上，直接复用，**不再嵌套切新分支**；若跨新会话聊同一任务，命中已有活跃 worktree 时直接续接；否则按需求类型从对应基线创建隔离 worktree 并 `register` 主题。
-  - 用户限定本地时不推送。仅本插件创建且已有授权的 feat/csc-* 或 fix/csc-* 隔离分支，在验证、独立评审和验收通过后精确暂存任务文件，提交并非强制推送。复用其他分支、hotfix 及合并后推送须另核对明确授权。
+  - 用户限定本地时不推送。仅本插件创建且已有授权的 `feat/csc-*` 或 `fix/csc-*` 隔离分支，在验证、独立评审和验收通过后精确暂存任务文件，提交并非强制推送。复用其他分支、hotfix 及合并后推送须另核对明确授权。
 - **第 2 层：环境推进与合并后回收**：
   1. 合并任意目标分支 `<target>`（以仓库角色及明确授权为准）均先 `git fetch origin <target>`，在临时 `--detach` worktree 执行 `git merge --no-ff`，绝不污染主工作树；
   2. 解决文本冲突严禁顺手加功能或无关重构；语义互斥冲突须列点请用户拍板；合并后在合并树重跑 `craft-verify`；
   3. **推送前强制停顿确认**：询问「是否推送到远端 `<target>`？」，确认后再推并清理临时合并 worktree；
-  4. **开发分支清理闸门（默认 `ask`）**：只合入测试或预发等环境分支时保留开发分支。仅在合入并推送已确认主干 且 `git branch --merged` 确认无未提交改动后，询问用户是否通过 `craft-worktree.mjs cleanup --branch <name> --apply` 清理开发 worktree 与本地分支（并在 `craft-ctx maintain` 自动过期已删分支记忆）。
+  4. **开发分支清理闸门（默认 `ask`）**：只合入测试或预发等环境分支时保留开发分支。仅在合入并推送已确认主干且 `git branch --merged` 确认无未提交改动后，询问用户是否通过 `craft-worktree.mjs cleanup --branch <name> --apply` 清理开发 worktree 与本地分支（并在 `craft-ctx maintain` 自动过期已删分支记忆）。
 
 ## 6. 可扩展增强规范插槽（Core + Overlay，不写死、不撑爆上下文）
 - **Core 不可削弱**：内置安全红线（SQLi/PII/禁强推主干/验证门禁）不可被任何增强规范关闭。

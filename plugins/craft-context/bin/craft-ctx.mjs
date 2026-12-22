@@ -1928,9 +1928,9 @@ var CraftContextStore = class {
     fs5.appendFileSync(p, `${JSON.stringify(event)}
 `, "utf8");
   }
-  computeLocalImpressionCounts() {
+  computeLocalImpressionCounts(events = this.readLocalEvents()) {
     const counts = /* @__PURE__ */ new Map();
-    for (const ev of this.readLocalEvents()) {
+    for (const ev of events) {
       if ((ev.type === "recall" || ev.type === "display") && Array.isArray(ev.entries)) {
         for (const item of ev.entries) {
           counts.set(item.id, (counts.get(item.id) ?? 0) + 1);
@@ -2345,10 +2345,11 @@ var CraftContextStore = class {
     const queryLower = query.toLowerCase();
     const querySymbols = extractQuerySymbols(query);
     const errorKeyLower = (options.errorKey ?? "").trim().toLowerCase();
-    const localImpressions = this.computeLocalImpressionCounts();
+    const localEvents = this.readLocalEvents();
+    const localImpressions = this.computeLocalImpressionCounts(localEvents);
     const visibility = /* @__PURE__ */ new Map();
     const workflowStates = /* @__PURE__ */ new Map();
-    for (const event of this.readLocalEvents()) {
+    for (const event of localEvents) {
       if (event.type === "visibility" && event.visibility) visibility.set(event.entryId + "@" + event.revision, event.visibility);
       if (event.entryId && event.revision && (event.type === "workflow" || ["misleading", "fail"].includes(event.outcome ?? ""))) {
         workflowStates.set(event.entryId + "@" + event.revision, event.workflowState === "enabled");
@@ -2364,13 +2365,15 @@ var CraftContextStore = class {
       const searchableLower = `${entry.scenarioKey ?? ""} ${entry.tags.join(" ")} ${entry.summary} ${entry.targetPath ?? ""} ${body}`.toLowerCase();
       const textScore = primaryMap.get(entry.id) ?? 0;
       const synScore = synonymMap.get(entry.id) ?? 0;
+      const queryTagHits = entry.tags.filter((t) => queryLower.includes(t.toLowerCase())).length;
       const tagHits = entry.tags.filter((t) => queryLower.includes(t.toLowerCase()) || activeScopeTags.has(t.toLowerCase())).length;
       const notePathMatch = entry.member === "notes" && entry.targetPath ? entry.targetPath === "." || currentPathNorm && (currentPathNorm === entry.targetPath || currentPathNorm.startsWith(`${entry.targetPath.replace(/\/+$/u, "")}/`)) ? 1 : 0 : 0;
+      const specificNotePathMatch = entry.member === "notes" && entry.targetPath && entry.targetPath !== "." && Boolean(currentPathNorm && (currentPathNorm === entry.targetPath || currentPathNorm.startsWith(`${entry.targetPath.replace(/\/+$/u, "")}/`)));
       const scenarioMatch = entry.member === "experience" && entry.scenarioKey && queryLower.includes(entry.scenarioKey.toLowerCase()) ? 1 : 0;
       const errorMatch = errorKeyLower && searchableLower.includes(errorKeyLower) ? 1 : 0;
       const symbolMatch = querySymbols.some((sym) => searchableLower.includes(sym)) ? 1 : 0;
       const alwaysTopBoost = entry.alwaysTop === true && entry.member === "memory" ? 1 : 0;
-      if (query.trim() && textScore === 0 && synScore === 0 && scopeExact === 0 && tagHits === 0 && notePathMatch === 0 && scenarioMatch === 0 && errorMatch === 0 && symbolMatch === 0 && alwaysTopBoost === 0) {
+      if (query.trim() && textScore === 0 && synScore === 0 && queryTagHits === 0 && !specificNotePathMatch && scenarioMatch === 0 && errorMatch === 0 && symbolMatch === 0 && alwaysTopBoost === 0) {
         continue;
       }
       const hitReason = [];

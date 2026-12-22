@@ -46,6 +46,7 @@
     ],
     "PostToolUse": [
       {
+        "matcher": "apply_patch|Write|Edit|MultiEdit|NotebookEdit|exec|exec_command|shell|Bash|PowerShell",
         "hooks": [
           {
             "type": "command",

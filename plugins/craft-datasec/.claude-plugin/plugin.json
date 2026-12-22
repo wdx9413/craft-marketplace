@@ -1,6 +1,6 @@
 {
   "name": "craft-datasec",
-  "version": "0.39.0",
+  "version": "0.40.0",
   "description": "Zero-dependency local sensitive text redaction hook for Claude Code, Codex, and Antigravity.",
   "author": {
     "name": "wdx9413"

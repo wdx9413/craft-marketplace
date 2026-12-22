@@ -176,10 +176,69 @@ function load(dir) {
 function registry(root) {
   return load(storePath(root, false));
 }
+var LOCK_STALE_MS = 15e3;
+var LOCK_RETRIES = 5;
+var LOCK_BACKOFF_MS = 30;
+var SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+function sleepSync(ms) {
+  Atomics.wait(SLEEP_BUF, 0, 0, ms);
+}
+function isPidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+function acquireLock(lock) {
+  const token = `${process.pid}:${Date.now()}:${randomUUID2().slice(0, 8)}`;
+  let lastError;
+  for (let attempt = 0; attempt <= LOCK_RETRIES; attempt += 1) {
+    try {
+      fs3.writeFileSync(lock, token, { flag: "wx", mode: 384 });
+      return token;
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      lastError = err;
+      let recovered = false;
+      try {
+        const stat3 = fs3.lstatSync(lock);
+        const raw = fs3.readFileSync(lock, "utf8").trim();
+        const pid = Number(raw.split(":")[0]);
+        const ageMs = Date.now() - stat3.mtimeMs;
+        if (ageMs > LOCK_STALE_MS || Number.isSafeInteger(pid) && pid > 0 && !isPidAlive(pid)) {
+          fs3.unlinkSync(lock);
+          recovered = true;
+        }
+      } catch (inspectErr) {
+        if (inspectErr?.code === "ENOENT") recovered = true;
+      }
+      if (recovered) {
+        try {
+          fs3.writeFileSync(lock, token, { flag: "wx", mode: 384 });
+          return token;
+        } catch (retryErr) {
+          if (retryErr?.code !== "EEXIST") throw retryErr;
+          lastError = retryErr;
+        }
+      }
+      if (attempt < LOCK_RETRIES) sleepSync(LOCK_BACKOFF_MS * (attempt + 1));
+    }
+  }
+  throw lastError || Error(`Failed to acquire lock: ${lock}`);
+}
+function releaseLock(lock, token) {
+  try {
+    if (fs3.readFileSync(lock, "utf8").trim() === token) fs3.unlinkSync(lock);
+  } catch {
+  }
+}
 function transaction(root, fn) {
   const dir = storePath(root, true);
   const lock = path3.join(dir, "writer.lock");
-  fs3.writeFileSync(lock, String(process.pid), { flag: "wx", mode: 384 });
+  const token = acquireLock(lock);
   try {
     const tasks = load(dir);
     const save = () => atomic(path3.join(dir, "worktrees.json"), JSON.stringify({ version: 1, tasks }));
@@ -187,7 +246,7 @@ function transaction(root, fn) {
     save();
     return value;
   } finally {
-    fs3.unlinkSync(lock);
+    releaseLock(lock, token);
   }
 }
 function update(task, opts) {
@@ -3390,7 +3449,29 @@ function extractTargetPath(toolInput) {
   const patchMatch = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+)$/mu.exec(patchText);
   return patchMatch ? patchMatch[1].trim() : "";
 }
-function extractWriteContent(toolInput) {
+function extractPatchContentForFile(patchText, targetPath) {
+  const lines = String(patchText || "").split(/\r?\n/u);
+  const normTarget = targetPath ? String(targetPath).replace(/\\/gu, "/").replace(/^\.\//u, "") : "";
+  const added = [];
+  let currentFile = null;
+  let hasFileHeader = false;
+  for (const line of lines) {
+    const header = /^\*\*\*[ \t]+(?:(?:Update|Add|Delete) File|Move to):[ \t]*(.+)$/u.exec(line);
+    if (header) {
+      hasFileHeader = true;
+      currentFile = header[1].trim().replace(/\\/gu, "/").replace(/^\.\//u, "");
+      continue;
+    }
+    if (line.startsWith("*** ")) continue;
+    if (line.startsWith("+") && !line.startsWith("+++")) {
+      if (!normTarget || !hasFileHeader || currentFile === normTarget) {
+        added.push(line.slice(1));
+      }
+    }
+  }
+  return added.join("\n");
+}
+function extractWriteContent(toolInput, targetPath = "") {
   if (!toolInput || typeof toolInput !== "object") return "";
   const chunks = [];
   for (const key of ["Content", "content", "Replacement", "new_string", "new_source", "newText"]) {
@@ -3405,7 +3486,7 @@ function extractWriteContent(toolInput) {
   }
   const patchText = typeof toolInput.input === "string" ? toolInput.input : typeof toolInput.patch === "string" ? toolInput.patch : "";
   if (patchText) {
-    const added = patchText.split(/\r?\n/u).filter((line) => line.startsWith("+") && !line.startsWith("+++")).map((line) => line.slice(1)).join("\n");
+    const added = extractPatchContentForFile(patchText, targetPath);
     if (added.trim()) chunks.push(added);
   }
   return chunks.join("\n");
@@ -3425,27 +3506,35 @@ function decideWriteGuard(input, options = {}) {
   const toolName = String(input?.tool_name || input?.toolCall?.name || "");
   if (!WRITE_TOOLS.has(toolName.toLowerCase())) return allow();
   const toolInput = input?.tool_input || input?.toolCall?.args;
+  const root = path20.resolve(input?.cwd || options.root || (Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : "") || process.cwd());
   if (toolName.toLowerCase() === "apply_patch" && !options.checkedTarget) {
     const patch = toolInput?.input ?? toolInput?.patch ?? "";
-    const paths = new Set(Array.from(
+    const paths = [...new Set(Array.from(
       String(patch).matchAll(/^\*\*\*[ \t]+(?:(?:Update|Add|Delete) File|Move to):[ \t]*(.+)$/gm),
       (match2) => match2[1].trim()
-    ));
-    for (const checkedTarget of paths) {
-      const decision = decideWriteGuard(input, { ...options, checkedTarget });
-      if (decision.decision === "deny" || decision.hookSpecificOutput?.permissionDecision === "deny") return decision;
+    ))];
+    if (paths.length) {
+      const checkedRepos = /* @__PURE__ */ new Set();
+      const preloadedState = readTaskState(root, { taskId: env.SC_TASK_ID });
+      for (const checkedTarget of paths) {
+        const decision = decideWriteGuard(input, { ...options, checkedTarget, checkedRepos, preloadedState });
+        if (decision.decision === "deny" || decision.hookSpecificOutput?.permissionDecision === "deny") return decision;
+      }
+      return allow();
     }
-    if (paths.size) return allow();
   }
   const rawTarget = options.checkedTarget || extractTargetPath(toolInput);
   if (!rawTarget) return allow();
   const started = performance.now();
-  const root = path20.resolve(input?.cwd || options.root || (Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : "") || process.cwd());
   if (env.SC_CONTINUITY !== "off") {
     try {
       let target = path20.dirname(path20.resolve(root, rawTarget));
       while (!fs23.existsSync(path20.join(target, ".git")) && path20.dirname(target) !== target) target = path20.dirname(target);
-      checkOwner(fs23.existsSync(path20.join(target, ".git")) ? target : root, ownerFor(input, env), true);
+      const repoDir = fs23.existsSync(path20.join(target, ".git")) ? target : root;
+      if (!options.checkedRepos || !options.checkedRepos.has(repoDir)) {
+        checkOwner(repoDir, ownerFor(input, env), true);
+        options.checkedRepos?.add(repoDir);
+      }
     } catch (error) {
       return deny("Super Code: " + error.message);
     }
@@ -3459,7 +3548,7 @@ function decideWriteGuard(input, options = {}) {
   }
   const isMetaPath = /^(?:\.craft|\.super-code|\.tmp\/craft)\//u.test(rel);
   if (!isMetaPath) {
-    const state = readTaskState(root, { taskId: env.SC_TASK_ID });
+    const state = options.preloadedState || readTaskState(root, { taskId: env.SC_TASK_ID });
     const gate = state.task;
     if (gate && !state.stale && Array.isArray(gate.constraints)) {
       if (gate.constraints.some((item) => /^(?:read-only|只读|禁止写入)$/iu.test(item))) return deny("Super Code: \u5F53\u524D\u4EFB\u52A1\u53EA\u8BFB");
@@ -3467,7 +3556,8 @@ function decideWriteGuard(input, options = {}) {
         return deny("Super Code: \u76EE\u6807\u8D85\u51FA\u672C\u6B21\u6279\u51C6\u7684\u6587\u4EF6\u8303\u56F4");
       }
     }
-    if (gate?.lifecycle && state.effectiveApproved) {
+    const enforceStrictLifecycle = gate?.strictLifecycle === true || Boolean(gate?.requirementsBaseline) || env.SC_STRICT_LIFECYCLE === "1";
+    if (gate?.lifecycle && enforceStrictLifecycle && state.effectiveApproved) {
       const evidence = evaluateDeliveryEvidence(root, { taskId: gate.taskId });
       if (evidence.blockingCheck?.name === "requirements_source") {
         return deny(evidence.blockingCheck.reason);
@@ -3489,7 +3579,7 @@ function decideWriteGuard(input, options = {}) {
     }
   }
   if (!isMetaPath && String(env.SC_SEC_GUARD || "").trim().toLowerCase() !== "off") {
-    const candidateContent = extractWriteContent(toolInput);
+    const candidateContent = extractWriteContent(toolInput, options.checkedTarget || "");
     if (candidateContent) {
       const secFindings = scanContentForSecurity(rel, candidateContent, { repoRoot: root }).filter((f) => f.action === "block");
       if (secFindings.length > 0) {

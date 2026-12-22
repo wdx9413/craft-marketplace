@@ -3267,10 +3267,69 @@ function load2(dir) {
 function registry(root) {
   return load2(storePath(root, false));
 }
+var LOCK_STALE_MS = 15e3;
+var LOCK_RETRIES = 5;
+var LOCK_BACKOFF_MS = 30;
+var SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+function sleepSync(ms) {
+  Atomics.wait(SLEEP_BUF, 0, 0, ms);
+}
+function isPidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+function acquireLock(lock) {
+  const token2 = `${process.pid}:${Date.now()}:${randomUUID3().slice(0, 8)}`;
+  let lastError;
+  for (let attempt = 0; attempt <= LOCK_RETRIES; attempt += 1) {
+    try {
+      fs23.writeFileSync(lock, token2, { flag: "wx", mode: 384 });
+      return token2;
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      lastError = err;
+      let recovered = false;
+      try {
+        const stat3 = fs23.lstatSync(lock);
+        const raw = fs23.readFileSync(lock, "utf8").trim();
+        const pid = Number(raw.split(":")[0]);
+        const ageMs = Date.now() - stat3.mtimeMs;
+        if (ageMs > LOCK_STALE_MS || Number.isSafeInteger(pid) && pid > 0 && !isPidAlive(pid)) {
+          fs23.unlinkSync(lock);
+          recovered = true;
+        }
+      } catch (inspectErr) {
+        if (inspectErr?.code === "ENOENT") recovered = true;
+      }
+      if (recovered) {
+        try {
+          fs23.writeFileSync(lock, token2, { flag: "wx", mode: 384 });
+          return token2;
+        } catch (retryErr) {
+          if (retryErr?.code !== "EEXIST") throw retryErr;
+          lastError = retryErr;
+        }
+      }
+      if (attempt < LOCK_RETRIES) sleepSync(LOCK_BACKOFF_MS * (attempt + 1));
+    }
+  }
+  throw lastError || Error(`Failed to acquire lock: ${lock}`);
+}
+function releaseLock(lock, token2) {
+  try {
+    if (fs23.readFileSync(lock, "utf8").trim() === token2) fs23.unlinkSync(lock);
+  } catch {
+  }
+}
 function transaction(root, fn) {
   const dir = storePath(root, true);
   const lock = path20.join(dir, "writer.lock");
-  fs23.writeFileSync(lock, String(process.pid), { flag: "wx", mode: 384 });
+  const token2 = acquireLock(lock);
   try {
     const tasks = load2(dir);
     const save = () => atomic(path20.join(dir, "worktrees.json"), JSON.stringify({ version: 1, tasks }));
@@ -3278,7 +3337,7 @@ function transaction(root, fn) {
     save();
     return value;
   } finally {
-    fs23.unlinkSync(lock);
+    releaseLock(lock, token2);
   }
 }
 function event(task, kind) {
@@ -3508,7 +3567,10 @@ function notice(root, state, event2, signals, env, intent, validate) {
     atomic(file, JSON.stringify({ plan: task.planHash, topic: category(intent) }));
     return "\u5DF2\u6807\u8BB0\u7528\u6237\u7EA0\u6B63\u7684\u77E5\u8BC6\u7C7B\u522B\uFF0C\u590D\u6838\u9879\u76EE\u8BC1\u636E\u540E\u518D\u91C7\u7EB3\u3002";
   }
-  if (event2 === "edit" && selected.length) return "\u6587\u4EF6\u5DF2\u7F16\u8F91\uFF0C\u4E0B\u6B21\u8FD0\u884C craft-delivery run \u65F6\u6838\u5BF9\u53D8\u5316\u548C\u53D7\u5F71\u54CD\u6D4B\u8BD5\u3002";
+  if (event2 === "edit" && selected.length) {
+    const cmd = task.mode === "auto" ? "craft-delivery drive" : "craft-delivery run";
+    return `\u6587\u4EF6\u5DF2\u7F16\u8F91\uFF0C\u4E0B\u6B21\u8FD0\u884C ${cmd} \u65F6\u6838\u5BF9\u53D8\u5316\u548C\u53D7\u5F71\u54CD\u6D4B\u8BD5\u3002`;
+  }
   if (event2 === "failure" && selected.length) return "\u5DE5\u5177\u5931\u8D25\uFF0C\u5148\u6838\u5BF9\u9996\u4E2A\u5931\u8D25\u4F4D\u7F6E\u548C\u76F8\u5173\u6D4B\u8BD5\uFF0C\u907F\u514D\u91CD\u590D\u6267\u884C\u3002";
   return "";
 }
@@ -4110,16 +4172,18 @@ function extractImports(content, language) {
   return imports;
 }
 var JAVA_TYPE_RE = /^\s*(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed)\s+)*(class|interface|record|enum)\s+([A-Za-z_][\w$]*)/u;
-var JAVA_METHOD_RE = /^\s*(?:(?:public|protected|private|static|final|abstract|synchronized|native|default)\s+)+(?:<[^>]+>\s+)?(?:[\w$<>,.?[\]\s]+?\s+)?([A-Za-z_][\w$]*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\s*(?:\{|;)?\s*$/u;
-var JAVA_CONTROL = /* @__PURE__ */ new Set(["if", "for", "while", "switch", "catch", "try", "else", "return", "new", "throw", "synchronized"]);
+var JAVA_METHOD_WITH_RETURN_RE = /^\s*(?:(?:public|protected|private|static|final|abstract|synchronized|native|default)\s+)*(?:<[^>]+>\s+)?([A-Za-z_][\w$<>,.?[\]]*(?:\s*\[\s*\])*)\s+([A-Za-z_][\w$]*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\s*(?:\{|;)\s*$/u;
+var JAVA_CTOR_RE = /^\s*(?:(?:public|protected|private)\s+)*([A-Za-z_][\w$]*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\s*\{\s*$/u;
+var JAVA_CONTROL = /* @__PURE__ */ new Set(["if", "for", "while", "switch", "catch", "try", "else", "return", "new", "throw", "synchronized", "assert", "package", "import", "case", "yield"]);
 var TS_DECL_RE = /^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(function|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/u;
 var TS_ARROW_RE = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=>/u;
 var TS_METHOD_RE = /^\s*(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>]+>)?\s*\([^)]*\)\s*(?::[^{;]+)?\s*\{/u;
-var TS_CONTROL = /* @__PURE__ */ new Set(["if", "for", "while", "switch", "catch", "function", "constructor", "return", "super"]);
+var TS_CONTROL = /* @__PURE__ */ new Set(["if", "for", "while", "switch", "catch", "function", "constructor", "return", "super", "else", "try"]);
 var PY_CLASS_RE = /^\s*class\s+([A-Za-z_]\w*)/u;
 var PY_DEF_RE = /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/u;
-var GO_TYPE_RE = /^\s*type\s+([A-Za-z_]\w*)\s+(struct|interface)\b/u;
-var GO_FUNC_RE = /^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]+\])?\s*\(/u;
+var GO_TYPE_RE = /^\s*type\s+([A-Za-z_]\w*)\s*(?:\[[^\]]+\]\s*)?(?:=\s*)?(struct|interface|\S+)/u;
+var GO_GROUP_TYPE_RE = /^\s*([A-Za-z_]\w*)\s*(?:\[[^\]]+\]\s*)?(?:=\s*)?(struct|interface|\S+)/u;
+var GO_FUNC_RE = /^\s*func\s+(?:\(([^)]+)\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]+\])?\s*\(/u;
 var CALL_TOKEN_RE = /\b([A-Za-z_$][\w$]*)\s*\(/gu;
 var SKIP_CALLS = /* @__PURE__ */ new Set([
   "if",
@@ -4146,20 +4210,60 @@ var SKIP_CALLS = /* @__PURE__ */ new Set([
   "make",
   "append"
 ]);
-function extractReferences(lines2, declNamesByLine) {
+function joinMultiLineHeader(codeLines, startIndex, maxLookahead = 8) {
+  const first = codeLines[startIndex];
+  if (!first.includes("(")) return first;
+  let depth = 0;
+  for (const ch of first) {
+    if (ch === "(") depth += 1;
+    else if (ch === ")") depth -= 1;
+  }
+  if (depth <= 0) return first;
+  let combined = first.trimEnd();
+  const end = Math.min(codeLines.length - 1, startIndex + maxLookahead);
+  for (let j = startIndex + 1; j <= end; j += 1) {
+    const next = codeLines[j].trim();
+    if (!next) continue;
+    combined += ` ${next}`;
+    for (const ch of next) {
+      if (ch === "(") depth += 1;
+      else if (ch === ")") depth -= 1;
+    }
+    if (depth <= 0 && (next.includes("{") || next.endsWith(";") || next.includes("=>") || next.endsWith(")"))) {
+      break;
+    }
+  }
+  return combined;
+}
+function enclosingParent(containers, lineNo) {
+  for (let k = containers.length - 1; k >= 0; k -= 1) {
+    if (lineNo <= containers[k].endLine) return containers[k].name;
+  }
+  return void 0;
+}
+function extractGoReceiverType(receiver) {
+  if (!receiver) return void 0;
+  const parts = receiver.trim().split(/\s+/u);
+  const rawType = parts[parts.length - 1] ?? "";
+  const cleaned = rawType.replace(/^\*/u, "").replace(/\[.*$/u, "").trim();
+  return /^[A-Za-z_]\w*$/u.test(cleaned) ? cleaned : void 0;
+}
+function extractReferences(codeLines, rawLines, declNamesByLine, skipLines) {
   const refs = [];
-  for (let i = 0; i < lines2.length; i += 1) {
+  for (let i = 0; i < codeLines.length; i += 1) {
     const lineNo = i + 1;
+    if (skipLines.has(lineNo)) continue;
     const declaredHere = declNamesByLine.get(lineNo);
-    const raw = lines2[i];
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
+    const code = codeLines[i];
+    const trimmedCode = code.trim();
+    if (!trimmedCode || trimmedCode.startsWith("//") || trimmedCode.startsWith("#") || trimmedCode.startsWith("*") || trimmedCode.startsWith("/*")) continue;
+    const trimmedRaw = (rawLines[i] ?? code).trim();
     const seenOnLine = /* @__PURE__ */ new Set();
-    for (const match2 of raw.matchAll(CALL_TOKEN_RE)) {
+    for (const match2 of code.matchAll(CALL_TOKEN_RE)) {
       const name = match2[1];
       if (SKIP_CALLS.has(name) || name.length < 2 || seenOnLine.has(name) || declaredHere?.has(name)) continue;
       seenOnLine.add(name);
-      refs.push({ symbolName: name, line: lineNo, snippet: trimmed.slice(0, 120) });
+      refs.push({ symbolName: name, line: lineNo, snippet: trimmedRaw.slice(0, 120) });
     }
   }
   return refs;
@@ -4172,39 +4276,76 @@ function parseSourceStructure(filePath, content, language) {
   const codeLines = lang === "python" ? lines2 : stripCCommentsPreservingLines(normalized2).split("\n");
   const symbols = [];
   const declNamesByLine = /* @__PURE__ */ new Map();
+  const skipRefLines = /* @__PURE__ */ new Set();
+  const containers = [];
   const recordDecl = (lineNo, name) => {
     const set = declNamesByLine.get(lineNo) ?? /* @__PURE__ */ new Set();
     set.add(name);
     declNamesByLine.set(lineNo, set);
   };
+  const pushSymbol = (sym, explicitParent) => {
+    const parent = explicitParent ?? (sym.kind === "method" || sym.kind === "constructor" ? enclosingParent(containers, sym.startLine) : void 0);
+    symbols.push({
+      ...sym,
+      ...parent ? { parentSymbol: parent, qualifiedName: `${parent}.${sym.name}` } : { qualifiedName: sym.name }
+    });
+    if (["class", "interface", "record", "struct", "enum"].includes(sym.kind)) {
+      containers.push({ name: sym.name, endLine: sym.endLine });
+    }
+    recordDecl(sym.startLine, sym.name);
+  };
   let pyTripleQuote = null;
+  let inGoTypeGroup = false;
+  let javaMethodEndLine = 0;
   for (let i = 0; i < lines2.length; i += 1) {
     const line = codeLines[i];
+    const lineNo = i + 1;
     if (lang === "python") {
       if (pyTripleQuote) {
+        skipRefLines.add(lineNo);
         pyTripleQuote = scanPythonTripleQuoteState(line, pyTripleQuote);
         continue;
       }
-      pyTripleQuote = scanPythonTripleQuoteState(line, null);
+      const nextTriple = scanPythonTripleQuoteState(line, null);
+      if (nextTriple) {
+        skipRefLines.add(lineNo);
+        pyTripleQuote = nextTriple;
+        continue;
+      }
+      if (/^\s*(?:"""[\s\S]*"""|'''[\s\S]*''')\s*$/u.test(line)) {
+        skipRefLines.add(lineNo);
+        continue;
+      }
     }
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
-    const lineNo = i + 1;
     if (lang === "java") {
       const typeMatch = line.match(JAVA_TYPE_RE);
       if (typeMatch) {
         const kind = typeMatch[1];
         const name = typeMatch[2];
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines2, i, lang), docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines2, i, lang), docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(line) });
         continue;
       }
-      const methodMatch = line.match(JAVA_METHOD_RE);
-      if (methodMatch && !JAVA_CONTROL.has(methodMatch[1])) {
-        const name = methodMatch[1];
-        const kind = /^[A-Z]/u.test(name) ? "constructor" : "method";
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines2, i, lang), docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+      if (lineNo <= javaMethodEndLine) continue;
+      const parent = enclosingParent(containers, lineNo);
+      const header = joinMultiLineHeader(codeLines, i);
+      if (!header.includes("=") && !trimmed.startsWith("@")) {
+        const retMatch = header.match(JAVA_METHOD_WITH_RETURN_RE);
+        if (retMatch && !JAVA_CONTROL.has(retMatch[1]) && !JAVA_CONTROL.has(retMatch[2])) {
+          const name = retMatch[2];
+          const endLine = header.trimEnd().endsWith(";") ? lineNo : findBraceBlockEnd(lines2, i, lang);
+          if (endLine > lineNo) javaMethodEndLine = endLine;
+          pushSymbol({ name, kind: "method", startLine: lineNo, endLine, docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(header) });
+          continue;
+        }
+        const ctorMatch = parent ? header.match(JAVA_CTOR_RE) : null;
+        if (ctorMatch && ctorMatch[1] === parent && !JAVA_CONTROL.has(ctorMatch[1])) {
+          const name = ctorMatch[1];
+          const endLine = findBraceBlockEnd(lines2, i, lang);
+          if (endLine > lineNo) javaMethodEndLine = endLine;
+          pushSymbol({ name, kind: "constructor", startLine: lineNo, endLine, docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(header) });
+        }
       }
       continue;
     }
@@ -4213,22 +4354,20 @@ function parseSourceStructure(filePath, content, language) {
       if (declMatch) {
         const kind = declMatch[1];
         const name = declMatch[2];
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines2, i, lang), docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines2, i, lang), docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(line) });
         continue;
       }
-      const arrowMatch = line.match(TS_ARROW_RE);
+      const header = joinMultiLineHeader(codeLines, i);
+      const arrowMatch = header.match(TS_ARROW_RE);
       if (arrowMatch) {
         const name = arrowMatch[1];
-        symbols.push({ name, kind: "function", startLine: lineNo, endLine: findBraceBlockEnd(lines2, i, lang), docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind: "function", startLine: lineNo, endLine: findBraceBlockEnd(lines2, i, lang), docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(header) });
         continue;
       }
-      const methodMatch = line.match(TS_METHOD_RE);
+      const methodMatch = header.match(TS_METHOD_RE);
       if (methodMatch && !TS_CONTROL.has(methodMatch[1])) {
         const name = methodMatch[1];
-        symbols.push({ name, kind: "method", startLine: lineNo, endLine: findBraceBlockEnd(lines2, i, lang), docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind: "method", startLine: lineNo, endLine: findBraceBlockEnd(lines2, i, lang), docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(header) });
       }
       continue;
     }
@@ -4236,41 +4375,64 @@ function parseSourceStructure(filePath, content, language) {
       const clsMatch = line.match(PY_CLASS_RE);
       if (clsMatch) {
         const name = clsMatch[1];
-        symbols.push({ name, kind: "class", startLine: lineNo, endLine: findPythonBlockEnd(lines2, i), docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind: "class", startLine: lineNo, endLine: findPythonBlockEnd(lines2, i), docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(line) });
         continue;
       }
       const defMatch = line.match(PY_DEF_RE);
       if (defMatch) {
         const name = defMatch[1];
         const isMethod = line.length - line.trimStart().length > 0;
-        symbols.push({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findPythonBlockEnd(lines2, i), docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        pushSymbol({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findPythonBlockEnd(lines2, i), docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(line) });
       }
       continue;
     }
     if (lang === "go") {
+      if (/^\s*type\s*\(\s*$/u.test(line)) {
+        inGoTypeGroup = true;
+        continue;
+      }
+      if (inGoTypeGroup) {
+        if (/^\s*\)\s*$/u.test(line) && !enclosingParent(containers, lineNo)) {
+          inGoTypeGroup = false;
+          continue;
+        }
+        if (enclosingParent(containers, lineNo)) continue;
+        const groupMatch = line.match(GO_GROUP_TYPE_RE);
+        if (groupMatch) {
+          const name = groupMatch[1];
+          const rawKind = groupMatch[2];
+          const kind = rawKind === "struct" || rawKind === "interface" ? rawKind : "type";
+          const endLine = rawKind === "struct" || rawKind === "interface" ? findBraceBlockEnd(lines2, i, lang) : lineNo;
+          pushSymbol({ name, kind, startLine: lineNo, endLine, docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(line) });
+          continue;
+        }
+      }
       const typeMatch = line.match(GO_TYPE_RE);
       if (typeMatch) {
         const name = typeMatch[1];
-        const kind = typeMatch[2];
-        symbols.push({ name, kind, startLine: lineNo, endLine: findBraceBlockEnd(lines2, i, lang), docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        const rawKind = typeMatch[2];
+        const kind = rawKind === "struct" || rawKind === "interface" ? rawKind : "type";
+        const endLine = rawKind === "struct" || rawKind === "interface" ? findBraceBlockEnd(lines2, i, lang) : lineNo;
+        pushSymbol({ name, kind, startLine: lineNo, endLine, docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(line) });
         continue;
       }
-      const funcMatch = line.match(GO_FUNC_RE);
+      const header = joinMultiLineHeader(codeLines, i);
+      const funcMatch = header.match(GO_FUNC_RE);
       if (funcMatch) {
-        const name = funcMatch[1];
-        const isMethod = /^\s*func\s*\(/u.test(line);
-        symbols.push({ name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findBraceBlockEnd(lines2, i, lang), docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(line) });
-        recordDecl(lineNo, name);
+        const receiverType = extractGoReceiverType(funcMatch[1]);
+        const name = funcMatch[2];
+        const isMethod = Boolean(funcMatch[1]);
+        pushSymbol(
+          { name, kind: isMethod ? "method" : "function", startLine: lineNo, endLine: findBraceBlockEnd(lines2, i, lang), docStartLine: expandLeadingContext(lines2, lineNo, lang), signature: cleanSignature(header) },
+          receiverType
+        );
       }
     }
   }
   return {
     language: lang,
     symbols,
-    references: extractReferences(lines2, declNamesByLine),
+    references: extractReferences(codeLines, lines2, declNamesByLine, skipRefLines),
     imports: extractImports(normalized2, lang)
   };
 }
@@ -7692,7 +7854,7 @@ function handleContextMonitor(input, options = {}) {
     const threshold = /^[1-9]\d{0,2}$/u.test(env.SC_ROLLOVER_AFTER) ? Number(env.SC_ROLLOVER_AFTER) : COMPACTIONS;
     const due = counts.next != null ? counts.compact >= counts.next : counts.signal || counts.high || counts.compact >= threshold || counts.compact === 0 && counts.turns + Number(preview) >= FALLBACK_TURNS;
     if (preview && !due) return {};
-    counts.shown = due && !compact && options.host !== "antigravity";
+    counts.shown = due && !compact && !(options.stop && options.host === "antigravity");
     counts.pending = Boolean(due && !counts.shown);
     if (counts.shown) counts.next = counts.compact + 2;
     fs38.mkdirSync(dir, { recursive: true, mode: 448 });
@@ -7719,14 +7881,16 @@ function processRawContextMonitor(raw, options = {}) {
     return {};
   }
 }
-async function runContextMonitorCli({ stdin = process.stdin, stdout = process.stdout } = {}) {
+async function runContextMonitorCli({ stdin = process.stdin, stdout = process.stdout, argv = process.argv.slice(2) } = {}) {
   if (stdin.isTTY) {
     stdout.write("{}\n");
     return;
   }
+  const hostIdx = argv.indexOf("--host");
+  const host = hostIdx >= 0 && argv[hostIdx + 1] ? argv[hostIdx + 1] : void 0;
   let raw = "";
   for await (const chunk of stdin) raw += chunk;
-  stdout.write(`${JSON.stringify(processRawContextMonitor(raw))}
+  stdout.write(`${JSON.stringify(processRawContextMonitor(raw, host ? { host } : {}))}
 `);
 }
 var invokedDirectly6 = fs38.existsSync(process.argv[1]) && fs38.realpathSync(process.argv[1]) === fileURLToPath7(import.meta.url) && path36.basename(process.argv[1]) === "context-monitor.mjs";
@@ -8136,6 +8300,13 @@ function decideStopGate(input, options = {}) {
         review_findings: "FINDINGS",
         stale_diff_hash: "\u6709\u65B0\u6539\u52A8\uFF0C\u9700\u91CD\u65B0\u9A8C\u8BC1"
       };
+      const commandForIssue = (name) => {
+        if (name === "verify") return "craft-verify.mjs";
+        if (name === "coverage") return "craft-coverage.mjs";
+        if (name === "review") return "craft-review.mjs";
+        if (name === "scope" || name === "acceptance" || name === "requirements_source") return "craft-classify.mjs";
+        return "craft-delivery.mjs";
+      };
       const reason = reasons[issue.reason] || issue.reason;
       recordTrace({
         plugin: "craft-super-code",
@@ -8147,7 +8318,7 @@ function decideStopGate(input, options = {}) {
         metrics: { reason: issue.reason }
       }, { env });
       const suggestion = signal ? ` ${signal}\u3002\u53EF\u5148\u51C6\u5907\u4EA4\u63A5\uFF0C\u4FDD\u7559\u672A\u901A\u8FC7\u7684\u68C0\u67E5\u3002` : "";
-      return block(`Super Code: ${reason}\u3002\u8BF7\u91CD\u65B0\u8FD0\u884C craft-${issue.name}.mjs\u3002${suggestion}`);
+      return block(`Super Code: ${reason}\u3002\u8BF7\u91CD\u65B0\u8FD0\u884C ${commandForIssue(issue.name)}\u3002${suggestion}`);
     }
     const pending = report2.deliveryStatus === "passed" && (state.task?.mode === "manual" || state.task?.acceptanceItems?.length && !productStatus(root, state.taskId, report2.fingerprint).ready);
     const status = pending ? "pending" : report2.deliveryStatus;
