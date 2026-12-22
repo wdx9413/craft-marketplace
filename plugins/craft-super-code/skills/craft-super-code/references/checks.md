@@ -1,6 +1,6 @@
 # Checks for both modes
 
-1. Establish a baseline and state acceptance criteria. Manual waits for plan approval. Auto requires an explicit request for this task.
+1. Establish a baseline, run pre-plan `craft-clarify` checks (auto-pass when clear, pause on material ambiguity), and state acceptance criteria. Auto is default within authorized scope; explicit manual mode waits for plan and acceptance approval.
 2. For changed contracts inspect callers, compatibility and tests. For shared state, schema or concurrency include rollback, failure and race scenarios. Review protected paths and sensitive data boundaries.
 3. Reproduce, implement, run project checks and craft-verify --anti-gaming, measure executable diff line and branch coverage. Check DDL when applicable.
 4. Confirm the review endpoint is authorized for the diff. Select a model with `--model ID` when multiple local models exist. Default diff covers unstaged tracked edits only. Use `--staged` for staged changes and `--base REF` for commits. Account separately for untracked files. Never count empty, truncated or unavailable reviews as complete.

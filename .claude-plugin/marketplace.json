@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "craft-marketplace",
-  "version": "0.38.2",
+  "version": "0.39.0",
   "description": "Craft 六个本地 CLI 插件",
   "owner": {
     "name": "wdx9413"
@@ -39,7 +39,7 @@
     },
     {
       "name": "craft-super-code",
-      "description": "Manual approval by default, task-scoped auto mode, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
+      "description": "Auto mode by default with explicit manual gate option, pre-plan craft-clarify, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
       "source": "./plugins/craft-super-code",
       "category": "development"
     }

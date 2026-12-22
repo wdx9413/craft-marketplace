@@ -1,7 +1,7 @@
 {
   "name": "craft-super-code",
-  "version": "0.38.2",
-  "description": "Manual approval by default, task-scoped auto mode, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
+  "version": "0.39.0",
+  "description": "Auto mode by default with explicit manual gate option, pre-plan craft-clarify, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
   "author": {
     "name": "wdx9413"
   },
@@ -76,17 +76,17 @@
   ],
   "interface": {
     "displayName": "Super Code",
-    "shortDescription": "默认手动确认，也可以要求自动完成。检查强度随改动风险自动调整。",
-    "longDescription": "用确定性脚本封装构建/测试日志脱水、反作弊门禁、三振熔断器、高风险改动的独立审查与高危命令防护。",
+    "shortDescription": "默认自动完成，需要时可指定手动确认；前置需求澄清与风险驱动验证。",
+    "longDescription": "内置前置需求澄清与方案发散（craft-clarify），用确定性脚本封装构建/测试日志脱水、反作弊门禁、三振熔断器、高风险改动的独立审查与高危命令防护。",
     "developerName": "wdx9413",
     "category": "Coding",
     "defaultPrompt": [
-      "使用手动确认模式分析需求，说明方案与验证范围。"
+      "先按 craft-clarify 自查需求歧义，无歧义时用默认自动模式实施并验证。"
     ],
     "capabilities": [
-      "risk-based checks",
-      "Dehydrated verify & 3-strike breaker",
-      "Independent review"
+      "Pre-plan craft-clarify",
+      "Auto-by-default & risk-based checks",
+      "Dehydrated verify & independent review"
     ]
   }
 }

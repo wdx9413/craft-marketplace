@@ -1,10 +1,11 @@
 {
   "suggestedPrompts": [
+    "使用 craft-clarify 澄清模糊需求与方案权衡",
     "使用 craft-rollover 准备交接，保留当前会话"
   ],
   "name": "craft-super-code",
-  "version": "0.38.2",
-  "description": "Manual approval by default, task-scoped auto mode, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
+  "version": "0.39.0",
+  "description": "Auto mode by default with explicit manual gate option, pre-plan craft-clarify, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
   "author": {
     "name": "wdx9413"
   },

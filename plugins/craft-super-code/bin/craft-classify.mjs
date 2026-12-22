@@ -1610,7 +1610,7 @@ function writeTaskState(root, input, options = {}) {
     approvedPlanHash,
     approvedAt: approved ? nowIso : null,
     gate: input.gate || prev?.gate || "plan",
-    mode: input.mode || prev?.mode || "manual",
+    mode: input.mode || prev?.mode || "auto",
     action: input.action || prev?.action || (approved ? "IMPLEMENT" : "WAIT_PLAN"),
     checks: input.checks ?? prev?.checks ?? [],
     approved,
@@ -2364,7 +2364,7 @@ var TEST_CONFIG_PREFIXES = ["jest.config.", "vitest.config.", "pytest.ini"];
 var STAGE_SIGNALS = [
   { stage: "sc-plan", re: /实施计划|拆分交付|交付依赖/u },
   { stage: "sc-requirements", re: /需求说明|验收场景/u },
-  { stage: "sc-grill", re: /(模糊|不清|不明|澄清|发散|探讨|ambiguous|vague|unclear|clarify|clarification)/i },
+  { stage: "craft-clarify", re: /(模糊|不清|不明|澄清|发散|探讨|头脑风暴|拷问|ambiguous|vague|unclear|clarify|clarification|brainstorm|grill)/i },
   { stage: "sc-model", re: /(schema|entity|entities|实体|模型|model|domain|领域|聚合|aggregate|er图|表结构)/i },
   { stage: "sc-tdd", re: /(bug|test|测试|修复|fix|缺陷|回归|red|green)/i },
   { stage: "sc-review", re: /(review|审查|评审|audit)/i }
@@ -2459,7 +2459,7 @@ function usage2() {
   --requirements-file FILE   \u5BF9\u7167\u4ED3\u5185\u539F\u59CB\u9700\u6C42 JSON\uFF0C\u7ED1\u5B9A\u540E\u81EA\u52A8\u6CBF\u7528
   --files LIST     \u9017\u53F7\u5206\u9694\u7684\u5F85\u6539\u6587\u4EF6\u8DEF\u5F84\uFF0C\u7528\u4E8E\u53D7\u4FDD\u62A4\u8DEF\u5F84\u547D\u4E2D
   --keywords LIST  \u9017\u53F7\u5206\u9694\u7684\u9700\u6C42\u5173\u952E\u8BCD\uFF0C\u7528\u4E8E\u98CE\u9669\u4E3B\u9898\u4E0E\u9636\u6BB5\u5EFA\u8BAE
-  --mode manual|auto  \u9ED8\u8BA4\u4E3A\u624B\u52A8\u786E\u8BA4\uFF0C\u660E\u786E\u8981\u6C42\u5168\u81EA\u52A8\u65F6\u4F7F\u7528 auto
+  --mode manual|auto  \u9ED8\u8BA4\u4E3A\u81EA\u52A8\u5B8C\u6210\uFF08auto\uFF09\uFF0C\u9700\u8981\u4EBA\u5DE5\u95E8\u7981\u786E\u8BA4\u65F6\u4F7F\u7528 manual
   --gate plan|acceptance  \u5F00\u5DE5\u6216\u9A8C\u6536\u95E8\u7981\u3002\u7701\u7565\u65F6\u53EA\u91C7\u96C6\u5224\u6863\u4FE1\u53F7
   --verify-exit 0|1|2|3  \u5F53\u524D\u6539\u52A8\u7684\u5B9E\u9645\u9A8C\u8BC1\u9000\u51FA\u7801
   --review-verdict VALUE  \u8BC4\u5BA1\u7ED3\u679C\u53D6\u81EA craft-review --json
@@ -2740,8 +2740,8 @@ function collectSignals2(root, options = {}) {
     ecosystemHints,
     contractHints,
     nextStageSuggestion: suggestStage(keywords),
-    mode: options.mode === "auto" ? "auto" : "manual",
-    human_confirmation_required: options.mode !== "auto"
+    mode: options.mode === "manual" ? "manual" : "auto",
+    human_confirmation_required: options.mode === "manual"
   };
 }
 function gateAction(report, options) {

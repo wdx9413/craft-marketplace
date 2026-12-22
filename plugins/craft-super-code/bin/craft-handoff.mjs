@@ -1403,7 +1403,7 @@ function collectSnapshot(root) {
     promise: loopState.completionPromise ?? loopState.promise ?? "unavailable"
   } : { status: "unavailable", iteration: "unavailable", promise: "unavailable" };
   const task = readJsonFile(path21.join(root, ".craft", "tmp", "task-gate.json"));
-  const mode = task?.mode === "auto" ? "auto" : "manual";
+  const mode = task?.mode === "manual" ? "manual" : "auto";
   return {
     branch,
     head,
