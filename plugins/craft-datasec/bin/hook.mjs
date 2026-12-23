@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 // craft-datasec/cli.ts
-import { lstatSync as lstatSync4, realpathSync as realpathSync3 } from "node:fs";
+import { existsSync as existsSync2, lstatSync as lstatSync4, realpathSync as realpathSync3 } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute as isAbsolute2, join as join3, relative as relative2, resolve as resolve3 } from "node:path";
+import { basename as basename2, isAbsolute as isAbsolute2, join as join3, relative as relative2, resolve as resolve3 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // ../craft-common/craft-common-base/dist/task-signals.js
@@ -926,6 +926,13 @@ function loadCustomDatasecRules(repoRoot) {
   }
   return rules;
 }
+function resolveActiveRules(repoRoot, env = process.env) {
+  const requested = [env.CRAFT_DATASEC_RULES, env.CRAFT_DATASEC_PROFILE === "strict" ? "identity,bank" : ""].filter(Boolean);
+  const disabled = new Set(env.CRAFT_DATASEC_DISABLED_RULES?.split(",").map((s) => s.trim()));
+  const base = enabledBuiltinRules(requested.join(",") || void 0, env.CRAFT_DATASEC_PROFILE === "strict").map((rule) => disabled.has(rule.name) ? { ...rule, enabled: false } : rule);
+  const custom = loadCustomDatasecRules(repoRoot);
+  return custom.length > 0 ? [...base, ...custom] : base;
+}
 function pauseStatePath(root) {
   return path3.join(root, "pause-state.json");
 }
@@ -1343,13 +1350,6 @@ function handleAntigravityEvent(event, payload, workspace, root, rules) {
     vault?.close();
   }
 }
-function resolveActiveRules(repoRoot, env = process.env) {
-  const requested = [env.CRAFT_DATASEC_RULES, env.CRAFT_DATASEC_PROFILE === "strict" ? "identity,bank" : ""].filter(Boolean);
-  const disabled = new Set(env.CRAFT_DATASEC_DISABLED_RULES?.split(",").map((s) => s.trim()));
-  const base = enabledBuiltinRules(requested.join(",") || void 0, env.CRAFT_DATASEC_PROFILE === "strict").map((rule) => disabled.has(rule.name) ? { ...rule, enabled: false } : rule);
-  const custom = loadCustomDatasecRules(repoRoot);
-  return custom.length > 0 ? [...base, ...custom] : base;
-}
 var inspectors = ["--ocr", "--ocr-zh", "--pdf", "--embedded", "--frame", "--subtitles", "--archive"];
 function runDataSecCli(args, raw, env = process.env) {
   const started = performance.now();
@@ -1563,7 +1563,8 @@ function readStdinBounded(deadlineMs = 2e3) {
     process.stdin.resume?.();
   });
 }
-var invokedDirectly = Boolean(process.argv[1]) && resolve3(process.argv[1]) === resolve3(fileURLToPath(import.meta.url));
+var DATASEC_CLI_BASENAMES = /* @__PURE__ */ new Set(["hook.mjs", "cli.ts", "cli.js", "cli.mjs"]);
+var invokedDirectly = Boolean(process.argv[1]) && existsSync2(process.argv[1]) && realpathSync3(process.argv[1]) === realpathSync3(fileURLToPath(import.meta.url)) && DATASEC_CLI_BASENAMES.has(basename2(process.argv[1]));
 if (invokedDirectly) {
   const configured = Number(process.env.CRAFT_DATASEC_STDIN_DEADLINE_MS);
   const deadline = Number.isFinite(configured) && configured >= 0 && configured <= 1e4 ? configured : 2e3;

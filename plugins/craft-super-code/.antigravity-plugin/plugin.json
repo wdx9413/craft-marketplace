@@ -4,7 +4,7 @@
     "使用 craft-rollover 准备交接，保留当前会话"
   ],
   "name": "craft-super-code",
-  "version": "0.40.0",
+  "version": "0.40.1",
   "description": "Auto mode by default with explicit manual gate option, pre-plan craft-clarify, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
   "author": {
     "name": "wdx9413"

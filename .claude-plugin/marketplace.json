@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "craft-marketplace",
-  "version": "0.40.0",
+  "version": "0.40.1",
   "description": "Craft 六个本地 CLI 插件",
   "owner": {
     "name": "wdx9413"
