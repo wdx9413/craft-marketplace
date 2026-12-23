@@ -1,0 +1,21 @@
+.claude-plugin/marketplace.json
+  s_d9ab4bba615a87::t_b754015a222b6d 4
+.agents/plugins/marketplace.json
+  s_d9ab4bba615a87::t_d2ed571a8878c7 80
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "16a20fb59db5a3c033219ac744410507ae44b12c",
+  "prompts": {},
+  "sessions": {
+    "s_d9ab4bba615a87": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "31800e7f-1011-48a0-a335-7d707da610bf",
+        "model": "gemini-4-neon-high"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
