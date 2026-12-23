@@ -19,5 +19,4 @@ node "<plugin_root>/bin/hook.mjs" resume
 - Built-in rules (`CRAFT_DATASEC_RULES`): `phone,email,identity,ipv4,bank,api_key,password,provider_key,jwt,private_key,chinese_name,service_400,landline,license_plate,us_ssn,iban,cn_address`.
 - Project custom declarative rules: place YAML-frontmatter Markdown rules in `.craft/datasec-rules.local.md` or `.craft/datasec-rules/*.md`.
 
-检查插件健康时运行 node ../../bin/craft-doctor.mjs all。配置检查不能证明宿主实际执行。设置 SC_TASK_ID 后从工作区运行同一命令查看任务联动摘要。外部统计仅用于参考，不能批准操作或替代验证。
-任务有相关证据时按 references/advice.md 使用 node ../../bin/craft-datasec-advice.mjs，仅读取标准输入，不替代授权与验收。
+诊断与建议（按需）：`node ../../bin/craft-doctor.mjs all`；证据分析参考 `references/advice.md`（`node ../../bin/craft-datasec-advice.mjs`），不替代授权与验收。

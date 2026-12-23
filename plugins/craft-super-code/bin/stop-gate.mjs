@@ -650,7 +650,7 @@ function projectPolicy(root, options = {}, previous, probe = false) {
   }
   const digest2 = createHash4("sha256").update(raw).digest("hex");
   const thresholds = {}, sources2 = {}, overrides = {};
-  for (const section of [policy, policy.coverage, policy.docs, policy.ci?.coverage]) {
+  for (const section of [policy, policy.coverage, policy.docs, policy.review, policy.ci?.coverage]) {
     if (section !== void 0 && (!section || typeof section !== "object" || Array.isArray(section)))
       throw Error("Invalid project policy");
   }
@@ -682,8 +682,22 @@ function projectPolicy(root, options = {}, previous, probe = false) {
     if (typeof dir !== "string" || !dir.trim() || path8.isAbsolute(dir) || dir.split(/[\\/]/).includes(".."))
       throw Error("Expected repository-relative docs paths");
   }
+  const rawLang = options.docsLanguage ?? process.env.SC_DOCS_LANGUAGE ?? policy.docs?.language ?? "zh-CN";
+  if (typeof rawLang !== "string" || !rawLang.trim()) throw Error("Invalid docs.language");
+  const docsLanguage = rawLang.trim();
+  const rawReviewMode = String(policy.review?.mode ?? "smart").trim().toLowerCase();
+  if (!["smart", "auto", "always", "off"].includes(rawReviewMode)) throw Error("Invalid review.mode");
+  const maxSmallFiles = policy.review?.maxSmallFiles ?? 2;
+  const maxSmallLines = policy.review?.maxSmallLines ?? 80;
+  if (!Number.isInteger(maxSmallFiles) || maxSmallFiles < 0) throw Error("Invalid review.maxSmallFiles");
+  if (!Number.isInteger(maxSmallLines) || maxSmallLines < 0) throw Error("Invalid review.maxSmallLines");
+  const review = {
+    mode: rawReviewMode === "auto" ? "smart" : rawReviewMode,
+    maxSmallFiles,
+    maxSmallLines
+  };
   const authoritative = Object.keys(docs2).filter((key2) => Object.hasOwn(policy.docs ?? {}, key2));
-  return { thresholds, sources: sources2, overrides, docs: docs2, authoritative, digest: digest2, invalid, scope: "repository-diff" };
+  return { thresholds, sources: sources2, overrides, docs: docs2, docsLanguage, review, authoritative, digest: digest2, invalid, scope: "repository-diff" };
 }
 
 // craft-super-code/scripts/lib/source-baseline.mjs
@@ -1592,6 +1606,45 @@ function meetsThreshold(covered, total, threshold) {
 }
 var TASK_STATE_SCHEMA = "super-code.task-state.v1";
 var TASK_TTL_MS = 24 * 60 * 60 * 1e3;
+var TEST_FILE_RE = /(?:^|\/)(?:tests?|__tests__|spec|specs)\/|(?:^|\/)test-[^/]+$|\.(?:test|spec)\.[^.]+$|_test\.go$|Test\.java$/iu;
+var HIGH_RISK_PATH_RE = /(?:^|\/)(?:auth|security|crypto|secret|token|permission|rbac|acl|payment|billing|sql|ddl|migration|migrations|schema|hook|hooks|guard|policy|prisma|dbproxy)[^/]*|(?:^|\/).*\.sql$/iu;
+function countChangedLines(root, fp) {
+  let args;
+  if (fp.scope === "staged") {
+    args = ["diff", "--cached", "--numstat", fp.baseSha || "HEAD"];
+  } else if (fp.scope === "commit") {
+    args = ["diff", "--numstat", fp.baseSha || "HEAD~1", fp.targetRef || "HEAD"];
+  } else {
+    args = ["diff", "--numstat", "HEAD"];
+  }
+  const res = spawnSync2("git", args, { cwd: root, encoding: "utf8", timeout: 3e3, windowsHide: true });
+  if (res.error || res.status !== 0) return Number.POSITIVE_INFINITY;
+  let total = 0;
+  const seen = /* @__PURE__ */ new Set();
+  for (const line of String(res.stdout || "").split(/\r?\n/u)) {
+    if (!line.trim()) continue;
+    const parts = line.split("	");
+    if (parts.length < 3) continue;
+    const add = Number(parts[0]);
+    const del = Number(parts[1]);
+    if (Number.isFinite(add)) total += add;
+    if (Number.isFinite(del)) total += del;
+    seen.add(parts.slice(2).join("	"));
+  }
+  for (const rel of fp.files || []) {
+    if (seen.has(rel)) continue;
+    try {
+      const full = path13.join(root, rel);
+      const stat3 = fs16.lstatSync(full, { throwIfNoEntry: false });
+      if (stat3 && stat3.isFile() && stat3.size <= 512 * 1024) {
+        total += fs16.readFileSync(full, "utf8").split(/\r?\n/u).length;
+      }
+    } catch {
+      return Number.POSITIVE_INFINITY;
+    }
+  }
+  return total;
+}
 function readJsonSafe(filePath) {
   if (!fs16.existsSync(filePath)) return null;
   try {
@@ -1887,26 +1940,47 @@ function evaluateDeliveryEvidence(root, options = {}) {
       coverage = { status: "pass", reason: "ok", required: covRequired, diffHash: fresh2.recordedHash, receipt: covRec };
     }
   }
-  const autoReviewMode = String(options.autoReviewMode ?? env.SC_AUTO_REVIEW ?? "auto").trim().toLowerCase();
+  let policyReview = { mode: "smart", maxSmallFiles: 2, maxSmallLines: 80 };
+  try {
+    policyReview = projectPolicy(resolvedRoot, {}, task?.configuration, true).review ?? policyReview;
+  } catch {
+  }
+  const rawReviewMode = String(options.autoReviewMode ?? env.SC_AUTO_REVIEW ?? policyReview.mode ?? "smart").trim().toLowerCase();
+  const autoReviewMode = rawReviewMode === "auto" ? "smart" : rawReviewMode;
   let review;
-  if (!hasChanges) {
+  if (autoReviewMode === "off") {
+    review = { status: "not_applicable", reason: "review_disabled", receipt: reviewRec };
+  } else if (!hasChanges) {
     review = { status: "not_applicable", reason: "no_changes", receipt: reviewRec };
   } else if (fp.status !== "unknown" && fileClasses.isPureDocs && autoReviewMode !== "always") {
     review = { status: "not_applicable", reason: "pure_docs", receipt: reviewRec };
   } else if (fp.status === "unknown") {
     review = { status: "unverified", reason: "target_unknown", reasons: fp.unknownReasons, receipt: reviewRec };
-  } else if (!reviewRec) {
-    review = { status: "unverified", reason: "missing_review", receipt: null };
   } else {
-    const fresh2 = checkReceiptFreshness(reviewRec, { fp, currentBranch, taskId });
-    if (!fresh2.fresh || reviewRec.status === "unverified") {
-      review = { status: "unverified", reason: fresh2.reasons[0] || "stale_diff_hash", reasons: fresh2.reasons, receipt: reviewRec };
-    } else if (reviewRec.verdict === "FINDINGS" || reviewRec.status === "fail") {
-      review = { status: "fail", reason: "review_findings", verdict: reviewRec.verdict || "FINDINGS", receipt: reviewRec };
-    } else if (reviewRec.verdict !== "LGTM") {
-      review = { status: "unverified", reason: "review_not_lgtm", verdict: reviewRec.verdict || "UNKNOWN", receipt: reviewRec };
+    const nonDocFiles = fileClasses.files.filter((f) => !fileClasses.docFiles.includes(f));
+    const isPureTests = nonDocFiles.length > 0 && nonDocFiles.every((f) => TEST_FILE_RE.test(f));
+    const hasHighRiskPath = nonDocFiles.some((f) => HIGH_RISK_PATH_RE.test(f)) || task?.publicApiChange === true || task?.stateOrConcurrency === true;
+    const isSmartExempt = autoReviewMode === "smart" && !task?.strictLifecycle && (isPureTests || !hasHighRiskPath && nonDocFiles.length <= policyReview.maxSmallFiles && countChangedLines(resolvedRoot, fp) <= policyReview.maxSmallLines);
+    if (isSmartExempt) {
+      const fresh2 = reviewRec ? checkReceiptFreshness(reviewRec, { fp, currentBranch, taskId }) : null;
+      if (fresh2?.fresh && (reviewRec.verdict === "FINDINGS" || reviewRec.status === "fail")) {
+        review = { status: "fail", reason: "review_findings", verdict: reviewRec.verdict || "FINDINGS", receipt: reviewRec };
+      } else {
+        review = { status: "not_applicable", reason: isPureTests ? "pure_tests" : "low_risk_small_diff", receipt: reviewRec };
+      }
+    } else if (!reviewRec) {
+      review = { status: "unverified", reason: "missing_review", receipt: null };
     } else {
-      review = { status: "pass", reason: "ok", verdict: "LGTM", diffHash: fresh2.recordedHash, receipt: reviewRec };
+      const fresh2 = checkReceiptFreshness(reviewRec, { fp, currentBranch, taskId });
+      if (!fresh2.fresh || reviewRec.status === "unverified") {
+        review = { status: "unverified", reason: fresh2.reasons[0] || "stale_diff_hash", reasons: fresh2.reasons, receipt: reviewRec };
+      } else if (reviewRec.verdict === "FINDINGS" || reviewRec.status === "fail") {
+        review = { status: "fail", reason: "review_findings", verdict: reviewRec.verdict || "FINDINGS", receipt: reviewRec };
+      } else if (reviewRec.verdict !== "LGTM") {
+        review = { status: "unverified", reason: "review_not_lgtm", verdict: reviewRec.verdict || "UNKNOWN", receipt: reviewRec };
+      } else {
+        review = { status: "pass", reason: "ok", verdict: "LGTM", diffHash: fresh2.recordedHash, receipt: reviewRec };
+      }
     }
   }
   const checks = { verify, coverage, review };
@@ -2420,10 +2494,37 @@ function gitValue(root, args) {
   }
 }
 function collectSnapshot(root) {
-  const branch = gitValue(root, ["rev-parse", "--abbrev-ref", "HEAD"]) || "unavailable";
-  const head = gitValue(root, ["rev-parse", "HEAD"]) || "unavailable";
-  const status = gitValue(root, ["status", "--porcelain"]);
-  const uncommitted = status === null ? "unavailable" : status === "" ? "(clean)" : status;
+  let branch = "unavailable";
+  let head = "unavailable";
+  let uncommitted = "unavailable";
+  const v2 = gitValue(root, ["status", "--porcelain=v2", "--branch"]);
+  if (v2 !== null) {
+    const dirtyLines = [];
+    for (const line of v2.split(/\r?\n/u)) {
+      if (!line) continue;
+      if (line.startsWith("# branch.oid ")) {
+        const oid = line.slice("# branch.oid ".length).trim();
+        head = oid === "(initial)" ? "unavailable" : oid;
+      } else if (line.startsWith("# branch.head ")) {
+        const b = line.slice("# branch.head ".length).trim();
+        branch = b === "(detached)" ? "HEAD" : b;
+      } else if (line.startsWith("# ")) {
+        continue;
+      } else if (line.startsWith("? ")) {
+        dirtyLines.push(`?? ${line.slice(2)}`);
+      } else if (line.startsWith("1 ") || line.startsWith("2 ")) {
+        const parts = line.split(" ");
+        const xy = (parts[1] || "??").replace(/\./gu, " ");
+        const filePath = line.startsWith("2 ") ? parts.slice(9).join(" ").split("	")[0] : parts.slice(8).join(" ");
+        dirtyLines.push(`${xy} ${filePath}`);
+      } else if (line.startsWith("u ")) {
+        const parts = line.split(" ");
+        const xy = parts[1] || "UU";
+        dirtyLines.push(`${xy} ${parts.slice(10).join(" ")}`);
+      }
+    }
+    uncommitted = dirtyLines.length === 0 ? "(clean)" : dirtyLines.join("\n");
+  }
   const loopState = readJsonFile(path18.join(root, ".super-code", "loop", "state.json"));
   const loop = loopState ? {
     status: loopState.status ?? "unavailable",
@@ -7767,10 +7868,12 @@ function handleContextMonitor(input, options = {}) {
   const post = ["PostToolUse", "PostToolUseFailure"].includes(input.hook_event_name);
   if (!post && !compact && !preview && !submit && !options.stop) return {};
   try {
+    const event2 = post ? toolEvent(input) : "";
     const dir = rolloverDir(env);
     const file = path36.join(dir, digest(session) + ".json");
-    const counts = fs38.existsSync(file) ? JSON.parse(fs38.readFileSync(file, "utf8")) : { compact: 0, turns: 0 };
-    const event2 = post ? toolEvent(input) : "";
+    const fileExists = fs38.existsSync(file);
+    if (post && !event2 && !fileExists) return {};
+    const counts = fileExists ? JSON.parse(fs38.readFileSync(file, "utf8")) : { compact: 0, turns: 0 };
     if (post && !counts.pending && !event2) return {};
     const root = path36.resolve(options.root || input.cwd || input.workspacePaths?.[0] || process.cwd());
     const state = options.state || readTaskState(root, { taskId: env.SC_TASK_ID });
@@ -8250,22 +8353,30 @@ function decideStopGate(input, options = {}) {
   const started = performance.now();
   const root = path38.resolve(input?.cwd || options.root || (Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : "") || process.cwd());
   const host = isAntigravity ? "antigravity" : options.host;
+  const maxRework = Math.max(1, Number(env.SC_MAX_REWORK_ROUNDS || DEFAULT_MAX_REWORK_ROUNDS));
+  const state = readTaskState(root, { taskId: env.SC_TASK_ID, nowMs });
+  const identity = { taskId: state.taskId };
+  const session = ownerFor(input, env);
+  const hasLoopFile = fs40.existsSync(path38.join(root, ".super-code", "loop", "state.json"));
+  const hasVerifyFile = fs40.existsSync(path38.join(root, ".craft", "tmp", "verify-last.json"));
+  const hasBreakerFile = fs40.existsSync(path38.join(root, ".craft", "tmp", "circuit-breaker.json"));
+  const hasExistingBrief = Boolean(session && env.SC_CONTINUITY !== "off" && fs40.existsSync(briefFile(root, state, session, env)));
+  const activeWorkflow = Boolean(state.exists || env.SC_TASK_ID || hasLoopFile || hasVerifyFile || hasBreakerFile || hasExistingBrief);
+  const snapshot2 = input?.cwd || input?.workspacePaths?.length || options.root ? collectSnapshot(root) : null;
+  const hasDirty = Boolean(snapshot2 && snapshot2.uncommitted !== "(clean)" && snapshot2.uncommitted !== "unavailable");
+  const shouldTrack = activeWorkflow || hasDirty;
   let managed;
-  if (input?.cwd || input?.workspacePaths?.length || options.root) {
+  if (shouldTrack && (input?.cwd || input?.workspacePaths?.length || options.root)) {
     try {
       managed = hookTask(root, input, "stop", env);
     } catch (error) {
       process.stderr.write("[craft] checkpoint failed: " + error.message + "\n");
     }
   }
-  const maxRework = Math.max(1, Number(env.SC_MAX_REWORK_ROUNDS || DEFAULT_MAX_REWORK_ROUNDS));
-  const state = readTaskState(root, { taskId: env.SC_TASK_ID, nowMs });
-  const identity = { taskId: state.taskId };
-  const session = ownerFor(input, env);
   let signal;
-  if (session && !input.agent_id && env.SC_CONTINUITY !== "off") {
+  if (shouldTrack && session && !input.agent_id && env.SC_CONTINUITY !== "off") {
     try {
-      const brief = updateBrief({ root, session, state, env, managed, snapshot: collectSnapshot(root), save: true });
+      const brief = updateBrief({ root, session, state, env, managed, snapshot: snapshot2 || collectSnapshot(root), save: true });
       if (brief.rollback) signal = "\u6539\u52A8\u5927\u5E45\u51CF\u5C11\uFF0C\u8BF7\u6838\u5BF9\u56DE\u6EDA\u8303\u56F4";
       if (brief.repeated) signal = "\u76F8\u540C\u9519\u8BEF\u5DF2\u8FDE\u7EED\u51FA\u73B0\uFF0C\u8BF7\u66F4\u6362\u6392\u67E5\u65B9\u5411";
     } catch (error) {
@@ -8300,12 +8411,14 @@ function decideStopGate(input, options = {}) {
         review_findings: "FINDINGS",
         stale_diff_hash: "\u6709\u65B0\u6539\u52A8\uFF0C\u9700\u91CD\u65B0\u9A8C\u8BC1"
       };
-      const commandForIssue = (name) => {
-        if (name === "verify") return "craft-verify.mjs";
-        if (name === "coverage") return "craft-coverage.mjs";
-        if (name === "review") return "craft-review.mjs";
-        if (name === "scope" || name === "acceptance" || name === "requirements_source") return "craft-classify.mjs";
-        return "craft-delivery.mjs";
+      const autoFixAction = (name, reasonKey) => {
+        if (name === "verify") return "\u65E0\u9700\u8BE2\u95EE\u7528\u6237\uFF0C\u8BF7\u7ACB\u5373\u4FEE\u590D\u62A5\u9519\uFF08\u5982\u6709\uFF09\u5E76\u8FD0\u884C craft-verify.mjs --anti-gaming \u9A8C\u8BC1";
+        if (name === "coverage") return "\u65E0\u9700\u8BE2\u95EE\u7528\u6237\uFF0C\u8BF7\u8865\u5145\u672A\u8986\u76D6\u884C/\u5206\u652F\u5355\u6D4B\u3001\u91CD\u8DD1\u6D4B\u8BD5\u5E76\u8FD0\u884C craft-coverage.mjs \u6821\u9A8C";
+        if (name === "review") {
+          return reasonKey === "review_findings" ? "\u65E0\u9700\u8BE2\u95EE\u7528\u6237\uFF0C\u8BF7\u5148\u4FEE\u590D\u9AD8\u4F18 FINDINGS\u3001\u91CD\u8DD1\u9A8C\u8BC1\u5E76\u5237\u65B0\u8BC4\u5BA1\u56DE\u6267" : "\u65E0\u9700\u8BE2\u95EE\u7528\u6237\uFF0C\u8BF7\u542F\u52A8 1 \u6B21\u72EC\u7ACB\u53EA\u8BFB\u5B50\u4EE3\u7406\uFF08craft-code-review\uFF09\u5BA1\u67E5\u589E\u91CF diff \u5E76\u7528 craft-review.mjs \u8BB0\u5F55\u56DE\u6267";
+        }
+        if (name === "scope" || name === "acceptance" || name === "requirements_source") return "\u8BF7\u8FD0\u884C craft-classify.mjs \u5BF9\u9F50\u8303\u56F4\u6216\u9A8C\u6536\u9879";
+        return "\u8BF7\u8FD0\u884C craft-delivery.mjs \u63A8\u8FDB\u5F53\u524D\u4EA4\u4ED8\u9636\u6BB5";
       };
       const reason = reasons[issue.reason] || issue.reason;
       recordTrace({
@@ -8318,7 +8431,7 @@ function decideStopGate(input, options = {}) {
         metrics: { reason: issue.reason }
       }, { env });
       const suggestion = signal ? ` ${signal}\u3002\u53EF\u5148\u51C6\u5907\u4EA4\u63A5\uFF0C\u4FDD\u7559\u672A\u901A\u8FC7\u7684\u68C0\u67E5\u3002` : "";
-      return block(`Super Code: ${reason}\u3002\u8BF7\u91CD\u65B0\u8FD0\u884C ${commandForIssue(issue.name)}\u3002${suggestion}`);
+      return block(`Super Code [AUTO-FIX]: ${reason}\u3002${autoFixAction(issue.name, issue.reason)}\u3002${suggestion}`);
     }
     const pending = report2.deliveryStatus === "passed" && (state.task?.mode === "manual" || state.task?.acceptanceItems?.length && !productStatus(root, state.taskId, report2.fingerprint).ready);
     const status = pending ? "pending" : report2.deliveryStatus;

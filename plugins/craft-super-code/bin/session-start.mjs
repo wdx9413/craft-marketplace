@@ -511,13 +511,15 @@ function listActiveWorktrees(repoRoot, options = {}) {
   if (!wtRes.ok || !wtRes.stdout) {
     return { isGitRepo: false, config, currentBranch: null, worktrees: [] };
   }
-  const curRes = runGit(absRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const currentBranch = curRes.ok && curRes.stdout !== "HEAD" ? curRes.stdout : null;
-  const mergedSet = getMergedBranches(absRoot, config.mainBranch);
+  const blocks = wtRes.stdout.split(/\0\0+/u).filter((b) => b.trim());
+  const summaryOnly = options.summaryOnly === true;
+  const needSecondaryGit = !summaryOnly || blocks.length > 1;
+  const curRes = needSecondaryGit ? runGit(absRoot, ["rev-parse", "--abbrev-ref", "HEAD"]) : { ok: false, stdout: "" };
+  let currentBranch = curRes.ok && curRes.stdout !== "HEAD" ? curRes.stdout : null;
+  const mergedSet = needSecondaryGit ? getMergedBranches(absRoot, config.mainBranch) : /* @__PURE__ */ new Set();
   const meta = Object.assign(/* @__PURE__ */ Object.create(null), readWorktreeMetadata(absRoot));
   for (const task of registry(absRoot)) if (!task.archivedAt) meta[task.branch] = task;
   const absRootReal = fs3.existsSync(absRoot) ? fs3.realpathSync(absRoot) : absRoot;
-  const blocks = wtRes.stdout.split(/\0\0+/u).filter((b) => b.trim());
   const worktrees = [];
   for (const block of blocks) {
     let wtPath = "";
@@ -534,19 +536,22 @@ function listActiveWorktrees(repoRoot, options = {}) {
     }
     if (!wtPath || bare) continue;
     const wtReal = fs3.existsSync(wtPath) ? fs3.realpathSync(wtPath) : wtPath;
+    if (currentBranch === null && wtReal === absRootReal && branch) currentBranch = branch;
     const isMainWorktree = block === blocks[0];
     const isMainBranch = branch === config.mainBranch;
     const isEnvBranch = !isMainBranch && protectedBranch(config, branch);
     const isCscBranch = Boolean(branch && CSC_BRANCH_RE.test(branch));
-    const stRes = fs3.existsSync(wtPath) ? runGit(wtPath, ["status", "--porcelain"]) : { ok: false, stdout: "" };
-    const dirtyCount = stRes.ok && stRes.stdout ? stRes.stdout.split(/\r?\n/u).filter((l) => l.trim()).length : 0;
-    const logRes = fs3.existsSync(wtPath) ? runGit(wtPath, ["log", "-1", "--format=%s"]) : { ok: false, stdout: "" };
-    const lastSubject = logRes.ok ? logRes.stdout : "";
+    const inspectWt = !(summaryOnly && isMainWorktree);
+    const metaEntry = branch ? meta[branch] : void 0;
     const mergedToMain = Boolean(branch && !isMainBranch && !isEnvBranch && mergedSet.has(branch));
+    const stRes = inspectWt && fs3.existsSync(wtPath) ? runGit(wtPath, ["status", "--porcelain"]) : { ok: fs3.existsSync(wtPath), stdout: "" };
+    const dirtyCount = inspectWt && stRes.ok && stRes.stdout ? stRes.stdout.split(/\r?\n/u).filter((l) => l.trim()).length : 0;
+    const needLog = inspectWt && (!summaryOnly || !mergedToMain && !metaEntry?.topic);
+    const logRes = needLog && fs3.existsSync(wtPath) ? runGit(wtPath, ["log", "-1", "--format=%s"]) : { ok: false, stdout: "" };
+    const lastSubject = logRes.ok ? logRes.stdout : "";
     const cleanupEligible = Boolean(
       branch && stRes.ok && wtReal !== absRootReal && !isMainWorktree && !isMainBranch && !isEnvBranch && mergedToMain && dirtyCount === 0
     );
-    const metaEntry = branch ? meta[branch] : void 0;
     worktrees.push({
       path: wtPath,
       head,
@@ -570,7 +575,7 @@ function listActiveWorktrees(repoRoot, options = {}) {
   return { isGitRepo: true, config, currentBranch, worktrees };
 }
 function summarizeActiveWorktrees(repoRoot, options = {}) {
-  const state = listActiveWorktrees(repoRoot, options);
+  const state = listActiveWorktrees(repoRoot, { ...options, summaryOnly: true });
   if (!state.isGitRepo) return "";
   const lines = [];
   const history = taskList(repoRoot, state.worktrees);
@@ -851,7 +856,7 @@ function projectPolicy(root, options = {}, previous, probe = false) {
   }
   const digest2 = createHash3("sha256").update(raw).digest("hex");
   const thresholds = {}, sources = {}, overrides = {};
-  for (const section of [policy, policy.coverage, policy.docs, policy.ci?.coverage]) {
+  for (const section of [policy, policy.coverage, policy.docs, policy.review, policy.ci?.coverage]) {
     if (section !== void 0 && (!section || typeof section !== "object" || Array.isArray(section)))
       throw Error("Invalid project policy");
   }
@@ -883,8 +888,22 @@ function projectPolicy(root, options = {}, previous, probe = false) {
     if (typeof dir !== "string" || !dir.trim() || path5.isAbsolute(dir) || dir.split(/[\\/]/).includes(".."))
       throw Error("Expected repository-relative docs paths");
   }
+  const rawLang = options.docsLanguage ?? process.env.SC_DOCS_LANGUAGE ?? policy.docs?.language ?? "zh-CN";
+  if (typeof rawLang !== "string" || !rawLang.trim()) throw Error("Invalid docs.language");
+  const docsLanguage = rawLang.trim();
+  const rawReviewMode = String(policy.review?.mode ?? "smart").trim().toLowerCase();
+  if (!["smart", "auto", "always", "off"].includes(rawReviewMode)) throw Error("Invalid review.mode");
+  const maxSmallFiles = policy.review?.maxSmallFiles ?? 2;
+  const maxSmallLines = policy.review?.maxSmallLines ?? 80;
+  if (!Number.isInteger(maxSmallFiles) || maxSmallFiles < 0) throw Error("Invalid review.maxSmallFiles");
+  if (!Number.isInteger(maxSmallLines) || maxSmallLines < 0) throw Error("Invalid review.maxSmallLines");
+  const review = {
+    mode: rawReviewMode === "auto" ? "smart" : rawReviewMode,
+    maxSmallFiles,
+    maxSmallLines
+  };
   const authoritative = Object.keys(docs).filter((key) => Object.hasOwn(policy.docs ?? {}, key));
-  return { thresholds, sources, overrides, docs, authoritative, digest: digest2, invalid, scope: "repository-diff" };
+  return { thresholds, sources, overrides, docs, docsLanguage, review, authoritative, digest: digest2, invalid, scope: "repository-diff" };
 }
 
 // craft-super-code/scripts/lib/source-baseline.mjs

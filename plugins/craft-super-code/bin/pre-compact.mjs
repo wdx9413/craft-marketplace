@@ -119,7 +119,7 @@ function projectPolicy(root, options = {}, previous, probe = false) {
   }
   const digest2 = createHash2("sha256").update(raw).digest("hex");
   const thresholds = {}, sources = {}, overrides = {};
-  for (const section of [policy, policy.coverage, policy.docs, policy.ci?.coverage]) {
+  for (const section of [policy, policy.coverage, policy.docs, policy.review, policy.ci?.coverage]) {
     if (section !== void 0 && (!section || typeof section !== "object" || Array.isArray(section)))
       throw Error("Invalid project policy");
   }
@@ -151,8 +151,22 @@ function projectPolicy(root, options = {}, previous, probe = false) {
     if (typeof dir !== "string" || !dir.trim() || path2.isAbsolute(dir) || dir.split(/[\\/]/).includes(".."))
       throw Error("Expected repository-relative docs paths");
   }
+  const rawLang = options.docsLanguage ?? process.env.SC_DOCS_LANGUAGE ?? policy.docs?.language ?? "zh-CN";
+  if (typeof rawLang !== "string" || !rawLang.trim()) throw Error("Invalid docs.language");
+  const docsLanguage = rawLang.trim();
+  const rawReviewMode = String(policy.review?.mode ?? "smart").trim().toLowerCase();
+  if (!["smart", "auto", "always", "off"].includes(rawReviewMode)) throw Error("Invalid review.mode");
+  const maxSmallFiles = policy.review?.maxSmallFiles ?? 2;
+  const maxSmallLines = policy.review?.maxSmallLines ?? 80;
+  if (!Number.isInteger(maxSmallFiles) || maxSmallFiles < 0) throw Error("Invalid review.maxSmallFiles");
+  if (!Number.isInteger(maxSmallLines) || maxSmallLines < 0) throw Error("Invalid review.maxSmallLines");
+  const review = {
+    mode: rawReviewMode === "auto" ? "smart" : rawReviewMode,
+    maxSmallFiles,
+    maxSmallLines
+  };
   const authoritative = Object.keys(docs).filter((key) => Object.hasOwn(policy.docs ?? {}, key));
-  return { thresholds, sources, overrides, docs, authoritative, digest: digest2, invalid, scope: "repository-diff" };
+  return { thresholds, sources, overrides, docs, docsLanguage, review, authoritative, digest: digest2, invalid, scope: "repository-diff" };
 }
 
 // craft-super-code/scripts/lib/source-baseline.mjs
@@ -630,10 +644,37 @@ function gitValue(root, args) {
   }
 }
 function collectSnapshot(root) {
-  const branch = gitValue(root, ["rev-parse", "--abbrev-ref", "HEAD"]) || "unavailable";
-  const head = gitValue(root, ["rev-parse", "HEAD"]) || "unavailable";
-  const status = gitValue(root, ["status", "--porcelain"]);
-  const uncommitted = status === null ? "unavailable" : status === "" ? "(clean)" : status;
+  let branch = "unavailable";
+  let head = "unavailable";
+  let uncommitted = "unavailable";
+  const v2 = gitValue(root, ["status", "--porcelain=v2", "--branch"]);
+  if (v2 !== null) {
+    const dirtyLines = [];
+    for (const line of v2.split(/\r?\n/u)) {
+      if (!line) continue;
+      if (line.startsWith("# branch.oid ")) {
+        const oid = line.slice("# branch.oid ".length).trim();
+        head = oid === "(initial)" ? "unavailable" : oid;
+      } else if (line.startsWith("# branch.head ")) {
+        const b = line.slice("# branch.head ".length).trim();
+        branch = b === "(detached)" ? "HEAD" : b;
+      } else if (line.startsWith("# ")) {
+        continue;
+      } else if (line.startsWith("? ")) {
+        dirtyLines.push(`?? ${line.slice(2)}`);
+      } else if (line.startsWith("1 ") || line.startsWith("2 ")) {
+        const parts = line.split(" ");
+        const xy = (parts[1] || "??").replace(/\./gu, " ");
+        const filePath = line.startsWith("2 ") ? parts.slice(9).join(" ").split("	")[0] : parts.slice(8).join(" ");
+        dirtyLines.push(`${xy} ${filePath}`);
+      } else if (line.startsWith("u ")) {
+        const parts = line.split(" ");
+        const xy = parts[1] || "UU";
+        dirtyLines.push(`${xy} ${parts.slice(10).join(" ")}`);
+      }
+    }
+    uncommitted = dirtyLines.length === 0 ? "(clean)" : dirtyLines.join("\n");
+  }
   const loopState = readJsonFile(path18.join(root, ".super-code", "loop", "state.json"));
   const loop = loopState ? {
     status: loopState.status ?? "unavailable",

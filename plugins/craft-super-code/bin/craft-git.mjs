@@ -402,13 +402,15 @@ function listActiveWorktrees(repoRoot, options = {}) {
   if (!wtRes.ok || !wtRes.stdout) {
     return { isGitRepo: false, config, currentBranch: null, worktrees: [] };
   }
-  const curRes = runGit(absRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const currentBranch = curRes.ok && curRes.stdout !== "HEAD" ? curRes.stdout : null;
-  const mergedSet = getMergedBranches(absRoot, config.mainBranch);
+  const blocks = wtRes.stdout.split(/\0\0+/u).filter((b) => b.trim());
+  const summaryOnly = options.summaryOnly === true;
+  const needSecondaryGit = !summaryOnly || blocks.length > 1;
+  const curRes = needSecondaryGit ? runGit(absRoot, ["rev-parse", "--abbrev-ref", "HEAD"]) : { ok: false, stdout: "" };
+  let currentBranch = curRes.ok && curRes.stdout !== "HEAD" ? curRes.stdout : null;
+  const mergedSet = needSecondaryGit ? getMergedBranches(absRoot, config.mainBranch) : /* @__PURE__ */ new Set();
   const meta = Object.assign(/* @__PURE__ */ Object.create(null), readWorktreeMetadata(absRoot));
   for (const task of registry(absRoot)) if (!task.archivedAt) meta[task.branch] = task;
   const absRootReal = fs.existsSync(absRoot) ? fs.realpathSync(absRoot) : absRoot;
-  const blocks = wtRes.stdout.split(/\0\0+/u).filter((b) => b.trim());
   const worktrees = [];
   for (const block of blocks) {
     let wtPath = "";
@@ -425,19 +427,22 @@ function listActiveWorktrees(repoRoot, options = {}) {
     }
     if (!wtPath || bare) continue;
     const wtReal = fs.existsSync(wtPath) ? fs.realpathSync(wtPath) : wtPath;
+    if (currentBranch === null && wtReal === absRootReal && branch) currentBranch = branch;
     const isMainWorktree = block === blocks[0];
     const isMainBranch = branch === config.mainBranch;
     const isEnvBranch = !isMainBranch && protectedBranch(config, branch);
     const isCscBranch = Boolean(branch && CSC_BRANCH_RE.test(branch));
-    const stRes = fs.existsSync(wtPath) ? runGit(wtPath, ["status", "--porcelain"]) : { ok: false, stdout: "" };
-    const dirtyCount = stRes.ok && stRes.stdout ? stRes.stdout.split(/\r?\n/u).filter((l) => l.trim()).length : 0;
-    const logRes = fs.existsSync(wtPath) ? runGit(wtPath, ["log", "-1", "--format=%s"]) : { ok: false, stdout: "" };
-    const lastSubject = logRes.ok ? logRes.stdout : "";
+    const inspectWt = !(summaryOnly && isMainWorktree);
+    const metaEntry = branch ? meta[branch] : void 0;
     const mergedToMain = Boolean(branch && !isMainBranch && !isEnvBranch && mergedSet.has(branch));
+    const stRes = inspectWt && fs.existsSync(wtPath) ? runGit(wtPath, ["status", "--porcelain"]) : { ok: fs.existsSync(wtPath), stdout: "" };
+    const dirtyCount = inspectWt && stRes.ok && stRes.stdout ? stRes.stdout.split(/\r?\n/u).filter((l) => l.trim()).length : 0;
+    const needLog = inspectWt && (!summaryOnly || !mergedToMain && !metaEntry?.topic);
+    const logRes = needLog && fs.existsSync(wtPath) ? runGit(wtPath, ["log", "-1", "--format=%s"]) : { ok: false, stdout: "" };
+    const lastSubject = logRes.ok ? logRes.stdout : "";
     const cleanupEligible = Boolean(
       branch && stRes.ok && wtReal !== absRootReal && !isMainWorktree && !isMainBranch && !isEnvBranch && mergedToMain && dirtyCount === 0
     );
-    const metaEntry = branch ? meta[branch] : void 0;
     worktrees.push({
       path: wtPath,
       head,
@@ -543,6 +548,31 @@ function resolveBranchDecision(repoRoot, options = {}) {
         workflow,
         config,
         reason: `\u53D1\u73B0\u4E0E\u5F53\u524D\u4EFB\u52A1\u9AD8\u5EA6\u5339\u914D\u7684\u6D3B\u8DC3 worktree\uFF08${best.branch} @ ${best.path}\uFF09\uFF0C\u5EFA\u8BAE\u8DE8\u4F1A\u8BDD\u76F4\u63A5\u7EED\u63A5`
+      };
+    }
+  }
+  if (!options.forceNew) {
+    const activeDev = worktrees.filter(
+      (wt) => !wt.isMainWorktree && wt.branch && !wt.isMainBranch && !wt.isEnvBranch && (!wt.mergedToMain || wt.dirtyCount > 0)
+    );
+    if (activeDev.length === 1) {
+      const sole = activeDev[0];
+      return {
+        action: "reuse_existing_worktree",
+        branch: sole.branch,
+        worktreePath: sole.path,
+        reuseReason: "sole_active_worktree",
+        workflow,
+        config,
+        reason: `\u5F53\u524D\u4ED3\u5E93\u5DF2\u6709 1 \u4E2A\u6D3B\u8DC3\u672A\u5408\u5E76\u5F00\u53D1 worktree\uFF08${sole.branch} @ ${sole.path}\uFF09\uFF0C\u9ED8\u8BA4\u590D\u7528\u540C\u4E00\u5206\u652F\u907F\u514D\u540C\u4E00\u95EE\u9898\u7EC4\u788E\u7247\u5316\uFF1B\u5982\u786E\u9700\u72EC\u7ACB\u65B0\u5206\u652F\u8BF7\u4F20 --new`
+      };
+    }
+    if (activeDev.length > 1) {
+      return {
+        action: "choose",
+        candidates: activeDev.map((w) => w.branch),
+        worktrees: activeDev.map((w) => ({ branch: w.branch, path: w.path, topic: w.topic })),
+        reason: "\u5B58\u5728\u591A\u4E2A\u6D3B\u8DC3\u672A\u5408\u5E76\u5F00\u53D1 worktree\uFF0C\u8BF7\u6307\u5B9A --branch \u590D\u7528\u540C\u4E00\u95EE\u9898\u7EC4\u5206\u652F\uFF0C\u6216\u663E\u5F0F\u4F20 --new \u521B\u5EFA\u72EC\u7ACB\u65B0\u5206\u652F"
       };
     }
   }
@@ -814,7 +844,7 @@ function projectPolicy(root, options = {}, previous, probe = false) {
   }
   const digest2 = createHash2("sha256").update(raw).digest("hex");
   const thresholds = {}, sources = {}, overrides = {};
-  for (const section of [policy, policy.coverage, policy.docs, policy.ci?.coverage]) {
+  for (const section of [policy, policy.coverage, policy.docs, policy.review, policy.ci?.coverage]) {
     if (section !== void 0 && (!section || typeof section !== "object" || Array.isArray(section)))
       throw Error("Invalid project policy");
   }
@@ -846,8 +876,22 @@ function projectPolicy(root, options = {}, previous, probe = false) {
     if (typeof dir !== "string" || !dir.trim() || path4.isAbsolute(dir) || dir.split(/[\\/]/).includes(".."))
       throw Error("Expected repository-relative docs paths");
   }
+  const rawLang = options.docsLanguage ?? process.env.SC_DOCS_LANGUAGE ?? policy.docs?.language ?? "zh-CN";
+  if (typeof rawLang !== "string" || !rawLang.trim()) throw Error("Invalid docs.language");
+  const docsLanguage = rawLang.trim();
+  const rawReviewMode = String(policy.review?.mode ?? "smart").trim().toLowerCase();
+  if (!["smart", "auto", "always", "off"].includes(rawReviewMode)) throw Error("Invalid review.mode");
+  const maxSmallFiles = policy.review?.maxSmallFiles ?? 2;
+  const maxSmallLines = policy.review?.maxSmallLines ?? 80;
+  if (!Number.isInteger(maxSmallFiles) || maxSmallFiles < 0) throw Error("Invalid review.maxSmallFiles");
+  if (!Number.isInteger(maxSmallLines) || maxSmallLines < 0) throw Error("Invalid review.maxSmallLines");
+  const review = {
+    mode: rawReviewMode === "auto" ? "smart" : rawReviewMode,
+    maxSmallFiles,
+    maxSmallLines
+  };
   const authoritative = Object.keys(docs2).filter((key) => Object.hasOwn(policy.docs ?? {}, key));
-  return { thresholds, sources, overrides, docs: docs2, authoritative, digest: digest2, invalid, scope: "repository-diff" };
+  return { thresholds, sources, overrides, docs: docs2, docsLanguage, review, authoritative, digest: digest2, invalid, scope: "repository-diff" };
 }
 
 // craft-super-code/scripts/lib/source-baseline.mjs
@@ -2082,6 +2126,45 @@ function meetsThreshold(covered, total, threshold) {
 }
 var TASK_STATE_SCHEMA = "super-code.task-state.v1";
 var TASK_TTL_MS = 24 * 60 * 60 * 1e3;
+var TEST_FILE_RE = /(?:^|\/)(?:tests?|__tests__|spec|specs)\/|(?:^|\/)test-[^/]+$|\.(?:test|spec)\.[^.]+$|_test\.go$|Test\.java$/iu;
+var HIGH_RISK_PATH_RE = /(?:^|\/)(?:auth|security|crypto|secret|token|permission|rbac|acl|payment|billing|sql|ddl|migration|migrations|schema|hook|hooks|guard|policy|prisma|dbproxy)[^/]*|(?:^|\/).*\.sql$/iu;
+function countChangedLines(root, fp) {
+  let args;
+  if (fp.scope === "staged") {
+    args = ["diff", "--cached", "--numstat", fp.baseSha || "HEAD"];
+  } else if (fp.scope === "commit") {
+    args = ["diff", "--numstat", fp.baseSha || "HEAD~1", fp.targetRef || "HEAD"];
+  } else {
+    args = ["diff", "--numstat", "HEAD"];
+  }
+  const res = spawnSync3("git", args, { cwd: root, encoding: "utf8", timeout: 3e3, windowsHide: true });
+  if (res.error || res.status !== 0) return Number.POSITIVE_INFINITY;
+  let total = 0;
+  const seen = /* @__PURE__ */ new Set();
+  for (const line of String(res.stdout || "").split(/\r?\n/u)) {
+    if (!line.trim()) continue;
+    const parts = line.split("	");
+    if (parts.length < 3) continue;
+    const add = Number(parts[0]);
+    const del = Number(parts[1]);
+    if (Number.isFinite(add)) total += add;
+    if (Number.isFinite(del)) total += del;
+    seen.add(parts.slice(2).join("	"));
+  }
+  for (const rel of fp.files || []) {
+    if (seen.has(rel)) continue;
+    try {
+      const full = path17.join(root, rel);
+      const stat3 = fs20.lstatSync(full, { throwIfNoEntry: false });
+      if (stat3 && stat3.isFile() && stat3.size <= 512 * 1024) {
+        total += fs20.readFileSync(full, "utf8").split(/\r?\n/u).length;
+      }
+    } catch {
+      return Number.POSITIVE_INFINITY;
+    }
+  }
+  return total;
+}
 function readJsonSafe(filePath) {
   if (!fs20.existsSync(filePath)) return null;
   try {
@@ -2305,26 +2388,47 @@ function evaluateDeliveryEvidence(root, options = {}) {
       coverage = { status: "pass", reason: "ok", required: covRequired, diffHash: fresh2.recordedHash, receipt: covRec };
     }
   }
-  const autoReviewMode = String(options.autoReviewMode ?? env.SC_AUTO_REVIEW ?? "auto").trim().toLowerCase();
+  let policyReview = { mode: "smart", maxSmallFiles: 2, maxSmallLines: 80 };
+  try {
+    policyReview = projectPolicy(resolvedRoot, {}, task?.configuration, true).review ?? policyReview;
+  } catch {
+  }
+  const rawReviewMode = String(options.autoReviewMode ?? env.SC_AUTO_REVIEW ?? policyReview.mode ?? "smart").trim().toLowerCase();
+  const autoReviewMode = rawReviewMode === "auto" ? "smart" : rawReviewMode;
   let review;
-  if (!hasChanges) {
+  if (autoReviewMode === "off") {
+    review = { status: "not_applicable", reason: "review_disabled", receipt: reviewRec };
+  } else if (!hasChanges) {
     review = { status: "not_applicable", reason: "no_changes", receipt: reviewRec };
   } else if (fp.status !== "unknown" && fileClasses.isPureDocs && autoReviewMode !== "always") {
     review = { status: "not_applicable", reason: "pure_docs", receipt: reviewRec };
   } else if (fp.status === "unknown") {
     review = { status: "unverified", reason: "target_unknown", reasons: fp.unknownReasons, receipt: reviewRec };
-  } else if (!reviewRec) {
-    review = { status: "unverified", reason: "missing_review", receipt: null };
   } else {
-    const fresh2 = checkReceiptFreshness(reviewRec, { fp, currentBranch, taskId });
-    if (!fresh2.fresh || reviewRec.status === "unverified") {
-      review = { status: "unverified", reason: fresh2.reasons[0] || "stale_diff_hash", reasons: fresh2.reasons, receipt: reviewRec };
-    } else if (reviewRec.verdict === "FINDINGS" || reviewRec.status === "fail") {
-      review = { status: "fail", reason: "review_findings", verdict: reviewRec.verdict || "FINDINGS", receipt: reviewRec };
-    } else if (reviewRec.verdict !== "LGTM") {
-      review = { status: "unverified", reason: "review_not_lgtm", verdict: reviewRec.verdict || "UNKNOWN", receipt: reviewRec };
+    const nonDocFiles = fileClasses.files.filter((f) => !fileClasses.docFiles.includes(f));
+    const isPureTests = nonDocFiles.length > 0 && nonDocFiles.every((f) => TEST_FILE_RE.test(f));
+    const hasHighRiskPath = nonDocFiles.some((f) => HIGH_RISK_PATH_RE.test(f)) || task?.publicApiChange === true || task?.stateOrConcurrency === true;
+    const isSmartExempt = autoReviewMode === "smart" && !task?.strictLifecycle && (isPureTests || !hasHighRiskPath && nonDocFiles.length <= policyReview.maxSmallFiles && countChangedLines(resolvedRoot, fp) <= policyReview.maxSmallLines);
+    if (isSmartExempt) {
+      const fresh2 = reviewRec ? checkReceiptFreshness(reviewRec, { fp, currentBranch, taskId }) : null;
+      if (fresh2?.fresh && (reviewRec.verdict === "FINDINGS" || reviewRec.status === "fail")) {
+        review = { status: "fail", reason: "review_findings", verdict: reviewRec.verdict || "FINDINGS", receipt: reviewRec };
+      } else {
+        review = { status: "not_applicable", reason: isPureTests ? "pure_tests" : "low_risk_small_diff", receipt: reviewRec };
+      }
+    } else if (!reviewRec) {
+      review = { status: "unverified", reason: "missing_review", receipt: null };
     } else {
-      review = { status: "pass", reason: "ok", verdict: "LGTM", diffHash: fresh2.recordedHash, receipt: reviewRec };
+      const fresh2 = checkReceiptFreshness(reviewRec, { fp, currentBranch, taskId });
+      if (!fresh2.fresh || reviewRec.status === "unverified") {
+        review = { status: "unverified", reason: fresh2.reasons[0] || "stale_diff_hash", reasons: fresh2.reasons, receipt: reviewRec };
+      } else if (reviewRec.verdict === "FINDINGS" || reviewRec.status === "fail") {
+        review = { status: "fail", reason: "review_findings", verdict: reviewRec.verdict || "FINDINGS", receipt: reviewRec };
+      } else if (reviewRec.verdict !== "LGTM") {
+        review = { status: "unverified", reason: "review_not_lgtm", verdict: reviewRec.verdict || "UNKNOWN", receipt: reviewRec };
+      } else {
+        review = { status: "pass", reason: "ok", verdict: "LGTM", diffHash: fresh2.recordedHash, receipt: reviewRec };
+      }
     }
   }
   const checks = { verify, coverage, review };

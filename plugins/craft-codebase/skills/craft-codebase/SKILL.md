@@ -24,5 +24,4 @@ node "<plugin_root>/bin/craft-cb.mjs" <command> ...
 - `impact <symbol> [--lsp]` — direct callers & related tests (capped at 15–20 with directory summary; >5 callers triggers caller regression checks; optional `--lsp` uses lazy LSP with `[syntactic]` fallback).
 - `hotspots [--root DIR] [--max N] [--json]` — scan recent git churn + symbol density to highlight shallow-module deepening candidates alongside `GLOSSARY.md` / `docs/adr/`.
 
-检查插件健康时运行 node ../../bin/craft-doctor.mjs all。配置检查不能证明宿主实际执行。设置 SC_TASK_ID 后从工作区运行同一命令查看任务联动摘要。外部统计仅用于参考，不能批准操作或替代验证。
-任务有相关证据时按 references/advice.md 使用 node ../../bin/craft-codebase-advice.mjs，仅读取标准输入，不替代授权与验收。
+诊断与建议（按需）：`node ../../bin/craft-doctor.mjs all`；证据分析参考 `references/advice.md`（`node ../../bin/craft-codebase-advice.mjs`），不替代授权与验收。

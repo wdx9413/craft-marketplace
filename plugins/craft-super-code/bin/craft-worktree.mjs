@@ -402,13 +402,15 @@ function listActiveWorktrees(repoRoot, options = {}) {
   if (!wtRes.ok || !wtRes.stdout) {
     return { isGitRepo: false, config, currentBranch: null, worktrees: [] };
   }
-  const curRes = runGit(absRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const currentBranch = curRes.ok && curRes.stdout !== "HEAD" ? curRes.stdout : null;
-  const mergedSet = getMergedBranches(absRoot, config.mainBranch);
+  const blocks = wtRes.stdout.split(/\0\0+/u).filter((b) => b.trim());
+  const summaryOnly = options.summaryOnly === true;
+  const needSecondaryGit = !summaryOnly || blocks.length > 1;
+  const curRes = needSecondaryGit ? runGit(absRoot, ["rev-parse", "--abbrev-ref", "HEAD"]) : { ok: false, stdout: "" };
+  let currentBranch = curRes.ok && curRes.stdout !== "HEAD" ? curRes.stdout : null;
+  const mergedSet = needSecondaryGit ? getMergedBranches(absRoot, config.mainBranch) : /* @__PURE__ */ new Set();
   const meta = Object.assign(/* @__PURE__ */ Object.create(null), readWorktreeMetadata(absRoot));
   for (const task of registry(absRoot)) if (!task.archivedAt) meta[task.branch] = task;
   const absRootReal = fs.existsSync(absRoot) ? fs.realpathSync(absRoot) : absRoot;
-  const blocks = wtRes.stdout.split(/\0\0+/u).filter((b) => b.trim());
   const worktrees = [];
   for (const block of blocks) {
     let wtPath = "";
@@ -425,19 +427,22 @@ function listActiveWorktrees(repoRoot, options = {}) {
     }
     if (!wtPath || bare) continue;
     const wtReal = fs.existsSync(wtPath) ? fs.realpathSync(wtPath) : wtPath;
+    if (currentBranch === null && wtReal === absRootReal && branch) currentBranch = branch;
     const isMainWorktree = block === blocks[0];
     const isMainBranch = branch === config.mainBranch;
     const isEnvBranch = !isMainBranch && protectedBranch(config, branch);
     const isCscBranch = Boolean(branch && CSC_BRANCH_RE.test(branch));
-    const stRes = fs.existsSync(wtPath) ? runGit(wtPath, ["status", "--porcelain"]) : { ok: false, stdout: "" };
-    const dirtyCount = stRes.ok && stRes.stdout ? stRes.stdout.split(/\r?\n/u).filter((l) => l.trim()).length : 0;
-    const logRes = fs.existsSync(wtPath) ? runGit(wtPath, ["log", "-1", "--format=%s"]) : { ok: false, stdout: "" };
-    const lastSubject = logRes.ok ? logRes.stdout : "";
+    const inspectWt = !(summaryOnly && isMainWorktree);
+    const metaEntry = branch ? meta[branch] : void 0;
     const mergedToMain = Boolean(branch && !isMainBranch && !isEnvBranch && mergedSet.has(branch));
+    const stRes = inspectWt && fs.existsSync(wtPath) ? runGit(wtPath, ["status", "--porcelain"]) : { ok: fs.existsSync(wtPath), stdout: "" };
+    const dirtyCount = inspectWt && stRes.ok && stRes.stdout ? stRes.stdout.split(/\r?\n/u).filter((l) => l.trim()).length : 0;
+    const needLog = inspectWt && (!summaryOnly || !mergedToMain && !metaEntry?.topic);
+    const logRes = needLog && fs.existsSync(wtPath) ? runGit(wtPath, ["log", "-1", "--format=%s"]) : { ok: false, stdout: "" };
+    const lastSubject = logRes.ok ? logRes.stdout : "";
     const cleanupEligible = Boolean(
       branch && stRes.ok && wtReal !== absRootReal && !isMainWorktree && !isMainBranch && !isEnvBranch && mergedToMain && dirtyCount === 0
     );
-    const metaEntry = branch ? meta[branch] : void 0;
     worktrees.push({
       path: wtPath,
       head,
@@ -543,6 +548,31 @@ function resolveBranchDecision(repoRoot, options = {}) {
         workflow,
         config,
         reason: `\u53D1\u73B0\u4E0E\u5F53\u524D\u4EFB\u52A1\u9AD8\u5EA6\u5339\u914D\u7684\u6D3B\u8DC3 worktree\uFF08${best.branch} @ ${best.path}\uFF09\uFF0C\u5EFA\u8BAE\u8DE8\u4F1A\u8BDD\u76F4\u63A5\u7EED\u63A5`
+      };
+    }
+  }
+  if (!options.forceNew) {
+    const activeDev = worktrees.filter(
+      (wt) => !wt.isMainWorktree && wt.branch && !wt.isMainBranch && !wt.isEnvBranch && (!wt.mergedToMain || wt.dirtyCount > 0)
+    );
+    if (activeDev.length === 1) {
+      const sole = activeDev[0];
+      return {
+        action: "reuse_existing_worktree",
+        branch: sole.branch,
+        worktreePath: sole.path,
+        reuseReason: "sole_active_worktree",
+        workflow,
+        config,
+        reason: `\u5F53\u524D\u4ED3\u5E93\u5DF2\u6709 1 \u4E2A\u6D3B\u8DC3\u672A\u5408\u5E76\u5F00\u53D1 worktree\uFF08${sole.branch} @ ${sole.path}\uFF09\uFF0C\u9ED8\u8BA4\u590D\u7528\u540C\u4E00\u5206\u652F\u907F\u514D\u540C\u4E00\u95EE\u9898\u7EC4\u788E\u7247\u5316\uFF1B\u5982\u786E\u9700\u72EC\u7ACB\u65B0\u5206\u652F\u8BF7\u4F20 --new`
+      };
+    }
+    if (activeDev.length > 1) {
+      return {
+        action: "choose",
+        candidates: activeDev.map((w) => w.branch),
+        worktrees: activeDev.map((w) => ({ branch: w.branch, path: w.path, topic: w.topic })),
+        reason: "\u5B58\u5728\u591A\u4E2A\u6D3B\u8DC3\u672A\u5408\u5E76\u5F00\u53D1 worktree\uFF0C\u8BF7\u6307\u5B9A --branch \u590D\u7528\u540C\u4E00\u95EE\u9898\u7EC4\u5206\u652F\uFF0C\u6216\u663E\u5F0F\u4F20 --new \u521B\u5EFA\u72EC\u7ACB\u65B0\u5206\u652F"
       };
     }
   }
@@ -1316,7 +1346,7 @@ var USAGE = [
   "  recover --task ID [--snapshot HASH] [--apply --path NEW_DIR]",
   "  status   [--root DIR] [--json]",
   "  topology [--root DIR] [--json]",
-  "  resolve  [--root DIR] [--type feature|bugfix|hotfix|refactor|docs] [--topic TEXT] [--branch NAME] [--json]",
+  "  resolve  [--root DIR] [--type feature|bugfix|hotfix|refactor|docs] [--topic TEXT] [--branch NAME] [--new] [--json]",
   "  register --branch NAME [--path DIR] --topic TEXT [--type TYPE] [--root DIR] [--json]",
   "  cleanup  [--branch NAME] [--apply] [--force] [--root DIR] [--json]",
   "  overlays [--stage all|plan|implement|verify|review] [--files a,b] [--root DIR] [--json]"
@@ -1362,6 +1392,7 @@ function run(argv) {
     else if (arg === "--files") files = String(argv[++i] || "").split(",").map((s) => s.trim()).filter(Boolean);
     else if (arg === "--apply") apply = true;
     else if (arg === "--force") force = true;
+    else if (arg === "--new") opts.forceNew = true;
     else if (arg === "--json") json = true;
     else return { exitCode: 2, output: `craft-worktree: unknown option ${arg}` };
   }
