@@ -422,7 +422,7 @@ function projectPolicy(root, options = {}, previous, probe = false) {
   }
   const digest = createHash2("sha256").update(raw).digest("hex");
   const thresholds = {}, sources = {}, overrides = {};
-  for (const section of [policy, policy.coverage, policy.docs, policy.review, policy.ci?.coverage]) {
+  for (const section of [policy, policy.coverage, policy.docs, policy.review, policy.git, policy.ci?.coverage]) {
     if (section !== void 0 && (!section || typeof section !== "object" || Array.isArray(section)))
       throw Error("Invalid project policy");
   }
@@ -468,8 +468,14 @@ function projectPolicy(root, options = {}, previous, probe = false) {
     maxSmallFiles,
     maxSmallLines
   };
+  const rawIsolation = String(policy.git?.isolation ?? "auto").trim().toLowerCase();
+  if (!["auto", "branch", "worktree"].includes(rawIsolation)) throw Error("Invalid git.isolation");
+  const git = {
+    isolation: rawIsolation,
+    reuseActiveBranch: policy.git?.reuseActiveBranch !== false
+  };
   const authoritative = Object.keys(docs).filter((key) => Object.hasOwn(policy.docs ?? {}, key));
-  return { thresholds, sources, overrides, docs, docsLanguage, review, authoritative, digest, invalid, scope: "repository-diff" };
+  return { thresholds, sources, overrides, docs, docsLanguage, review, git, authoritative, digest, invalid, scope: "repository-diff" };
 }
 
 // craft-super-code/scripts/lib/document-impact.mjs

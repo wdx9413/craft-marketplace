@@ -482,6 +482,60 @@ function resolveBranchDecision(repoRoot, options = {}) {
   const workflow = config.workflows[demandType] || config.workflows.feature;
   const topic = String(options.topic || "").trim();
   const specifiedBranch = String(options.branch || "").trim();
+  const group = String(options.group || "").trim();
+  let policyIsolation = "";
+  try {
+    const policyPath = path.join(absRoot, ".super-code", "policy.json");
+    if (fs.existsSync(policyPath)) {
+      const parsedPolicy = JSON.parse(fs.readFileSync(policyPath, "utf8"));
+      if (typeof parsedPolicy?.git?.isolation === "string") policyIsolation = parsedPolicy.git.isolation;
+    }
+  } catch {
+  }
+  const rawIsolation = String(options.isolation || process.env.SC_GIT_ISOLATION || policyIsolation || config.isolation || "auto").trim().toLowerCase();
+  const isolation = ["auto", "branch", "worktree"].includes(rawIsolation) ? rawIsolation : "auto";
+  if (!specifiedBranch && group) {
+    const normalizedGroupBranch = /^(?:feat|fix|hotfix|refactor|docs)\//u.test(group) ? group : `${workflow.prefix.replace(/csc-$/u, "")}${slugifyTopic(group)}`;
+    const existingWt = worktrees.find((w) => w.branch === normalizedGroupBranch || w.branch && w.branch.endsWith(`-${slugifyTopic(group)}`));
+    if (existingWt) {
+      return {
+        action: existingWt.branch === currentBranch ? "reuse_current" : "reuse_existing_worktree",
+        branch: existingWt.branch,
+        worktreePath: existingWt.path,
+        group,
+        isolation,
+        workflow,
+        config,
+        reason: `\u95EE\u9898\u7EC4 ${group} \u547D\u4E2D\u5DF2\u6709\u5206\u652F/worktree\uFF08${existingWt.branch}\uFF09\uFF0C\u76F4\u63A5\u590D\u7528\u4FDD\u6301\u540C\u5206\u652F\u5BF9\u9F50`
+      };
+    }
+    const localRef = runGit(absRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${normalizedGroupBranch}`]);
+    if (localRef.ok || isolation === "branch") {
+      return {
+        action: "checkout_branch",
+        branch: normalizedGroupBranch,
+        baseBranch: workflow.base,
+        worktreePath: absRoot,
+        group,
+        isolation,
+        workflow,
+        config,
+        reason: localRef.ok ? `\u95EE\u9898\u7EC4 ${group} \u547D\u4E2D\u5DF2\u6709\u672C\u5730\u5206\u652F ${normalizedGroupBranch}\uFF0C\u76F4\u63A5\u5207\u5206\u652F\u590D\u7528` : `\u95EE\u9898\u7EC4 ${group} \u6309\u7EAF\u5206\u652F\u6A21\u5F0F\uFF08isolation=branch\uFF09\u5728\u5F53\u524D\u76EE\u5F55\u4F7F\u7528\u7EDF\u4E00\u5206\u652F ${normalizedGroupBranch}`
+      };
+    }
+    return {
+      action: "create_worktree",
+      branch: normalizedGroupBranch,
+      baseBranch: workflow.base,
+      worktreePath: path.join(path.resolve(absRoot, config.worktreeRoot), slugifyTopic(group)),
+      promoteChain: workflow.promote,
+      group,
+      isolation,
+      workflow,
+      config,
+      reason: `\u95EE\u9898\u7EC4 ${group} \u65B0\u5EFA\u7EDF\u4E00\u5206\u652F ${normalizedGroupBranch}\uFF08\u540C\u7EC4\u591A\u5B50\u4ED3\u590D\u7528\u540C\u4E00\u5206\u652F\u540D\uFF09`
+    };
+  }
   if (!specifiedBranch && options.ticket) {
     const tasks = registry(absRoot).filter((t) => !t.archivedAt && t.ticket === options.ticket);
     if (tasks.length === 1) return resolveBranchDecision(repoRoot, { ...options, branch: tasks[0].branch });
@@ -591,15 +645,64 @@ function resolveBranchDecision(repoRoot, options = {}) {
   }
   const newBranch = workflow.prefix + slug;
   const newPath = path.join(parent, slug);
+  if (isolation === "branch") {
+    return {
+      action: "checkout_branch",
+      branch: newBranch,
+      baseBranch: workflow.base,
+      worktreePath: absRoot,
+      promoteChain: workflow.promote,
+      isolation,
+      workflow,
+      config,
+      reason: `\u5F53\u524D\u914D\u7F6E\u4E3A\u7EAF\u5206\u652F\u6A21\u5F0F\uFF08isolation=branch\uFF09\uFF0C\u5728\u5F53\u524D\u76EE\u5F55\u4ECE ${workflow.base} \u5207\u51FA\u5206\u652F ${newBranch}\uFF08\u4E0D\u5EFA .worktrees\uFF09`
+    };
+  }
   return {
     action: "create_worktree",
     branch: newBranch,
     baseBranch: workflow.base,
     worktreePath: newPath,
     promoteChain: workflow.promote,
+    isolation,
     workflow,
     config,
     reason: `\u5F53\u524D\u4F4D\u4E8E ${currentBranch || "detached HEAD"}\uFF0C\u6309 ${demandType} \u5DE5\u4F5C\u6D41\u4ECE ${workflow.base} \u5207\u9694\u79BB\u5206\u652F ${newBranch}`
+  };
+}
+function resolveMultiRepoDecision(workspaceRoot, options = {}) {
+  const absRoot = path.resolve(workspaceRoot);
+  if (fs.existsSync(path.join(absRoot, ".git"))) {
+    return { multiRepo: false, decision: resolveBranchDecision(absRoot, options) };
+  }
+  const childRepos = [];
+  try {
+    for (const entry of fs.readdirSync(absRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      const childPath = path.join(absRoot, entry.name);
+      if (fs.existsSync(path.join(childPath, ".git"))) {
+        const decision = resolveBranchDecision(childPath, options);
+        childRepos.push({
+          name: entry.name,
+          path: childPath,
+          action: decision.action,
+          branch: decision.branch ?? null,
+          worktreePath: decision.worktreePath ?? childPath,
+          reason: decision.reason
+        });
+      }
+    }
+  } catch {
+  }
+  if (childRepos.length === 0) {
+    return { multiRepo: false, decision: resolveBranchDecision(absRoot, options) };
+  }
+  return {
+    multiRepo: true,
+    root: absRoot,
+    group: options.group || null,
+    branch: options.branch || null,
+    repos: childRepos
   };
 }
 function cleanupMergedWorktree(repoRoot, targetBranch, options = {}) {
@@ -1346,7 +1449,7 @@ var USAGE = [
   "  recover --task ID [--snapshot HASH] [--apply --path NEW_DIR]",
   "  status   [--root DIR] [--json]",
   "  topology [--root DIR] [--json]",
-  "  resolve  [--root DIR] [--type feature|bugfix|hotfix|refactor|docs] [--topic TEXT] [--branch NAME] [--new] [--json]",
+  "  resolve  [--root DIR] [--type feature|bugfix|hotfix|refactor|docs] [--topic TEXT] [--branch NAME] [--group NAME] [--isolation auto|branch|worktree] [--new] [--json]",
   "  register --branch NAME [--path DIR] --topic TEXT [--type TYPE] [--root DIR] [--json]",
   "  cleanup  [--branch NAME] [--apply] [--force] [--root DIR] [--json]",
   "  overlays [--stage all|plan|implement|verify|review] [--files a,b] [--root DIR] [--json]"
@@ -1377,7 +1480,7 @@ function run(argv) {
   let json = false;
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (["--owner", "--task", "--progress", "--next", "--context", "--decision", "--ticket", "--snapshot", "--days", "--host"].includes(arg)) {
+    if (["--owner", "--task", "--progress", "--next", "--context", "--decision", "--ticket", "--snapshot", "--days", "--host", "--group", "--isolation"].includes(arg)) {
       const value = argv[++i];
       if (!value || value.startsWith("--")) throw Error("Missing value " + arg);
       opts[arg.slice(2)] = value;
@@ -1440,7 +1543,14 @@ function run(argv) {
     return { exitCode: 0, output: lines.join("\n") };
   }
   if (cmd === "resolve") {
-    const decision = resolveBranchDecision(root, opts);
+    const resolved = resolveMultiRepoDecision(root, opts);
+    if (resolved.multiRepo) {
+      return {
+        exitCode: 0,
+        output: json ? JSON.stringify(resolved, null, 2) : resolved.repos.map((r) => `DECISION | ${r.name} | ${r.action} | branch=${r.branch} | path=${r.worktreePath} | ${r.reason}`).join("\n")
+      };
+    }
+    const decision = resolved.decision;
     return {
       exitCode: 0,
       output: json ? JSON.stringify(decision, null, 2) : `DECISION | ${decision.action} | branch=${decision.branch} | path=${decision.worktreePath} | ${decision.reason}`

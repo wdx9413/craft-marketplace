@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // craft-context/hook.ts
-import { existsSync as existsSync5, realpathSync as realpathSync3 } from "node:fs";
+import { existsSync as existsSync3, realpathSync as realpathSync2 } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 // ../craft-common/craft-common-base/dist/task-signals.js
@@ -282,12 +282,12 @@ function taskSignals(root, taskId, options = {}, usage) {
 }
 
 // craft-context/context-cli-store.ts
-import { spawnSync as spawnSync2 } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash as createHash7 } from "node:crypto";
 import fs5 from "node:fs";
+import { createRequire } from "node:module";
 import os2 from "node:os";
 import path5 from "node:path";
-import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
 
 // craft-context/portable-experience.ts
 import fs3 from "node:fs";
@@ -365,8 +365,37 @@ function portableRule(home, summary) {
   return rule;
 }
 
-// ../craft-common/craft-common-base/dist/digest.js
+// ../craft-common/craft-common-base/dist/identity.js
+import { execFileSync } from "node:child_process";
 import { createHash as createHash3 } from "node:crypto";
+import { statSync } from "node:fs";
+import { hostname } from "node:os";
+function digest2(...parts) {
+  return createHash3("sha256").update(JSON.stringify(parts)).digest("hex");
+}
+function projectIdentity(root, binding) {
+  if (binding !== void 0 && !binding.trim())
+    throw Error("Empty project binding");
+  const deviceId = digest2(hostname(), process.platform, process.arch);
+  function identify(directory) {
+    const stat = statSync(directory, { bigint: true });
+    return digest2(deviceId, String(stat.dev), String(stat.ino), String(stat.birthtimeNs));
+  }
+  let gitVerified = false;
+  let repository = root;
+  let worktree = root;
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+    const paths = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"], { cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2e3 }).slice(0, -1).split("\n");
+    if (paths.length !== 2)
+      throw Error("Ambiguous Git paths");
+    [repository, worktree] = paths;
+    gitVerified = true;
+  } catch {
+  }
+  const repositoryId = identify(repository);
+  return { gitVerified, deviceId, repositoryId, worktreeId: identify(worktree), projectId: gitVerified && binding ? digest2(deviceId, binding) : repositoryId };
+}
 
 // ../craft-common/craft-common-base/dist/scope-policy.js
 var COGNITIVE_SCOPE_KINDS = ["user", "project", "workspace", "task", "session", "team", "organization", "global"];
@@ -378,11 +407,6 @@ function text(value, name) {
   return value.trim();
 }
 var SCOPE_KINDS = new Set(COGNITIVE_SCOPE_KINDS);
-
-// ../craft-common/craft-common-base/dist/workflow.js
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
 
 // ../craft-common/craft-common-base/dist/bm25.js
 var IDENTIFIER = /[A-Za-z]*\d|^[0-9a-f]{8,}$|[-_/.:]{1}/u;
@@ -457,57 +481,9 @@ var Bm25Index = class {
   }
 };
 
-// ../craft-common/craft-common-base/dist/embedding-retrieval.js
-import { DatabaseSync } from "node:sqlite";
-
-// ../craft-common/craft-common-base/dist/context-assets.js
-import { realpathSync as realpathSync2, existsSync as existsSync2 } from "node:fs";
-import { resolve as resolve2, relative as relative2, isAbsolute as isAbsolute2, dirname as dirname2, join, sep } from "node:path";
-var NOTE_SUBJECTS = ["device", "directory", "file", "project", "module", "domain", "service", "issue", "decision", "note"];
-function trustedNote(status, verified, current) {
-  return (status === "confirmed" || status === "active") && verified && current;
-}
-function knowledgeEntries(root, targets, locations = []) {
-  const base = realpathSync2(root);
-  const dirs = /* @__PURE__ */ new Set(["."]);
-  for (const target of targets.slice(0, 100)) {
-    const rel = relative2(base, resolve2(base, target));
-    if (rel.startsWith("..") || isAbsolute2(rel))
-      continue;
-    let dir = rel;
-    while (dir && dir !== ".") {
-      dirs.add(dir);
-      dir = dirname2(dir);
-    }
-  }
-  const candidates = /* @__PURE__ */ new Set();
-  for (const file of ["AGENTS.md", "README.md"])
-    for (const dir of dirs)
-      candidates.add(join(dir, file));
-  for (const doc of locations.length ? locations : [
-    "docs/domain",
-    "docs/architecture",
-    "docs/decisions",
-    "docs/adr",
-    "docs/contracts",
-    "docs/requirements",
-    "docs/testing",
-    "docs/runbooks"
-  ])
-    candidates.add(doc);
-  const found = [];
-  for (const candidate of candidates) {
-    const full = resolve2(base, candidate);
-    if (!full.startsWith(base + sep) || !existsSync2(full) || realpathSync2(full) !== full)
-      continue;
-    found.push(candidate);
-  }
-  return found;
-}
-
 // ../craft-common/craft-common-base/dist/craft-config.js
-import { existsSync as existsSync3, readFileSync as readFileSync2 } from "node:fs";
-import { join as join2 } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 function stripInlineComment(raw) {
   let quote = null;
   for (let i = 0; i < raw.length; i += 1) {
@@ -703,10 +679,10 @@ function normalizeConfig(raw, sourcePath) {
 var CONFIG_CANDIDATES = [".craft/config.yaml", ".craft/config.yml", ".craft/config.json"];
 function loadCraftConfig(repoRoot) {
   for (const rel of CONFIG_CANDIDATES) {
-    const full = join2(repoRoot, rel);
-    if (!existsSync3(full))
+    const full = join(repoRoot, rel);
+    if (!existsSync(full))
       continue;
-    const rawText = readFileSync2(full, "utf8");
+    const rawText = readFileSync(full, "utf8");
     const parsed = rel.endsWith(".json") ? JSON.parse(rawText) : parseSimpleYaml(rawText);
     return normalizeConfig(asObject(parsed), full);
   }
@@ -717,43 +693,6 @@ function loadCraftConfig(repoRoot) {
 function formatPipeLine(location, kind, detail) {
   const cleanDetail = detail.replace(/\s+/gu, " ").trim();
   return `${location.trim()} | ${kind.trim()} | ${cleanDetail}`;
-}
-
-// ../craft-common/craft-common-base/dist/cli-install.js
-import { chmodSync, existsSync as existsSync4, lstatSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join as join3, resolve as resolve3 } from "node:path";
-
-// ../craft-common/craft-common-base/dist/identity.js
-import { execFileSync } from "node:child_process";
-import { createHash as createHash4 } from "node:crypto";
-import { statSync as statSync2 } from "node:fs";
-import { hostname } from "node:os";
-function digest2(...parts) {
-  return createHash4("sha256").update(JSON.stringify(parts)).digest("hex");
-}
-function projectIdentity(root, binding) {
-  if (binding !== void 0 && !binding.trim())
-    throw Error("Empty project binding");
-  const deviceId = digest2(hostname(), process.platform, process.arch);
-  function identify(directory) {
-    const stat = statSync2(directory, { bigint: true });
-    return digest2(deviceId, String(stat.dev), String(stat.ino), String(stat.birthtimeNs));
-  }
-  let gitVerified = false;
-  let repository = root;
-  let worktree = root;
-  try {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
-    const paths = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"], { cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2e3 }).slice(0, -1).split("\n");
-    if (paths.length !== 2)
-      throw Error("Ambiguous Git paths");
-    [repository, worktree] = paths;
-    gitVerified = true;
-  } catch {
-  }
-  const repositoryId = identify(repository);
-  return { gitVerified, deviceId, repositoryId, worktreeId: identify(worktree), projectId: gitVerified && binding ? digest2(deviceId, binding) : repositoryId };
 }
 
 // ../craft-common/craft-common-ontology/dist/concepts.js
@@ -842,10 +781,10 @@ function checkConceptConsistency(records) {
 }
 
 // ../craft-common/craft-common-ontology/dist/value-gate.js
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 
 // ../craft-common/craft-common-ontology/dist/evolution.js
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 
 // ../craft-common/craft-common-ontology/dist/redlines.js
 var STATIC_CODE_PATTERNS = [
@@ -1129,7 +1068,65 @@ var DEFAULT_SCOUT_CATEGORIES = Object.freeze([
   "other"
 ]);
 
+// ../craft-common/craft-common-base/dist/context-assets.js
+import { realpathSync, existsSync as existsSync2 } from "node:fs";
+import { resolve, relative, isAbsolute, dirname, join as join2, sep } from "node:path";
+
+// ../craft-common/craft-common-base/dist/digest.js
+import { createHash as createHash6 } from "node:crypto";
+
+// ../craft-common/craft-common-base/dist/context-assets.js
+var NOTE_SUBJECTS = ["device", "directory", "file", "project", "module", "domain", "service", "issue", "decision", "note"];
+function trustedNote(status, verified, current) {
+  return (status === "confirmed" || status === "active") && verified && current;
+}
+function knowledgeEntries(root, targets, locations = []) {
+  const base = realpathSync(root);
+  const dirs = /* @__PURE__ */ new Set(["."]);
+  for (const target of targets.slice(0, 100)) {
+    const rel = relative(base, resolve(base, target));
+    if (rel.startsWith("..") || isAbsolute(rel))
+      continue;
+    let dir = rel;
+    while (dir && dir !== ".") {
+      dirs.add(dir);
+      dir = dirname(dir);
+    }
+  }
+  const candidates = /* @__PURE__ */ new Set();
+  for (const file of ["AGENTS.md", "README.md"])
+    for (const dir of dirs)
+      candidates.add(join2(dir, file));
+  for (const doc of locations.length ? locations : [
+    "docs/domain",
+    "docs/architecture",
+    "docs/decisions",
+    "docs/adr",
+    "docs/contracts",
+    "docs/requirements",
+    "docs/testing",
+    "docs/runbooks"
+  ])
+    candidates.add(doc);
+  const found = [];
+  for (const candidate of candidates) {
+    const full = resolve(base, candidate);
+    if (!full.startsWith(base + sep) || !existsSync2(full) || realpathSync(full) !== full)
+      continue;
+    found.push(candidate);
+  }
+  return found;
+}
+
 // craft-context/context-cli-store.ts
+var cachedSqliteDb;
+function getSqliteDatabaseSync() {
+  if (!cachedSqliteDb) {
+    const req = createRequire(import.meta.url);
+    cachedSqliteDb = req("node:sqlite").DatabaseSync;
+  }
+  return cachedSqliteDb;
+}
 var verifiedInternally = /* @__PURE__ */ Symbol("verified by promotion workflow");
 var VALID_MEMBERS = /* @__PURE__ */ new Set(["memory", "knowledge", "experience", "notes"]);
 var VERIFY_FRESHNESS_MS = 24 * 60 * 60 * 1e3;
@@ -1217,7 +1214,7 @@ function atomicWriteFileSync(filePath, content) {
 }
 function computeRepoIdentity(repoRoot) {
   const resolved = path5.resolve(repoRoot);
-  const res = spawnSync2("git", ["rev-parse", "--git-common-dir"], {
+  const res = spawnSync("git", ["rev-parse", "--git-common-dir"], {
     cwd: resolved,
     encoding: "utf8",
     timeout: 3e3,
@@ -1362,7 +1359,7 @@ function freshnessFactor(updatedAt, nowMs) {
   return Math.max(0.35, Math.pow(0.5, ageDays / 90));
 }
 function readGitHeadShort(repoRoot) {
-  const res = spawnSync2("git", ["rev-parse", "--short", "HEAD"], {
+  const res = spawnSync("git", ["rev-parse", "--short", "HEAD"], {
     cwd: repoRoot,
     encoding: "utf8",
     timeout: 3e3,
@@ -1371,7 +1368,7 @@ function readGitHeadShort(repoRoot) {
   return res.status === 0 ? res.stdout.trim() : void 0;
 }
 function hasGitPathChanged(repoRoot, fromHead, targetPath) {
-  const res = spawnSync2("git", ["diff", "--name-only", `${fromHead}..HEAD`, "--", targetPath], {
+  const res = spawnSync("git", ["diff", "--name-only", `${fromHead}..HEAD`, "--", targetPath], {
     cwd: repoRoot,
     encoding: "utf8",
     timeout: 3e3,
@@ -1380,7 +1377,7 @@ function hasGitPathChanged(repoRoot, fromHead, targetPath) {
   return res.status === 0 && res.stdout.trim().length > 0;
 }
 function isGitRepository(repoRoot) {
-  const res = spawnSync2("git", ["rev-parse", "--is-inside-work-tree"], {
+  const res = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], {
     cwd: repoRoot,
     encoding: "utf8",
     timeout: 3e3,
@@ -1390,7 +1387,7 @@ function isGitRepository(repoRoot) {
 }
 function doesGitBranchExist(repoRoot, branchRef) {
   for (const ref of [`refs/heads/${branchRef}`, `refs/remotes/origin/${branchRef}`]) {
-    const res = spawnSync2("git", ["show-ref", "--verify", "--quiet", ref], {
+    const res = spawnSync("git", ["show-ref", "--verify", "--quiet", ref], {
       cwd: repoRoot,
       encoding: "utf8",
       timeout: 3e3,
@@ -2475,7 +2472,7 @@ var CraftContextStore = class {
     const paths = [];
     let truncated = false;
     if (note.targetPath && note.sourceDigest && sourceDigest(this.repoRoot, note.targetPath) !== note.sourceDigest) {
-      const git = spawnSync2("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+      const git = spawnSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
         cwd: this.repoRoot,
         timeout: 3e3,
         maxBuffer: 1024 * 1024,
@@ -3733,8 +3730,8 @@ var CraftContextStore = class {
     const pending = [];
     const boundedSource = (source) => {
       const real = fs5.realpathSync(path5.resolve(rootDir, source));
-      const relative3 = path5.relative(fs5.realpathSync(rootDir), real);
-      if (relative3.startsWith("..") || path5.isAbsolute(relative3) || !fs5.statSync(real).isFile()) {
+      const relative2 = path5.relative(fs5.realpathSync(rootDir), real);
+      if (relative2.startsWith("..") || path5.isAbsolute(relative2) || !fs5.statSync(real).isFile()) {
         throw new Error("Legacy source outside data directory");
       }
       return real;
@@ -3748,7 +3745,8 @@ var CraftContextStore = class {
     for (const dbFile of dbCandidates) {
       let db = null;
       try {
-        db = new DatabaseSync2(boundedSource(dbFile), { readOnly: true });
+        const SqliteDb = getSqliteDatabaseSync();
+        db = new SqliteDb(boundedSource(dbFile), { readOnly: true });
         const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'records'").all();
         if (tables.length === 0) continue;
         const cols = db.prepare("PRAGMA table_info(records)").all().map((c) => c.name);
@@ -4846,7 +4844,7 @@ async function main() {
     process.stdout.write("{}\n");
   }
 }
-var invokedDirectly = existsSync5(process.argv[1]) && realpathSync3(process.argv[1]) === fileURLToPath(import.meta.url);
+var invokedDirectly = Boolean(process.argv[1]) && existsSync3(process.argv[1]) && realpathSync2(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   await main();
 }

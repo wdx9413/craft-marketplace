@@ -856,7 +856,7 @@ function projectPolicy(root, options = {}, previous, probe = false) {
   }
   const digest2 = createHash3("sha256").update(raw).digest("hex");
   const thresholds = {}, sources = {}, overrides = {};
-  for (const section of [policy, policy.coverage, policy.docs, policy.review, policy.ci?.coverage]) {
+  for (const section of [policy, policy.coverage, policy.docs, policy.review, policy.git, policy.ci?.coverage]) {
     if (section !== void 0 && (!section || typeof section !== "object" || Array.isArray(section)))
       throw Error("Invalid project policy");
   }
@@ -902,8 +902,14 @@ function projectPolicy(root, options = {}, previous, probe = false) {
     maxSmallFiles,
     maxSmallLines
   };
+  const rawIsolation = String(policy.git?.isolation ?? "auto").trim().toLowerCase();
+  if (!["auto", "branch", "worktree"].includes(rawIsolation)) throw Error("Invalid git.isolation");
+  const git2 = {
+    isolation: rawIsolation,
+    reuseActiveBranch: policy.git?.reuseActiveBranch !== false
+  };
   const authoritative = Object.keys(docs).filter((key) => Object.hasOwn(policy.docs ?? {}, key));
-  return { thresholds, sources, overrides, docs, docsLanguage, review, authoritative, digest: digest2, invalid, scope: "repository-diff" };
+  return { thresholds, sources, overrides, docs, docsLanguage, review, git: git2, authoritative, digest: digest2, invalid, scope: "repository-diff" };
 }
 
 // craft-super-code/scripts/lib/source-baseline.mjs
@@ -1258,6 +1264,21 @@ function resolveWorkspaceRoot(payload) {
   }
   return process.cwd();
 }
+function hasExtraWorktreesOrTasks(root) {
+  const gitPath = path21.join(root, ".git");
+  const stat3 = fs24.lstatSync(gitPath, { throwIfNoEntry: false });
+  if (!stat3 || stat3.isFile()) return true;
+  if (!stat3.isDirectory()) return false;
+  const wtDir = path21.join(gitPath, "worktrees");
+  if (fs24.existsSync(wtDir)) {
+    try {
+      if (fs24.readdirSync(wtDir).length > 0) return true;
+    } catch {
+      return true;
+    }
+  }
+  return fs24.existsSync(path21.join(gitPath, "craft", "worktrees.json")) || fs24.existsSync(path21.join(gitPath, "craft", "tasks.json"));
+}
 function buildRecoverySummary(root, nowMs = Date.now()) {
   const lines = [];
   const state = readTaskState(root, { taskId: process.env.SC_TASK_ID, nowMs });
@@ -1282,10 +1303,12 @@ function buildRecoverySummary(root, nowMs = Date.now()) {
       lines.push(`Context drafts: ${count} recovered failure(s) pending (run craft-ctx maintain to review/upsert).`);
     }
   }
-  try {
-    const wtSummary = summarizeActiveWorktrees(root);
-    if (wtSummary) lines.push(wtSummary);
-  } catch {
+  if (hasExtraWorktreesOrTasks(root)) {
+    try {
+      const wtSummary = summarizeActiveWorktrees(root);
+      if (wtSummary) lines.push(wtSummary);
+    } catch {
+    }
   }
   return lines.length > 0 ? lines.join("\n").slice(0, MAX_SUMMARY_CHARS) : "";
 }
@@ -1306,7 +1329,7 @@ function handleSessionStart(payload, hostHint, nowMs = Date.now()) {
   try {
     if (!payload.agent_id && process.env.SC_CONTINUITY !== "off")
       sessionWorkspace(process.env, ownerFor(payload), root, true);
-    hookTask(root, payload, "open");
+    if (hasExtraWorktreesOrTasks(root)) hookTask(root, payload, "open");
   } catch (error) {
     warning = "Continuity: " + error.message + "\n";
   }
@@ -1361,7 +1384,7 @@ async function runSessionStartCli({ stdin = process.stdin, stdout = process.stdo
   stdout.write(`${JSON.stringify(processRawSessionStart(raw, hostHint))}
 `);
 }
-var invokedDirectly = fs24.existsSync(process.argv[1]) && fs24.realpathSync(process.argv[1]) === fileURLToPath2(import.meta.url);
+var invokedDirectly = Boolean(process.argv[1]) && fs24.existsSync(process.argv[1]) && fs24.realpathSync(process.argv[1]) === fileURLToPath2(import.meta.url);
 if (invokedDirectly) {
   const hostHint = process.argv[2] === "antigravity" ? "antigravity" : void 0;
   await runSessionStartCli({ hostHint });
