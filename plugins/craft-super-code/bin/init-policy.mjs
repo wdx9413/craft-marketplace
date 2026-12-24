@@ -568,8 +568,8 @@ function buildPolicy(detected) {
     version: 1,
     stack: stackOf(detected),
     coverage: { lineThreshold: 100, branchThreshold: 100 },
-    review: { mode: "smart", maxSmallFiles: 2, maxSmallLines: 80 },
     git: { isolation: "auto", reuseActiveBranch: true },
+    verify: { scope: "incremental", mavenDisableJacocoCheck: true },
     docs: {
       language: "zh-CN",
       glossary: "CONTEXT.md",
@@ -593,6 +593,9 @@ function buildPolicy(detected) {
     requiredArtifacts: ["CONSTRAINTS.md"],
     checks: buildChecks(detected),
     review: {
+      mode: "smart",
+      maxSmallFiles: 2,
+      maxSmallLines: 80,
       axes: ["standards", "spec"],
       optionalAxes: ["model-drift", "security"],
       maxReviewers: 3

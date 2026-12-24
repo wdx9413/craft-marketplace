@@ -5,11 +5,13 @@ description: Cross-session local memory, knowledge, experience, repo/device note
 
 # craft-context
 
-本地跨会话记忆与经验 CLI（`<plugin_root>/bin/craft-ctx.mjs`，默认用简体中文记录；详细规范见 `references/knowledge.md`）。写入内容会自动做本地敏感信息检查，**仅在真正有复用价值时按需调用，无需每轮刷账**。
+跨端统一记忆总线与本机环境 CLI（`craft-ctx` 或 `<plugin_root>/bin/craft-ctx.mjs`，资产收口于 `~/.craft_data/`，默认简体中文）。
 
-## 常用引导
-- **开工按需查**：`search "<keywords>" [--path <dir>] [--error <sig>] [--all-projects]`（默认隔离外仓项目）。
-- **排障验证后按需记**：`upsert --member <memory|knowledge|experience|notes> --kind <fact|rule|decision|term|preference|procedure> --scope <global|team|local> --scope-tag <tag> --tags <a,b> --summary <...> --conclusion <...> --boundary <...> --verify <...> --verified`（遇到 `SIMILAR` 用 `--action update|supersede --target <id>`；涉及用户偏好/团队共享需经用户确认后加 `--confirm-user` / `--confirm-share`）。
-- **低频维护（按需）**：`note`、`use` / `feedback`、`distill` / `promote`、`audit-docs`、`validate-scout`、`maintain`、`check`、`migrate`、`history` / `revoke` / `forget`。
+## 核心用法（热知识 / 冷档案 / 本机环境）
+- **查热知识**：`search "<keywords>" [--path <dir>] [--error <sig>]`（单仓自动穿透父工作区与 `global`，同源宿主自动去重）。
+- **查历史冷档案**：`search "<keywords>" --history`（按需检索同步自 Codex 的历史任务摘要）。
+- **同步三端记忆**：`sync-hosts [--from codex,claude] [--dry-run]`（只读脱敏纳入 Codex & Claude 记忆）。
+- **看/重置本机环境**：`env [--show|--reset]`（管理 `~/.craft_data/projects/<slug>/env.json` 中的 JDK/Maven 参数）。
+- **排障后按需记录**：`upsert` / `note`（仅记录有复用价值的结论与反例）；维护用 `audit-docs` / `maintain` / `migrate`。
 
 诊断与建议（按需）：`node ../../bin/craft-doctor.mjs all`；证据分析参考 `references/advice.md`（`node ../../bin/craft-context-advice.mjs`），不替代授权与验收。

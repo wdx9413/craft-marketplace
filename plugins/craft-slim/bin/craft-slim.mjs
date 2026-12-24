@@ -178,16 +178,238 @@ var Sanitizer = class {
 };
 
 // craft-slim/slim.mjs
-import { spawnSync } from "node:child_process";
-import { createHash as createHash2 } from "node:crypto";
-import fs3 from "node:fs";
-import path3 from "node:path";
+import { spawnSync as spawnSync2 } from "node:child_process";
+import { createHash as createHash3 } from "node:crypto";
+import fs4 from "node:fs";
+import path4 from "node:path";
 import { fileURLToPath } from "node:url";
 
-// ../craft-common/craft-common-base/dist/task-signals.js
+// shared/project-anchor.mjs
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+var BLACKLIST_SEGMENTS = /* @__PURE__ */ new Set([
+  ".scratch",
+  "backups",
+  "node_modules",
+  "target",
+  "dist"
+]);
+var BLACKLIST_SEGMENT_RE = /(?:^worktree-backup|^backup-)/iu;
+var CONTAINER_NAMES = /* @__PURE__ */ new Set([
+  "project",
+  "projects",
+  "work",
+  "works",
+  "workspace",
+  "workspaces",
+  "code",
+  "repos",
+  "git",
+  "src"
+]);
+var WORKSPACE_MARKERS = [
+  "AGENTS.md",
+  "CLAUDE.md",
+  "pnpm-workspace.yaml",
+  "settings.gradle",
+  "settings.gradle.kts",
+  ".worktrees",
+  "craft-workspace.json"
+];
+var EPHEMERAL_TTL_MS = 7 * 24 * 60 * 60 * 1e3;
+function safeRealpath(p) {
+  const abs = path.resolve(p || process.cwd());
+  try {
+    return fs.realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+function sha(text, len = 8) {
+  return createHash("sha256").update(String(text)).digest("hex").slice(0, len);
+}
+function slugName(raw) {
+  const clean = String(raw || "project").toLowerCase().replace(/[^a-z0-9._-]+/gu, "-").replace(/^-+|-+$/gu, "");
+  return (clean || "project").slice(0, 40);
+}
+function isWritableDir(dir) {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.accessSync(dir, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function resolveCraftDataRoot(options = {}) {
+  const preferred = options.dataDir || process.env.CRAFT_DATA_DIR || path.join(options.homeDir || os.homedir(), ".craft_data");
+  if (isWritableDir(preferred)) return safeRealpath(preferred);
+  const fallback = path.join(os.tmpdir(), "craft-data");
+  try {
+    fs.mkdirSync(fallback, { recursive: true });
+  } catch {
+  }
+  return fallback;
+}
+function isBlacklistedPath(realPath, homeDir = os.homedir()) {
+  const norm = realPath.replace(/\\/gu, "/");
+  const homeReal = safeRealpath(homeDir).replace(/\\/gu, "/");
+  const tmpReal = safeRealpath(os.tmpdir()).replace(/\\/gu, "/");
+  if (norm === "/" || norm === homeReal) return true;
+  if (norm === tmpReal || norm.startsWith(`${tmpReal}/`)) return true;
+  if (norm === "/tmp" || norm.startsWith("/tmp/") || norm === "/private/tmp" || norm.startsWith("/private/tmp/")) return true;
+  if (norm.startsWith("/var/folders/") || norm.startsWith("/private/var/folders/")) return true;
+  if (norm === `${homeReal}/Downloads` || norm.startsWith(`${homeReal}/Downloads/`)) return true;
+  if (norm === `${homeReal}/Desktop` || norm.startsWith(`${homeReal}/Desktop/`)) return true;
+  const parts = norm.split("/").filter(Boolean);
+  for (const part of parts) {
+    if (BLACKLIST_SEGMENTS.has(part) || BLACKLIST_SEGMENT_RE.test(part)) return true;
+  }
+  return false;
+}
+function gitRevParse(cwd) {
+  const res = spawnSync("git", ["-C", cwd, "rev-parse", "--git-common-dir", "--show-toplevel"], {
+    encoding: "utf8",
+    timeout: 3e3,
+    windowsHide: true
+  });
+  if (res.error || res.status !== 0) return null;
+  const lines = String(res.stdout || "").split(/\r?\n/u).map((l) => l.trim()).filter(Boolean);
+  if (lines.length < 2) return null;
+  const commonRaw = lines[0];
+  const topRaw = lines[1];
+  const commonDir = safeRealpath(path.isAbsolute(commonRaw) ? commonRaw : path.resolve(cwd, commonRaw));
+  const toplevel = safeRealpath(topRaw);
+  const primaryRoot = path.basename(commonDir) === ".git" ? path.dirname(commonDir) : toplevel;
+  return { commonDir, toplevel, primaryRoot };
+}
+function isLegalWorkspaceDir(dir, homeDir = os.homedir()) {
+  const real = safeRealpath(dir);
+  if (isBlacklistedPath(real, homeDir)) return false;
+  const base = path.basename(real).toLowerCase();
+  if (CONTAINER_NAMES.has(base)) return false;
+  if (!fs.existsSync(real)) return false;
+  if (WORKSPACE_MARKERS.some((m) => fs.existsSync(path.join(real, m)))) return true;
+  let gitChildren = 0;
+  try {
+    for (const entry of fs.readdirSync(real, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      if (fs.existsSync(path.join(real, entry.name, ".git"))) {
+        gitChildren += 1;
+        if (gitChildren >= 2) return true;
+      }
+    }
+  } catch {
+  }
+  return false;
+}
+function liftFromWorktreesFolder(realPath) {
+  const parts = realPath.split(path.sep);
+  const idx = parts.lastIndexOf(".worktrees");
+  if (idx > 0) return parts.slice(0, idx).join(path.sep) || path.sep;
+  return realPath;
+}
+function resolveProjectAnchor(cwd = process.cwd(), options = {}) {
+  const homeDir = options.homeDir || os.homedir();
+  const dataRoot = resolveCraftDataRoot(options);
+  const realCwd = safeRealpath(cwd);
+  const slimDir = path.join(dataRoot, "runtime", "slim");
+  const ephemeralRoot = path.join(dataRoot, "runtime", "ephemeral");
+  const makeEphemeral = () => {
+    const hash = sha(realCwd, 12);
+    const dir = path.join(ephemeralRoot, hash);
+    return {
+      kind: "ephemeral",
+      slug: `ephemeral-${hash}`,
+      name: path.basename(realCwd) || "ephemeral",
+      anchorPath: realCwd,
+      primaryRoot: realCwd,
+      worktreeRoot: realCwd,
+      wtHash: hash,
+      parentWorkspaceSlug: null,
+      dataRoot,
+      projectDir: dir,
+      knowledgeDir: path.join(dataRoot, "global", "knowledge"),
+      envFile: path.join(dir, "env.json"),
+      projectMetaFile: path.join(dir, "project.json"),
+      worktreeDir: dir,
+      worktreeTmpDir: path.join(dir, "tmp"),
+      codeIndexDb: path.join(dir, "code-index.sqlite"),
+      slimDir,
+      ephemeralDir: ephemeralRoot
+    };
+  };
+  if (isBlacklistedPath(realCwd, homeDir)) return makeEphemeral();
+  const gitInfo = gitRevParse(realCwd);
+  if (gitInfo) {
+    if (isBlacklistedPath(gitInfo.primaryRoot, homeDir)) return makeEphemeral();
+    const name = path.basename(gitInfo.primaryRoot);
+    const slug = `${slugName(name)}-${sha(gitInfo.commonDir, 8)}`;
+    const wtHash = sha(gitInfo.toplevel, 12);
+    const parentDir = path.dirname(gitInfo.primaryRoot);
+    const parentWorkspaceSlug = isLegalWorkspaceDir(parentDir, homeDir) ? `${slugName(path.basename(parentDir))}-${sha(safeRealpath(parentDir), 8)}` : null;
+    const projectDir = path.join(dataRoot, "projects", slug);
+    const worktreeDir = path.join(projectDir, "worktrees", wtHash);
+    return {
+      kind: "repository",
+      slug,
+      name,
+      anchorPath: gitInfo.commonDir,
+      primaryRoot: gitInfo.primaryRoot,
+      worktreeRoot: gitInfo.toplevel,
+      wtHash,
+      parentWorkspaceSlug,
+      dataRoot,
+      projectDir,
+      knowledgeDir: path.join(projectDir, "knowledge"),
+      envFile: path.join(projectDir, "env.json"),
+      projectMetaFile: path.join(projectDir, "project.json"),
+      worktreeDir,
+      worktreeTmpDir: path.join(worktreeDir, "tmp"),
+      codeIndexDb: path.join(worktreeDir, "code-index.sqlite"),
+      slimDir,
+      ephemeralDir: ephemeralRoot
+    };
+  }
+  const candidateWs = liftFromWorktreesFolder(realCwd);
+  if (isLegalWorkspaceDir(candidateWs, homeDir)) {
+    const wsReal = safeRealpath(candidateWs);
+    const name = path.basename(wsReal);
+    const slug = `${slugName(name)}-${sha(wsReal, 8)}`;
+    const wtHash = sha(wsReal, 12);
+    const projectDir = path.join(dataRoot, "projects", slug);
+    const worktreeDir = path.join(projectDir, "worktrees", wtHash);
+    return {
+      kind: "workspace",
+      slug,
+      name,
+      anchorPath: wsReal,
+      primaryRoot: wsReal,
+      worktreeRoot: wsReal,
+      wtHash,
+      parentWorkspaceSlug: null,
+      dataRoot,
+      projectDir,
+      knowledgeDir: path.join(projectDir, "knowledge"),
+      envFile: path.join(projectDir, "env.json"),
+      projectMetaFile: path.join(projectDir, "project.json"),
+      worktreeDir,
+      worktreeTmpDir: path.join(worktreeDir, "tmp"),
+      codeIndexDb: path.join(worktreeDir, "code-index.sqlite"),
+      slimDir,
+      ephemeralDir: ephemeralRoot
+    };
+  }
+  return makeEphemeral();
+}
+
+// ../craft-common/craft-common-base/dist/task-signals.js
+import { createHash as createHash2 } from "node:crypto";
+import fs2 from "node:fs";
+import path2 from "node:path";
 var fields = {
   recall: ["displayed", "adoptions"],
   impact: ["callers", "truncated"],
@@ -199,12 +421,12 @@ var fields = {
 var day = 864e5;
 var valid = (value) => Number.isSafeInteger(value) && value >= 0;
 function read(file, limit) {
-  if (!path.isAbsolute(file))
+  if (!path2.isAbsolute(file))
     throw new Error("Absolute path required");
-  const stat = fs.lstatSync(file);
+  const stat = fs2.lstatSync(file);
   if (!stat.isFile() || stat.size > limit)
     throw new Error("Unsupported file");
-  return fs.readFileSync(file, "utf8");
+  return fs2.readFileSync(file, "utf8");
 }
 function replacement(file, role, task, now) {
   if (file === false)
@@ -225,8 +447,8 @@ function replacement(file, role, task, now) {
   }
 }
 function taskHash(root, taskId, group) {
-  const scope = group?.trim() ? ["group", group, taskId] : [path.resolve(root), taskId];
-  return createHash("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+  const scope = group?.trim() ? ["group", group, taskId] : [path2.resolve(root), taskId];
+  return createHash2("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
 }
 function collectSignals(root, taskId, dirs, providers, now, usage, group, recentExpansionsOnly = false) {
   const task = taskHash(root, taskId, group);
@@ -273,8 +495,8 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
   for (const [index, dir] of dirs.entries()) {
     for (let i = 0; i <= summary.windowDays; i++) {
       const date = new Date(now - i * day).toISOString().slice(0, 10);
-      const file = path.join(dir, (index ? "trace-" : "events-") + date + ".jsonl");
-      if (!fs.existsSync(file))
+      const file = path2.join(dir, (index ? "trace-" : "events-") + date + ".jsonl");
+      if (!fs2.existsSync(file))
         continue;
       try {
         for (const line of read(file, 1048576).split("\n")) {
@@ -359,9 +581,9 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
 
 // ../craft-common/craft-common-base/dist/trace.js
 import { randomUUID } from "node:crypto";
-import fs2 from "node:fs";
-import os from "node:os";
-import path2 from "node:path";
+import fs3 from "node:fs";
+import os2 from "node:os";
+import path3 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
 function detectTraceHost(env = process.env) {
@@ -379,9 +601,9 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path2.join(os.homedir(), ".craft-traces");
-  const primaryDir = path2.resolve(rawPrimary.startsWith("~/") ? path2.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
-  const fallbackDir = options.repoRoot ? path2.join(path2.resolve(options.repoRoot), ".craft", "tmp") : null;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path3.join(os2.homedir(), ".craft-traces");
+  const primaryDir = path3.resolve(rawPrimary.startsWith("~/") ? path3.join(os2.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path3.join(path3.resolve(options.repoRoot), ".craft", "tmp") : null;
   return { primaryDir, fallbackDir };
 }
 function formatDayUtc(date) {
@@ -391,13 +613,13 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
   let removed = 0;
   try {
-    for (const name of fs2.readdirSync(dir)) {
+    for (const name of fs3.readdirSync(dir)) {
       const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
       if (!m)
         continue;
       const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
-        fs2.rmSync(path2.join(dir, name), { force: true });
+        fs3.rmSync(path3.join(dir, name), { force: true });
         removed += 1;
       }
     }
@@ -408,10 +630,10 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
 }
 function appendJsonl(dir, filename, line, retentionDays, nowMs) {
   try {
-    fs2.mkdirSync(dir, { recursive: true, mode: 448 });
-    const target = path2.join(dir, filename);
-    const isNewFile = !fs2.existsSync(target);
-    fs2.appendFileSync(target, `${line}
+    fs3.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path3.join(dir, filename);
+    const isNewFile = !fs3.existsSync(target);
+    fs3.appendFileSync(target, `${line}
 `, { encoding: "utf8", mode: 384 });
     if (isNewFile)
       pruneOldTraces(dir, retentionDays, nowMs);
@@ -434,7 +656,7 @@ function recordTrace(input, options = {}) {
     plugin: input.plugin,
     cmd: input.cmd,
     host: input.host ?? detectTraceHost(env),
-    repo: repoRoot ? path2.basename(path2.resolve(repoRoot)) : "(unknown)",
+    repo: repoRoot ? path3.basename(path3.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
     metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
@@ -787,7 +1009,7 @@ function compressLog(lines, maxLines, extraLines = 0) {
   }
   return out.join("\n");
 }
-function checkSlimGitIgnore(root, execSyncFn = spawnSync) {
+function checkSlimGitIgnore(root, execSyncFn = spawnSync2) {
   try {
     const inside = execSyncFn("git", ["rev-parse", "--is-inside-work-tree"], {
       cwd: root,
@@ -818,14 +1040,14 @@ function pruneSlimLogs(dir, options = {}) {
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   let removed = 0;
   try {
-    const entries = fs3.readdirSync(dir).filter((name) => SLIM_LOG_FILE_RE.test(name));
+    const entries = fs4.readdirSync(dir).filter((name) => SLIM_LOG_FILE_RE.test(name));
     const kept = [];
     for (const name of entries) {
-      const full = path3.join(dir, name);
-      const st = fs3.lstatSync(full);
+      const full = path4.join(dir, name);
+      const st = fs4.lstatSync(full);
       if (!st.isFile() || st.isSymbolicLink()) continue;
       if (nowMs - st.mtimeMs > maxAgeMs) {
-        fs3.rmSync(full, { force: true });
+        fs4.rmSync(full, { force: true });
         removed += 1;
       } else {
         kept.push({ name, full, size: st.size, mtimeMs: st.mtimeMs });
@@ -839,7 +1061,7 @@ function pruneSlimLogs(dir, options = {}) {
         bytes += old.size;
         continue;
       }
-      fs3.rmSync(old.full, { force: true });
+      fs4.rmSync(old.full, { force: true });
       removed += 1;
     }
   } catch {
@@ -847,12 +1069,15 @@ function pruneSlimLogs(dir, options = {}) {
   }
   return removed;
 }
+function slimStorageDir(root) {
+  return path4.join(resolveProjectAnchor(root).worktreeTmpDir, "slim");
+}
 function persistRawLog(root, fileName, clean, options = {}) {
-  const dir = path3.join(root, ".craft", "tmp", "slim");
-  fs3.mkdirSync(dir, { recursive: true, mode: 448 });
+  const dir = slimStorageDir(root);
+  fs4.mkdirSync(dir, { recursive: true, mode: 448 });
   if (process.platform !== "win32") {
     try {
-      fs3.chmodSync(dir, 448);
+      fs4.chmodSync(dir, 448);
     } catch {
     }
   }
@@ -867,17 +1092,17 @@ function persistRawLog(root, fileName, clean, options = {}) {
     const keep = Math.max(0, maxRawBytes - note.byteLength);
     buf = Buffer.concat([buf.subarray(0, keep), note.subarray(0, maxRawBytes - keep)]);
   }
-  const file = path3.join(dir, fileName);
-  fs3.writeFileSync(file, buf, { mode: 384, flag: "wx" });
+  const file = path4.join(dir, fileName);
+  fs4.writeFileSync(file, buf, { mode: 384, flag: "wx" });
   if (process.platform !== "win32") {
     try {
-      fs3.chmodSync(file, 384);
+      fs4.chmodSync(file, 384);
     } catch {
     }
   }
   pruneSlimLogs(dir, options);
   return {
-    rawPath: path3.relative(root, file).split(path3.sep).join("/"),
+    rawPath: file,
     rawTruncated
   };
 }
@@ -920,13 +1145,15 @@ function safeRecords(input, scan) {
   return output.join("\n");
 }
 function readSlimLog(root, ref) {
-  const name = path3.basename(ref);
-  const dir = path3.join(root, ".craft/tmp/slim");
-  if (!SLIM_LOG_FILE_RE.test(name) || ref !== ".craft/tmp/slim/" + name || fs3.realpathSync(dir) !== path3.join(fs3.realpathSync(root), ".craft/tmp/slim")) throw new Error("Invalid log path");
-  const file = path3.join(dir, name);
-  const stat = fs3.lstatSync(file);
+  const name = path4.basename(ref);
+  const dir = slimStorageDir(root);
+  const expectedFile = path4.join(dir, name);
+  const validRef = ref === expectedFile || ref === `.craft/tmp/slim/${name}`;
+  if (!SLIM_LOG_FILE_RE.test(name) || !validRef || !fs4.existsSync(dir) || fs4.lstatSync(dir).isSymbolicLink() || fs4.realpathSync(dir) !== path4.join(fs4.realpathSync(path4.dirname(dir)), path4.basename(dir))) throw new Error("Invalid log path");
+  const file = expectedFile;
+  const stat = fs4.lstatSync(file);
   if (!stat.isFile() || stat.nlink !== 1 || stat.size > DEFAULT_MAX_RAW_BYTES || Date.now() - stat.mtimeMs > DEFAULT_MAX_RAW_AGE_MS) throw new Error("Unavailable log");
-  const value = fs3.readFileSync(file, "utf8");
+  const value = fs4.readFileSync(file, "utf8");
   const scan = new Sanitizer(EXTENDED_RULES, () => "");
   scan.text(value);
   if (scan.count || value.includes("[CRAFT_") || safeRecords(value, scan) !== value) throw new Error("Unsafe log");
@@ -983,7 +1210,7 @@ function failureSummary(lines, redacted) {
   return { text, failures, complete, rawPath: null };
 }
 function localTaskHash(root, taskId) {
-  return createHash2("sha256").update(JSON.stringify([path3.resolve(root), taskId])).digest("hex").slice(0, 24);
+  return createHash3("sha256").update(JSON.stringify([path4.resolve(root), taskId])).digest("hex").slice(0, 24);
 }
 function retentionBonus(root, taskId, options) {
   const env = options.env ?? process.env;
@@ -1013,24 +1240,23 @@ function compressOutput(rawText, options = {}) {
   const baseMaxChars = Math.max(400, Number(options.maxChars || DEFAULT_MAX_CHARS));
   let maxLines = Math.max(10, Math.round(baseMaxLines * pressureScale));
   let maxChars = Math.max(400, Math.round(baseMaxChars * pressureScale));
-  const root = path3.resolve(options.root || process.cwd());
+  const root = path4.resolve(options.root || process.cwd());
   const taskId = (options.env ?? process.env).SC_TASK_ID;
   const taskMetric = taskId ? {
     task_hash: localTaskHash(root, taskId)
   } : {};
-  const cacheParents = [".craft", ".craft/tmp", ".craft/tmp/slim"];
-  const saveRaw = options.saveRaw !== false && inspected === input && scan.count === 0 && !clean.includes("[CRAFT_") && cacheParents.every((parent) => !fs3.lstatSync(path3.join(root, parent), { throwIfNoEntry: false })?.isSymbolicLink());
+  const dir = slimStorageDir(root);
+  const saveRaw = options.saveRaw !== false && inspected === input && scan.count === 0 && !clean.includes("[CRAFT_") && !fs4.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink();
   const lines = clean.split(/\r?\n/u);
   const intent = (options.env ?? process.env).CRAFT_SLIM_INTENT;
   const hint = (/* @__PURE__ */ new Map([["review", "diff"], ["diagnose", "log"], ["search", "grep"]])).get(intent);
   const kind = detectKind(options.hint && options.hint !== "auto" ? options.hint : hint, clean);
   const tool = options.command?.[0];
-  const breaker = saveRaw && tool && path3.join(
-    root,
-    ".craft/tmp/slim",
-    "disabled-" + createHash2("sha256").update(JSON.stringify([tool, kind])).digest("hex").slice(0, 24)
+  const breaker = saveRaw && tool && path4.join(
+    dir,
+    "disabled-" + createHash3("sha256").update(JSON.stringify([tool, kind])).digest("hex").slice(0, 24)
   );
-  const marker = breaker && fs3.lstatSync(breaker, { throwIfNoEntry: false });
+  const marker = breaker && fs4.lstatSync(breaker, { throwIfNoEntry: false });
   if (marker && Date.now() - marker.mtimeMs < 864e5) {
     return { text: clean, kind, compressed: false, rawPath: null, savedChars: 0, reason: "quality-breaker" };
   }
@@ -1080,14 +1306,13 @@ function compressOutput(rawText, options = {}) {
   }
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const focus = (options.env ?? process.env).CRAFT_SLIM_FOCUS;
-  const scope = taskId ? taskMetric.task_hash.slice(0, 12) + createHash2("sha256").update(JSON.stringify([kind, options.command])).digest("hex").slice(0, 12) + "-" : "";
-  const hash = scope + createHash2("sha256").update(taskId ? taskId + "\0" + clean : clean).digest("hex").slice(0, 8);
+  const scope = taskId ? taskMetric.task_hash.slice(0, 12) + createHash3("sha256").update(JSON.stringify([kind, options.command])).digest("hex").slice(0, 12) + "-" : "";
+  const hash = scope + createHash3("sha256").update(taskId ? taskId + "\0" + clean : clean).digest("hex").slice(0, 8);
   let stamp = nowMs;
-  while (saveRaw && fs3.lstatSync(path3.join(root, ".craft/tmp/slim", `${stamp}-${hash}.log`), { throwIfNoEntry: false })) stamp++;
+  while (saveRaw && fs4.lstatSync(path4.join(dir, `${stamp}-${hash}.log`), { throwIfNoEntry: false })) stamp++;
   if (saveRaw && taskId) {
-    const dir = path3.join(root, ".craft", "tmp", "slim");
-    if (fs3.existsSync(dir) && fs3.lstatSync(dir).isDirectory()) {
-      const files = fs3.readdirSync(dir).filter((f) => SLIM_LOG_FILE_RE.test(f));
+    if (fs4.existsSync(dir) && fs4.lstatSync(dir).isDirectory()) {
+      const files = fs4.readdirSync(dir).filter((f) => SLIM_LOG_FILE_RE.test(f));
       const latest = files.filter((f) => f.includes(`-${scope}`)).sort((a, b) => parseInt(b, 10) - parseInt(a, 10))[0];
       if (latest) stamp = Math.max(stamp, parseInt(latest, 10) + 1);
       if (latest && !latest.endsWith("-" + hash + ".log")) {
@@ -1099,10 +1324,10 @@ function compressOutput(rawText, options = {}) {
       }
       const previous = latest ?? files.find((f) => f.endsWith(`-${hash.slice(-8)}.log`) && f.split("-")[1].startsWith(scope.slice(0, 12)));
       if (previous && !focus && !critical.size && previous.endsWith(`-${hash.slice(-8)}.log`)) {
-        const file = path3.join(dir, previous);
-        const stat = fs3.lstatSync(file);
-        if (stat.isFile() && stat.nlink === 1 && nowMs - stat.mtimeMs <= DEFAULT_MAX_RAW_AGE_MS && stat.size === Buffer.byteLength(clean) && fs3.readFileSync(file, "utf8") === clean) {
-          const rawPath2 = ".craft/tmp/slim/" + previous;
+        const file = path4.join(dir, previous);
+        const stat = fs4.lstatSync(file);
+        if (stat.isFile() && stat.nlink === 1 && nowMs - stat.mtimeMs <= DEFAULT_MAX_RAW_AGE_MS && stat.size === Buffer.byteLength(clean) && fs4.readFileSync(file, "utf8") === clean) {
+          const rawPath2 = path4.join(dir, previous);
           const notice = "[craft-slim] identical " + lines.length + " lines | raw: " + rawPath2;
           if (extraLines && kind === "log") body = compressLog(lines, maxLines + extraLines, extraLines).slice(0, expandedChars);
           const text2 = extraLines && body.length + notice.length + 1 < clean.length ? body + "\n" + notice : notice;
@@ -1156,9 +1381,9 @@ function compressOutput(rawText, options = {}) {
   } else if (missing.length) {
     if (breaker) {
       try {
-        fs3.mkdirSync(path3.dirname(breaker), { recursive: true, mode: 448 });
-        if (marker?.isFile()) fs3.unlinkSync(breaker);
-        fs3.writeFileSync(breaker, "", { flag: "wx", mode: 384 });
+        fs4.mkdirSync(path4.dirname(breaker), { recursive: true, mode: 448 });
+        if (marker?.isFile()) fs4.unlinkSync(breaker);
+        fs4.writeFileSync(breaker, "", { flag: "wx", mode: 384 });
       } catch {
       }
     }
@@ -1172,8 +1397,8 @@ function compressOutput(rawText, options = {}) {
     };
   }
   const fileName = `${stamp}-${hash}.log`;
-  const candidateRawPath = saveRaw ? `.craft/tmp/slim/${fileName}` : null;
-  const gitignoreHint = saveRaw ? checkSlimGitIgnore(root, options.gitCheckFn) : null;
+  const candidateRawPath = saveRaw ? path4.join(dir, fileName) : null;
+  const gitignoreHint = saveRaw && dir.startsWith(root + path4.sep) ? checkSlimGitIgnore(root, options.gitCheckFn) : null;
   const slimLines = body.split(/\r?\n/u).length;
   const buildFooter = (pct) => {
     const parts = [`[craft-slim] ${lines.length}L->${slimLines}L (-${pct}%, kind=${kind})`];
@@ -1274,9 +1499,9 @@ function parseSlimArgs(argv) {
   if (!VALID_KINDS.has(args.hint)) throw new Error(`invalid --hint: ${args.hint}`);
   return args;
 }
-function runWrappedCommand(cmdArgs, options = {}, execSyncFn = spawnSync) {
+function runWrappedCommand(cmdArgs, options = {}, execSyncFn = spawnSync2) {
   const res = execSyncFn(cmdArgs[0], cmdArgs.slice(1), {
-    cwd: path3.resolve(options.root || process.cwd()),
+    cwd: path4.resolve(options.root || process.cwd()),
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
     windowsHide: true
@@ -1313,7 +1538,7 @@ async function main(argv = process.argv.slice(2), io = {}) {
       const text = expandLog(args);
       stdout.write(text + "\n");
       const task = process.env.SC_TASK_ID;
-      const scoped = task && path3.basename(args.expand).split("-")[1].startsWith(localTaskHash(args.root, task).slice(0, 12));
+      const scoped = task && path4.basename(args.expand).split("-")[1].startsWith(localTaskHash(args.root, task).slice(0, 12));
       recordTrace({
         plugin: "craft-slim",
         cmd: "expand",
@@ -1342,7 +1567,7 @@ async function main(argv = process.argv.slice(2), io = {}) {
 `);
   return 0;
 }
-var invokedDirectly = Boolean(process.argv[1]) && fs3.existsSync(process.argv[1]) && fs3.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) && (path3.basename(process.argv[1]) === "craft-slim.mjs" || path3.basename(process.argv[1]) === "slim.mjs");
+var invokedDirectly = Boolean(process.argv[1]) && fs4.existsSync(process.argv[1]) && fs4.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) && (path4.basename(process.argv[1]) === "craft-slim.mjs" || path4.basename(process.argv[1]) === "slim.mjs");
 if (invokedDirectly) {
   process.exitCode = await main();
 }

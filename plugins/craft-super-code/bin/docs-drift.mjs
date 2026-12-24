@@ -422,7 +422,7 @@ function projectPolicy(root, options = {}, previous, probe = false) {
   }
   const digest = createHash2("sha256").update(raw).digest("hex");
   const thresholds = {}, sources = {}, overrides = {};
-  for (const section of [policy, policy.coverage, policy.docs, policy.review, policy.git, policy.ci?.coverage]) {
+  for (const section of [policy, policy.coverage, policy.docs, policy.review, policy.git, policy.verify, policy.ci?.coverage]) {
     if (section !== void 0 && (!section || typeof section !== "object" || Array.isArray(section)))
       throw Error("Invalid project policy");
   }
@@ -474,8 +474,14 @@ function projectPolicy(root, options = {}, previous, probe = false) {
     isolation: rawIsolation,
     reuseActiveBranch: policy.git?.reuseActiveBranch !== false
   };
+  const rawVerifyScope = String(policy.verify?.scope ?? "incremental").trim().toLowerCase();
+  if (!["incremental", "full"].includes(rawVerifyScope)) throw Error("Invalid verify.scope");
+  const verify = {
+    scope: rawVerifyScope,
+    mavenDisableJacocoCheck: policy.verify?.mavenDisableJacocoCheck !== false
+  };
   const authoritative = Object.keys(docs).filter((key) => Object.hasOwn(policy.docs ?? {}, key));
-  return { thresholds, sources, overrides, docs, docsLanguage, review, git, authoritative, digest, invalid, scope: "repository-diff" };
+  return { thresholds, sources, overrides, docs, docsLanguage, review, git, verify, authoritative, digest, invalid, scope: "repository-diff" };
 }
 
 // craft-super-code/scripts/lib/document-impact.mjs

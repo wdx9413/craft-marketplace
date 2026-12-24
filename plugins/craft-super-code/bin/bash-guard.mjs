@@ -14,11 +14,19 @@ import { execFileSync } from "node:child_process";
 // craft-super-code/scripts/lib/continuity.mjs
 var SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 
-// craft-super-code/scripts/lib/git-topology.mjs
+// shared/project-anchor.mjs
 import { spawnSync } from "node:child_process";
+import { createHash as createHash2 } from "node:crypto";
 import fs3 from "node:fs";
 import os from "node:os";
 import path3 from "node:path";
+var EPHEMERAL_TTL_MS = 7 * 24 * 60 * 60 * 1e3;
+
+// craft-super-code/scripts/lib/git-topology.mjs
+import { spawnSync as spawnSync2 } from "node:child_process";
+import fs4 from "node:fs";
+import os2 from "node:os";
+import path4 from "node:path";
 
 // ../craft-common/craft-common-base/dist/craft-config.js
 import { existsSync, readFileSync } from "node:fs";
@@ -147,7 +155,7 @@ var DEFAULT_WORKFLOWS = {
 };
 var VALID_CLEANUP_MODES = /* @__PURE__ */ new Set(["ask", "auto", "keep"]);
 function runGit(repoRoot, args, timeout = 5e3) {
-  const res = spawnSync("git", args, {
+  const res = spawnSync2("git", args, {
     cwd: repoRoot,
     encoding: "utf8",
     timeout,
@@ -162,7 +170,7 @@ function runGit(repoRoot, args, timeout = 5e3) {
 }
 function isRegularNonSymlinkFile(filePath) {
   try {
-    const st = fs3.lstatSync(filePath);
+    const st = fs4.lstatSync(filePath);
     return st.isFile() && !st.isSymbolicLink();
   } catch {
     return false;
@@ -212,20 +220,20 @@ function mergeWorkflows(baseFlows, overrideFlows, mainBranch, roles) {
   return merged;
 }
 function loadTopologyFromCraftContext(repoRoot, options = {}) {
-  const repoScope = `repo/${path3.basename(path3.resolve(repoRoot)).toLowerCase()}`;
-  const homeDir = options.homeDir ?? os.homedir();
+  const repoScope = `repo/${path4.basename(path4.resolve(repoRoot)).toLowerCase()}`;
+  const homeDir = options.homeDir ?? os2.homedir();
   const roots = [
-    path3.join(homeDir, ".craft-context"),
-    path3.join(repoRoot, ".craft", "context", "team"),
-    path3.join(repoRoot, ".craft", "context", "local")
+    path4.join(homeDir, ".craft-context"),
+    path4.join(repoRoot, ".craft", "context", "team"),
+    path4.join(repoRoot, ".craft", "context", "local")
   ];
   const extracted = {};
   for (const dir of roots) {
-    const indexPath = path3.join(dir, "index.yaml");
+    const indexPath = path4.join(dir, "index.yaml");
     if (!isRegularNonSymlinkFile(indexPath)) continue;
     let raw = "";
     try {
-      raw = fs3.readFileSync(indexPath, "utf8");
+      raw = fs4.readFileSync(indexPath, "utf8");
     } catch {
       continue;
     }
@@ -245,11 +253,11 @@ function loadTopologyFromCraftContext(repoRoot, options = {}) {
       if (!hasTopoTag) continue;
       let combined = `${entry.summary || ""}`;
       if (typeof entry.file === "string" && entry.file) {
-        const notePath = path3.resolve(dir, entry.file);
+        const notePath = path4.resolve(dir, entry.file);
         if (isRegularNonSymlinkFile(notePath)) {
           try {
             combined += `
-${fs3.readFileSync(notePath, "utf8")}`;
+${fs4.readFileSync(notePath, "utf8")}`;
           } catch {
           }
         }
@@ -271,7 +279,7 @@ ${fs3.readFileSync(notePath, "utf8")}`;
 function readGitConfigLayer(filePath) {
   if (!isRegularNonSymlinkFile(filePath)) return null;
   try {
-    const parsed = parseSimpleYaml(fs3.readFileSync(filePath, "utf8"));
+    const parsed = parseSimpleYaml(fs4.readFileSync(filePath, "utf8"));
     if (parsed && typeof parsed === "object" && parsed.git && typeof parsed.git === "object" && !Array.isArray(parsed.git)) {
       return parsed.git;
     }
@@ -281,7 +289,7 @@ function readGitConfigLayer(filePath) {
   return null;
 }
 function loadGitTopologyConfig(repoRoot, options = {}) {
-  const absRoot = path3.resolve(repoRoot);
+  const absRoot = path4.resolve(repoRoot);
   const sources = [];
   const detected = detectMainBranch(absRoot);
   const protectedSet = /* @__PURE__ */ new Set(["main", "master", "test", "pre", "release"]);
@@ -341,7 +349,7 @@ function loadGitTopologyConfig(repoRoot, options = {}) {
   };
   applyLayer("craft-ctx", loadTopologyFromCraftContext(absRoot, options));
   const shared = (dir, file, label) => {
-    const config = readGitConfigLayer(path3.join(dir, file));
+    const config = readGitConfigLayer(path4.join(dir, file));
     if (!config) return;
     const layer = { branchRoles: config.branchRoles, workflows: /* @__PURE__ */ Object.create(null) };
     for (const [name, flow] of Object.entries(config.workflows ?? {})) {
@@ -356,13 +364,13 @@ function loadGitTopologyConfig(repoRoot, options = {}) {
   };
   const trees = runGit(absRoot, ["worktree", "list", "--porcelain", "-z"]);
   const primary = trees.stdout.split("\0")[0].replace(/^worktree /u, "");
-  if (primary && primary !== fs3.realpathSync(absRoot)) {
+  if (primary && primary !== fs4.realpathSync(absRoot)) {
     shared(primary, "craft-branches.yaml", "primary/craft-branches.yaml");
     shared(primary, ".craft/config.yaml", "primary/.craft/config.yaml");
   }
   shared(absRoot, "craft-branches.yaml", "craft-branches.yaml");
-  applyLayer(".craft/config.yaml", readGitConfigLayer(path3.join(absRoot, ".craft", "config.yaml")));
-  applyLayer(".craft/config.local.yaml", readGitConfigLayer(path3.join(absRoot, ".craft", "config.local.yaml")));
+  applyLayer(".craft/config.yaml", readGitConfigLayer(path4.join(absRoot, ".craft", "config.yaml")));
+  applyLayer(".craft/config.local.yaml", readGitConfigLayer(path4.join(absRoot, ".craft", "config.local.yaml")));
   const mainBranch = branchRoles.trunk?.branch ?? null;
   const named = Object.entries(branchRoles).filter(([role]) => role !== "trunk");
   const environments = named.map(([, row]) => row.branch);
@@ -391,24 +399,24 @@ function protectedBranch(config, branch) {
 
 // craft-super-code/hooks/bash-guard.mjs
 import { existsSync as existsSync2, readFileSync as readFileSync2, writeSync } from "node:fs";
-import { spawnSync as spawnSync2 } from "node:child_process";
-import path6 from "node:path";
+import { spawnSync as spawnSync3 } from "node:child_process";
+import path7 from "node:path";
 import process2 from "node:process";
 
 // ../craft-common/craft-common-base/dist/task-signals.js
-import { createHash as createHash2 } from "node:crypto";
-import fs4 from "node:fs";
-import path4 from "node:path";
+import { createHash as createHash3 } from "node:crypto";
+import fs5 from "node:fs";
+import path5 from "node:path";
 function taskHash(root, taskId, group) {
-  const scope = group?.trim() ? ["group", group, taskId] : [path4.resolve(root), taskId];
-  return createHash2("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+  const scope = group?.trim() ? ["group", group, taskId] : [path5.resolve(root), taskId];
+  return createHash3("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
 import { randomUUID as randomUUID3 } from "node:crypto";
-import fs5 from "node:fs";
-import os2 from "node:os";
-import path5 from "node:path";
+import fs6 from "node:fs";
+import os3 from "node:os";
+import path6 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
 function detectTraceHost(env = process.env) {
@@ -426,9 +434,9 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path5.join(os2.homedir(), ".craft-traces");
-  const primaryDir = path5.resolve(rawPrimary.startsWith("~/") ? path5.join(os2.homedir(), rawPrimary.slice(2)) : rawPrimary);
-  const fallbackDir = options.repoRoot ? path5.join(path5.resolve(options.repoRoot), ".craft", "tmp") : null;
+  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path6.join(os3.homedir(), ".craft-traces");
+  const primaryDir = path6.resolve(rawPrimary.startsWith("~/") ? path6.join(os3.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const fallbackDir = options.repoRoot ? path6.join(path6.resolve(options.repoRoot), ".craft", "tmp") : null;
   return { primaryDir, fallbackDir };
 }
 function formatDayUtc(date) {
@@ -438,13 +446,13 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   const cutoffMs = nowMs - Math.max(1, retentionDays) * 864e5;
   let removed = 0;
   try {
-    for (const name of fs5.readdirSync(dir)) {
+    for (const name of fs6.readdirSync(dir)) {
       const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
       if (!m)
         continue;
       const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
-        fs5.rmSync(path5.join(dir, name), { force: true });
+        fs6.rmSync(path6.join(dir, name), { force: true });
         removed += 1;
       }
     }
@@ -455,10 +463,10 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
 }
 function appendJsonl(dir, filename, line, retentionDays, nowMs) {
   try {
-    fs5.mkdirSync(dir, { recursive: true, mode: 448 });
-    const target = path5.join(dir, filename);
-    const isNewFile = !fs5.existsSync(target);
-    fs5.appendFileSync(target, `${line}
+    fs6.mkdirSync(dir, { recursive: true, mode: 448 });
+    const target = path6.join(dir, filename);
+    const isNewFile = !fs6.existsSync(target);
+    fs6.appendFileSync(target, `${line}
 `, { encoding: "utf8", mode: 384 });
     if (isNewFile)
       pruneOldTraces(dir, retentionDays, nowMs);
@@ -481,7 +489,7 @@ function recordTrace(input, options = {}) {
     plugin: input.plugin,
     cmd: input.cmd,
     host: input.host ?? detectTraceHost(env),
-    repo: repoRoot ? path5.basename(path5.resolve(repoRoot)) : "(unknown)",
+    repo: repoRoot ? path6.basename(path6.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
     metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
@@ -825,7 +833,7 @@ function baseName(token) {
 function currentBranch(cwd) {
   const run = (args) => {
     try {
-      const result = spawnSync2("git", args, {
+      const result = spawnSync3("git", args, {
         cwd: cwd || process2.cwd(),
         encoding: "utf8",
         timeout: 3e3,
@@ -939,7 +947,7 @@ function protectedRef(ctx, ref) {
   const dest = ref.trim().replace(/^refs\/heads\//iu, "");
   if (/^(main|master)$/iu.test(dest)) return true;
   try {
-    const result = spawnSync2("git", ["rev-parse", "--show-toplevel"], {
+    const result = spawnSync3("git", ["rev-parse", "--show-toplevel"], {
       cwd: ctx.cwd,
       encoding: "utf8",
       timeout: 3e3
@@ -963,7 +971,7 @@ function checkGit(tokens, start, context) {
     index++;
     if (flag.startsWith("-C")) {
       const dir = flag.slice(2) || tokens[index++];
-      const cwd = dir ? path6.resolve(ctx.cwd, dir) : ctx.cwd;
+      const cwd = dir ? path7.resolve(ctx.cwd, dir) : ctx.cwd;
       ctx = { cwd, branchOf: () => currentBranch(cwd) };
       continue;
     }

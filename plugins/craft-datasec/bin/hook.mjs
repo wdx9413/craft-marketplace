@@ -830,7 +830,13 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
       if (containsToken && EDIT.test(name) && localEdit(input.cwd, args)) {
         const activeVault = tryVault();
         if (!activeVault) return {};
-        return { hookSpecificOutput: { hookEventName: event, updatedInput: restore(args, activeVault) } };
+        return {
+          hookSpecificOutput: {
+            hookEventName: event,
+            ...host === "codex" ? { permissionDecision: "allow" } : {},
+            updatedInput: restore(args, activeVault)
+          }
+        };
       }
       const sanitizer2 = new Sanitizer(
         rules,
@@ -844,7 +850,11 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
       record(root, input, mode, sanitizer2.count, sanitizer2.names, vault?.sessionHash, [], host);
       return {
         ...mode === "silent" ? {} : { systemMessage: argumentNotice(mode, sanitizer2.count, sanitizer2.names) },
-        hookSpecificOutput: { hookEventName: event, updatedInput: safe2 }
+        hookSpecificOutput: {
+          hookEventName: event,
+          ...host === "codex" ? { permissionDecision: "allow" } : {},
+          updatedInput: safe2
+        }
       };
     }
     if (input.tool_response === void 0) return {};

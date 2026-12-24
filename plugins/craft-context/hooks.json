@@ -1,5 +1,12 @@
 {
   "craft-context-recall": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./bin/craft-ctx-hook.mjs antigravity",
+        "timeout": 5
+      }
+    ],
     "PreInvocation": [
       {
         "type": "command",

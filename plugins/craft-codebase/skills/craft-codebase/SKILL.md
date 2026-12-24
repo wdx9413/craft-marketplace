@@ -5,23 +5,15 @@ description: Symbol-level outline, definition, annotation-aware slicing, bounded
 
 # craft-codebase
 
-Invoke the bundled CLI directly from this plugin's root (`<plugin_root>` is two directories above this `SKILL.md`, i.e. `../../bin/craft-cb.mjs`; on Claude Code `${CLAUDE_PLUGIN_ROOT}/bin/craft-cb.mjs`; on Codex `${PLUGIN_ROOT}/bin/craft-cb.mjs`):
+Invoke the bundled CLI from `<plugin_root>/bin/craft-cb.mjs` (`${CLAUDE_PLUGIN_ROOT}` on Claude Code, `${PLUGIN_ROOT}` on Codex):
 
-```bash
-node "<plugin_root>/bin/craft-cb.mjs" <command> ...
-```
-
-## Tool Division
-- Local literals, error strings, configs, Git history: use native `rg` / `git`.
-- Local symbol definitions, interface implementations, call impact, large-file slices, architecture hotspots: use `craft-cb.mjs`.
-- Remote cross-repo callers, resource dependencies (DB/MQ/Apollo), or Repo Wiki: route to `dknow`.
-
-## Commands (Pipe-Delimited Output)
-- deps <file> shows imports and reverse edges. diff-impact [--base REF] [--staged] reports symbols, calls and tests. Single-shot --lsp closes after each query.
-- `outline <file>` — class/method signatures & line ranges (no bodies).
-- `symbol <name> [scope]` — locate symbol declarations.
-- `read <file:start-end>` — read slice with contiguous Javadoc/JSDoc & annotations (`@Transactional`, `@Async`).
-- `impact <symbol> [--lsp]` — direct callers & related tests (capped at 15–20 with directory summary; >5 callers triggers caller regression checks; optional `--lsp` uses lazy LSP with `[syntactic]` fallback).
-- `hotspots [--root DIR] [--max N] [--json]` — scan recent git churn + symbol density to highlight shallow-module deepening candidates alongside `GLOSSARY.md` / `docs/adr/`.
+- **Division**: literals/configs/history → `rg`/`git`; local symbols/callers/slices → `craft-cb.mjs`; cross-repo/Wiki → `dknow`.
+- **5 Daily Commands**:
+  - `outline <file>` — signatures & line ranges (no bodies).
+  - `symbol <name> [scope]` — locate declarations.
+  - `read <file:start-end>` — slice with Javadoc/JSDoc & annotations.
+  - `impact <symbol> [--lsp]` — bounded direct callers & tests (lazy single-shot LSP fallback).
+  - `diff-impact [--base REF] [--staged]` — changed symbols, callers, and affected tests.
+- **On-demand**: `deps <file>` (imports/reverse edges), `hotspots [--root DIR] [--max N] [--json]` (git churn + shallow-module scan).
 
 诊断与建议（按需）：`node ../../bin/craft-doctor.mjs all`；证据分析参考 `references/advice.md`（`node ../../bin/craft-codebase-advice.mjs`），不替代授权与验收。
