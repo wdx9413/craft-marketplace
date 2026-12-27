@@ -3,14 +3,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "node ./bin/session-start.mjs antigravity",
+        "command": "node \"${ANTIGRAVITY_PLUGIN_ROOT}/bin/session-start.mjs\" antigravity",
         "timeout": 5
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "node ./bin/context-monitor.mjs --host antigravity",
+        "command": "node \"${ANTIGRAVITY_PLUGIN_ROOT}/bin/context-monitor.mjs\" --host antigravity",
         "timeout": 3
       }
     ],
@@ -20,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./bin/bash-guard.mjs --host antigravity",
+            "command": "node \"${ANTIGRAVITY_PLUGIN_ROOT}/bin/bash-guard.mjs\" --host antigravity",
             "timeout": 10
           }
         ]
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./bin/write-guard.mjs --host antigravity",
+            "command": "node \"${ANTIGRAVITY_PLUGIN_ROOT}/bin/write-guard.mjs\" --host antigravity",
             "timeout": 10
           }
         ]
@@ -39,7 +39,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "node ./bin/stop-gate.mjs --host antigravity",
+        "command": "node \"${ANTIGRAVITY_PLUGIN_ROOT}/bin/stop-gate.mjs\" --host antigravity",
         "timeout": 15
       }
     ]

@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./bin/hook.mjs antigravity PreToolUse",
+            "command": "node \"${ANTIGRAVITY_PLUGIN_ROOT}/bin/hook.mjs\" antigravity PreToolUse",
             "timeout": 15
           }
         ]

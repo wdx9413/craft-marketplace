@@ -1,0 +1,2 @@
+# The release digest covers the exact bytes of each built plugin on every host.
+plugins/** -text whitespace=cr-at-eol

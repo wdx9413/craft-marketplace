@@ -13,6 +13,8 @@ Invoke the bundled CLI from `<plugin_root>/bin/craft-cb.mjs` (`${CLAUDE_PLUGIN_R
   - `symbol <name> [scope]` — locate declarations.
   - `read <file:start-end>` — slice with Javadoc/JSDoc & annotations.
   - `impact <symbol> [--lsp]` — bounded direct callers & tests (lazy single-shot LSP fallback).
+  - `scip-import INDEX.json --generation-snapshot ID` — verify the index against the original source snapshot. LSP is opt-in (--lsp). Inspect errors and skipped locations before relying on results.
+  - `business-impact [symbol] [--base REF] [--staged] [--max N] --json` — inspect static contract, field, event and test candidates. Runtime coverage requires separate evidence.
   - `diff-impact [--base REF] [--staged]` — changed symbols, callers, and affected tests.
 - **On-demand**: `deps <file>` (imports/reverse edges), `hotspots [--root DIR] [--max N] [--json]` (git churn + shallow-module scan).
 

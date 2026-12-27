@@ -6,11 +6,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 
 test('packaged worktree and context CLIs preserve task evidence across checkout removal', (t) => {
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'packaged-task-')));
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'packaged-task-')));
   t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
   const root = path.join(base, 'source');
   fs.mkdirSync(root);
-  const env = { ...process.env, HOME: base, CRAFT_TRACE_DIR: path.join(base, 'trace'), SC_SESSION_ID: 'fixture', CRAFT_CTX_GLOBAL_DIR: path.join(base, 'ctx') };
+  const env = { ...process.env, HOME: base, USERPROFILE: base, CRAFT_DATA_DIR: path.join(base, 'data'), XDG_STATE_HOME: base, CRAFT_TRACE_DIR: path.join(base, 'trace'), SC_SESSION_ID: 'fixture', CRAFT_CTX_GLOBAL_DIR: path.join(base, 'ctx') };
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
   const tool = (cwd, name, args, input) => {
     const plugin = name === 'craft-ctx' ? 'craft-context' : 'craft-super-code';
@@ -45,7 +45,10 @@ test('packaged worktree and context CLIs preserve task evidence across checkout 
   })]);
   assert.equal(ready.workspaceRoot, base);
   assert.equal(ready.activeRoot, wt);
-  assert.match(fs.readFileSync(path.join(base, ready.handoffPath), 'utf8'), /Check the staged change/);
+  // 0.43 payload returns handoffPath as an absolute path; path.join(base, absolute)
+  // would produce an invalid mixed path on Windows.
+  const handoffFile = path.isAbsolute(ready.handoffPath) ? ready.handoffPath : path.join(base, ready.handoffPath);
+  assert.match(fs.readFileSync(handoffFile, 'utf8'), /Check the staged change/);
   assert.equal(ready.repositories.length, 1);
   assert.ok(ready.prompt.includes(ready.ticket));
   env.SC_SESSION_ID = 'receiver';

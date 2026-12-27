@@ -81,7 +81,7 @@ test('summary exit codes distinguish failed verification and unavailable isolati
   const script = path.join(import.meta.dirname, '../scripts/probe-datasec.mjs');
   const run = (host, env) => spawnSync(process.execPath, [script, host], { env, encoding: 'utf8' });
   assert.equal(run('invalid', {}).status, 2);
-  const missing = run('codex', { TMPDIR: script });
+  const missing = run('codex', { TMPDIR: script, TEMP: script, TMP: script });
   assert.equal(missing.status, 2);
   assert.equal(JSON.parse(missing.stdout).stage, 'local-environment');
 });

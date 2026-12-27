@@ -6,12 +6,12 @@ import os from 'node:os';
 import test from 'node:test';
 
 test('packaged CLIs preserve independent acceptance through retirement and handoff', (t) => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'delivery-package-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const env = { PATH: process.env.PATH,
-    HOME: path.join(root, '.craft', 'home'),
-    XDG_STATE_HOME: path.join(root, '.craft', 'state'),
-    SC_TASK_ID: 'switch' };
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'delivery-package-'));
+  const root = path.join(home, 'repo');
+  fs.mkdirSync(root);
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
+  const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home,
+    XDG_STATE_HOME: path.join(home, 'state'), CRAFT_DATA_DIR: path.join(home, 'data'), SC_TASK_ID: 'switch' };
   const git = (...args) => execFileSync('git', args, { cwd: root, env });
   const write = (name, text) => fs.writeFileSync(path.join(root, name), text);
   git('init', '-q', '-b', 'feature');
@@ -60,9 +60,12 @@ test('packaged CLIs preserve independent acceptance through retirement and hando
   const decision = data({ ids, replacement, reason: 'replaced trivial assertion with app behavior' });
   run('delivery', ['retire', '--actor', 'review', ...decision], 0, 'review');
   run('verify', verify);
-  const report = '.craft/coverage.lcov';
+  assert.equal(fs.existsSync(path.join(root, '.craft')), false);
+  const report = path.join(home, 'coverage.lcov');
+  // node v26 excludes the test file itself from default coverage; craft-coverage
+  // --include-untracked counts it as changed, so the lcov must contain its SF record.
   execFileSync(process.execPath, ['--test', '--experimental-test-coverage', '--test-reporter=lcov',
-    `--test-reporter-destination=${report}`, replacement], { cwd: root, env });
+    '--test-coverage-exclude=node_modules/**', `--test-reporter-destination=${report}`, replacement], { cwd: root, env });
   run('coverage', ['--coverage', report, '--include-untracked']);
   complete('documentation', ['仅替换本地开关测试', '默认值不涉及外部文档']);
   const qa = data({ result: 'pass', observed: 'switch enabled in settings', evidence: 'settings module exported true' });

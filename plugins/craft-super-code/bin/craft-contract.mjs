@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 
 // craft-super-code/scripts/craft-contract.mjs
-import fs4 from "node:fs";
-import path4 from "node:path";
-import { spawnSync } from "node:child_process";
+import fs6 from "node:fs";
+import path6 from "node:path";
+import { spawnSync as spawnSync2 } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 // craft-super-code/scripts/lib/tool-cli.mjs
-import fs3 from "node:fs";
-import path3 from "node:path";
+import fs5 from "node:fs";
+import path5 from "node:path";
 import { parseArgs } from "node:util";
 import { execFileSync } from "node:child_process";
 
@@ -22,7 +22,7 @@ function taskHash(root, taskId, group) {
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { randomUUID } from "node:crypto";
+import { createHash as createHash2, randomUUID } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -43,10 +43,16 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path2.join(os.homedir(), ".craft-traces");
-  const primaryDir = path2.resolve(rawPrimary.startsWith("~/") ? path2.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
-  const fallbackDir = options.repoRoot ? path2.join(path2.resolve(options.repoRoot), ".craft", "tmp") : null;
-  return { primaryDir, fallbackDir };
+  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path2.join(env.CRAFT_DATA_DIR?.trim() || path2.join(os.homedir(), ".craft_data"), "runtime", "trace");
+  const primaryDir = path2.resolve(/^~[\\/]/u.test(rawPrimary) ? path2.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  if (!options.repoRoot)
+    return { primaryDir, fallbackDir: null };
+  const repo = path2.resolve(options.repoRoot);
+  const scope = createHash2("sha256").update(repo).digest("hex").slice(0, 12);
+  const fallbackDir = path2.resolve(os.tmpdir(), "craft-data", "runtime", "trace", scope);
+  const relative = path2.relative(repo, fallbackDir);
+  const outside = path2.isAbsolute(relative) || relative.split(path2.sep)[0] === "..";
+  return { primaryDir, fallbackDir: outside ? fallbackDir : null };
 }
 function formatDayUtc(date) {
   return date.toISOString().slice(0, 10);
@@ -119,6 +125,18 @@ function recordTrace(input, options = {}) {
   return { written: false, path: null, event };
 }
 
+// craft-super-code/scripts/lib/runtime-paths.mjs
+import fs4 from "node:fs";
+import path4 from "node:path";
+
+// shared/project-anchor.mjs
+import { spawnSync } from "node:child_process";
+import { createHash as createHash3 } from "node:crypto";
+import fs3 from "node:fs";
+import os2 from "node:os";
+import path3 from "node:path";
+var EPHEMERAL_TTL_MS = 7 * 24 * 60 * 60 * 1e3;
+
 // craft-super-code/scripts/lib/tool-cli.mjs
 function requireInput(condition, message) {
   if (!condition) throw Object.assign(new Error(message), { exitCode: 2 });
@@ -132,7 +150,7 @@ async function runTool(name, strings, flags, handler) {
     for (const key of ["root", "task-id", ...strings]) options[key] = { type: "string" };
     for (const key of ["json", "help", ...flags]) options[key] = { type: "boolean" };
     const { values, positionals } = parseArgs({ options, allowPositionals: true });
-    root = fs3.realpathSync(values.root || root);
+    root = fs5.realpathSync(values.root || root);
     const git = (...args) => execFileSync("git", args, {
       cwd: root,
       encoding: "utf8",
@@ -161,13 +179,13 @@ async function runTool(name, strings, flags, handler) {
   });
 }
 function safePath(root, file) {
-  const full = path3.resolve(root, file);
-  const rel = path3.relative(root, full);
-  requireInput(rel && !rel.startsWith("..") && !path3.isAbsolute(rel) && !rel.split(path3.sep).includes(".git"), "unsafe path");
+  const full = path5.resolve(root, file);
+  const rel = path5.relative(root, full);
+  requireInput(rel && !rel.startsWith("..") && !path5.isAbsolute(rel) && !rel.split(path5.sep).some((p) => p.toLowerCase() === ".git"), "unsafe path");
   let cursor = root;
-  for (const part of rel.split(path3.sep)) {
-    cursor = path3.join(cursor, part);
-    requireInput(!fs3.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink(), "symlink not allowed");
+  for (const part of rel.split(path5.sep)) {
+    cursor = path5.join(cursor, part);
+    requireInput(!fs5.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink(), "symlink not allowed");
   }
   return full;
 }
@@ -190,7 +208,7 @@ runTool("contract", ["base"], ["strict", "allow-commands"], ({ root, opts, git, 
     const full = safePath(root, file);
     if (!git("ls-tree", base, "--", file)) continue;
     const old = signatures(git("show", base + ":" + file));
-    const next = signatures(fs4.existsSync(full) ? fs4.readFileSync(full, "utf8") : "");
+    const next = signatures(fs6.existsSync(full) ? fs6.readFileSync(full, "utf8") : "");
     for (const [name, prev] of old) {
       const item = next.get(name);
       if (!item || item.kind !== prev.kind || item.required > prev.required)
@@ -202,18 +220,18 @@ runTool("contract", ["base"], ["strict", "allow-commands"], ({ root, opts, git, 
     if (name === "ddl-check") args.push("--base", base);
     if (name === "contract-check") {
       const file = safePath(root, ".super-code/contract.json");
-      if (!fs4.existsSync(file)) {
+      if (!fs6.existsSync(file)) {
         checks.push({ name, status: "not_applicable" });
         continue;
       }
-      if (!opts["allow-commands"] && JSON.parse(fs4.readFileSync(file, "utf8")).requires?.some((r2) => r2.command)) {
+      if (!opts["allow-commands"] && JSON.parse(fs6.readFileSync(file, "utf8")).requires?.some((r2) => r2.command)) {
         checks.push({ name, status: "unverified", reason: "command execution requires --allow-commands" });
         continue;
       }
     }
-    const tool = path4.join(path4.dirname(fileURLToPath(import.meta.url)), name + ".mjs");
-    if (!fs4.existsSync(tool)) throw new Error("missing checker: " + name);
-    const r = spawnSync(process.execPath, [tool, ...args], { cwd: root, encoding: "utf8", timeout: 9e4 });
+    const tool = path6.join(path6.dirname(fileURLToPath(import.meta.url)), name + ".mjs");
+    if (!fs6.existsSync(tool)) throw new Error("missing checker: " + name);
+    const r = spawnSync2(process.execPath, [tool, ...args], { cwd: root, encoding: "utf8", timeout: 9e4 });
     const status = r.status === 0 ? "pass" : r.status === 1 ? "fail" : "unverified";
     checks.push({ name, status, detail: (r.stdout || r.stderr || r.error?.message || "").slice(0, 2e3) });
   }

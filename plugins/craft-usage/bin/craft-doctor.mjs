@@ -7,7 +7,7 @@ var fields = {
   recall: ["displayed", "adoptions"],
   impact: ["callers", "truncated"],
   compression: ["rawChars", "savedChars", "expansions", "expandedChars"],
-  protection: ["denials", "stopRequests"],
+  protection: ["denials", "stopRequests", "redactions"],
   verification: ["passes", "failures"],
   usage: ["matched", "inputTokens", "outputTokens", "reworkInputTokens"]
 };
@@ -136,6 +136,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
               case "craft-datasec":
                 add("protection", "denials", Number(event.outcome === "denied"));
                 add("protection", "stopRequests", Number(m.decision === "stop_requested"));
+                add("protection", "redactions", Number(m.decision === "redacted"));
                 break;
               case "craft-super-code":
                 if (event.cmd === "verify") add("verification", event.outcome === "ok" ? "passes" : "failures", 1);
@@ -155,23 +156,55 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
 }
 
 // ../craft-common/craft-common-base/src/trace.ts
-import { randomUUID } from "node:crypto";
+import { createHash as createHash2, randomUUID } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir ?? env.CRAFT_TRACE_DIR ?? path2.join(os.homedir(), ".craft-traces");
-  const primaryDir = path2.resolve(rawPrimary.startsWith("~/") ? path2.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
-  const fallbackDir = options.repoRoot ? path2.join(path2.resolve(options.repoRoot), ".craft", "tmp") : null;
-  return { primaryDir, fallbackDir };
+  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path2.join(env.CRAFT_DATA_DIR?.trim() || path2.join(os.homedir(), ".craft_data"), "runtime", "trace");
+  const primaryDir = path2.resolve(/^~[\\/]/u.test(rawPrimary) ? path2.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  if (!options.repoRoot) return { primaryDir, fallbackDir: null };
+  const repo = path2.resolve(options.repoRoot);
+  const scope = createHash2("sha256").update(repo).digest("hex").slice(0, 12);
+  const fallbackDir = path2.resolve(os.tmpdir(), "craft-data", "runtime", "trace", scope);
+  const relative2 = path2.relative(repo, fallbackDir);
+  const outside = path2.isAbsolute(relative2) || relative2.split(path2.sep)[0] === "..";
+  return { primaryDir, fallbackDir: outside ? fallbackDir : null };
+}
+function resolveTraceReadDirs(options) {
+  const { primaryDir, fallbackDir } = resolveTraceDirs(options);
+  const dirs = [primaryDir];
+  if (fallbackDir) dirs.push(fallbackDir);
+  if (options.repoRoot) dirs.push(path2.resolve(options.repoRoot, ".craft", "tmp"));
+  return dirs;
 }
 function taskSignals(root, taskId, options = {}, usage) {
   const env = options.env ?? process.env;
-  const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot: root });
-  const dirs = String(env.CRAFT_TRACE).trim().toLowerCase() === "off" ? [] : [primaryDir, fallbackDir];
+  const dirs = String(env.CRAFT_TRACE).trim().toLowerCase() === "off" ? [] : resolveTraceReadDirs({ ...options, repoRoot: root });
   return collectSignals(root, taskId, dirs, env.CRAFT_TASK_PROVIDERS ?? "{}", Date.now(), usage, env.CRAFT_TASK_GROUP, options.recentExpansionsOnly);
+}
+
+// ../craft-common/craft-common-base/src/workflow.ts
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
+function safePath(root, child = ".") {
+  const base = realpathSync(resolve(root));
+  const candidate = resolve(base, child);
+  const relation = relative(base, candidate);
+  if (relation.startsWith("..") || isAbsolute(relation)) throw new Error(`Workflow path escapes project root: ${child}`);
+  let existing = candidate;
+  while (!existsSync(existing)) {
+    existing = dirname(existing);
+  }
+  const actual = realpathSync(existing);
+  const actualRelation = relative(base, actual);
+  if (actualRelation.startsWith("..") || isAbsolute(actualRelation)) {
+    throw new Error(`Workflow path escapes project root through a link: ${child}`);
+  }
+  return candidate;
 }
 
 // ../craft-common/craft-common-base/doctor.mjs
@@ -204,12 +237,19 @@ function recentHooks() {
   const rows = [];
   if (String(process.env.CRAFT_TRACE).trim().toLowerCase() === "off") return { rows, disabled: true };
   const repoRoot = process.cwd();
-  const { primaryDir, fallbackDir } = resolveTraceDirs({ repoRoot });
+  const dirs = resolveTraceReadDirs({ repoRoot });
   const task2 = process.env.SC_TASK_ID;
   const expected = task2 && taskHash(repoRoot, task2, process.env.CRAFT_TASK_GROUP);
   const now = Date.now();
   let incomplete = false;
-  for (const [dir, prefix] of [[primaryDir, "events"], [fallbackDir, "trace"]]) {
+  for (const [index, dir] of dirs.entries()) {
+    try {
+      if (!fs3.statSync(dir).isDirectory()) throw new Error("Expected trace directory");
+    } catch (error) {
+      if (error.code !== "ENOENT") incomplete = true;
+      continue;
+    }
+    const prefix = index ? "trace" : "events";
     for (const time of [now, now - day2]) {
       const date = new Date(time).toISOString().slice(0, 10);
       const file = path3.join(dir, prefix + "-" + date + ".jsonl");
@@ -263,12 +303,13 @@ function runtimeEvidence(host2, name, events, evidence) {
 function inspect(root, host2, evidence = recentHooks) {
   const adapter = Object.hasOwn(adapters, host2) && adapters[host2];
   if (!adapter) return { host: host2, status: "unsupported" };
-  const read2 = (file) => JSON.parse(fs3.readFileSync(path3.join(root, file), "utf8"));
+  const read2 = (file) => JSON.parse(fs3.readFileSync(safePath(root, file.replaceAll("\\", "/")), "utf8"));
   try {
-    const { name, version } = read2(`${adapter[0]}/plugin.json`);
-    const hooks = fs3.existsSync(path3.join(root, adapter[1])) ? read2(adapter[1]) : {};
+    const { name, version, hooks: hookFile, cli } = read2(`${adapter[0]}/plugin.json`);
+    const hooks = hookFile !== void 0 || fs3.existsSync(path3.join(root, adapter[1])) ? read2(hookFile ?? adapter[1]) : {};
     const events = [...new Set(Object.values(hooks).flatMap((group) => Object.keys(group)))];
-    const missing = [...JSON.stringify(hooks).matchAll(/bin\/[\w-]+\.mjs/g)].map((match) => match[0]).filter((file) => !fs3.existsSync(path3.join(root, file)));
+    const references = JSON.stringify([hooks, cli]).replaceAll("\\\\", "/").match(/\bbin\/[\w.-]+\.mjs\b/gu);
+    const missing = [...new Set(references)].filter((file) => !fs3.existsSync(path3.join(root, file)));
     const prompt = host2 === "antigravity" ? "PreInvocation" : "UserPromptSubmit";
     const required = {
       "craft-datasec": ["PreToolUse", "PostToolUse", prompt, "PostToolUseFailure"],
@@ -279,7 +320,9 @@ function inspect(root, host2, evidence = recentHooks) {
     const binaries = fs3.readdirSync(path3.join(root, "bin")).filter((file) => file.endsWith(".mjs"));
     const inaccessible = binaries.filter((file) => {
       try {
-        fs3.accessSync(path3.join(root, "bin", file), fs3.constants.R_OK | fs3.constants.X_OK);
+        const target = path3.join(root, "bin", file);
+        if (!fs3.statSync(target).isFile()) return true;
+        fs3.accessSync(target, fs3.constants.R_OK | fs3.constants.X_OK);
         return false;
       } catch {
         return true;

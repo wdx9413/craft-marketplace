@@ -24,7 +24,7 @@ test('shipped packages resolve team roles, route privately and distinguish probe
   const cwd = path.join(home, 'repository');
   fs.mkdirSync(cwd);
   t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 }));
-  const env = { HOME: home, XDG_STATE_HOME: home, PATH: process.env.PATH };
+  const env = { HOME: home, USERPROFILE: home, XDG_STATE_HOME: home, PATH: process.env.PATH, CRAFT_DATA_DIR: path.join(home, 'data') };
   const plugins = path.resolve(import.meta.dirname, '../plugins');
   const run = (plugin, name, data, ...args) => {
     const input = JSON.stringify(data);
@@ -63,7 +63,7 @@ test('shipped packages resolve team roles, route privately and distinguish probe
   env.CODEX_THREAD_ID = event.session_id;
   env.SC_TASK_ID = 'checkout';
   env.SC_SESSION_ID = event.session_id;
-  env.CRAFT_TRACE_DIR = path.join(cwd, '.craft/tmp/events');
+  env.CRAFT_TRACE_DIR = path.join(home, 'events');
   const delivery = (...args) => run(sc, 'craft-delivery.mjs', {}, ...args, '--json');
   assert.equal(delivery('session').status, 'unknown');
   run('craft-datasec', 'hook.mjs', { ...event, cwd }, 'codex', 'UserPromptSubmit');
@@ -97,11 +97,12 @@ test('marketplace includes the adaptive delivery guides', () => {
 });
 
 test('approved delivery identifies affected tests and reuses unchanged evidence', (t) => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'adaptive-delivery-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'adaptive-delivery-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const env = {
     PATH: process.env.PATH,
     HOME: path.join(root, '.craft', 'home'),
+    USERPROFILE: path.join(root, '.craft', 'home'),
     SC_TASK_ID: 'orders',
     SC_SESSION_ID: 'dev',
   };

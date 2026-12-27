@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 // craft-super-code/scripts/init-policy.mjs
-import fs2 from "node:fs";
-import path2 from "node:path";
+import fs3 from "node:fs";
+import path3 from "node:path";
 
 // craft-super-code/scripts/detect-stack.mjs
 import fs from "node:fs";
@@ -469,6 +469,27 @@ if (invokedDirectly) {
   }
 }
 
+// craft-super-code/scripts/lib/project-policy.mjs
+import fs2 from "node:fs";
+import path2 from "node:path";
+import { createHash } from "node:crypto";
+var coverageRisks = {
+  critical: { lineThreshold: 100, branchThreshold: 100 },
+  high: { lineThreshold: 95, branchThreshold: 90 },
+  normal: { lineThreshold: 90, branchThreshold: 85 },
+  low: { lineThreshold: 85, branchThreshold: 75 }
+};
+var defaultTestStrategy = Object.freeze({
+  maxRepairRounds: 2,
+  maxRepairTokens: null,
+  smallChangeLines: 20,
+  smallChangeBranches: 5,
+  requireBehaviorAssertions: true,
+  mutationTesting: "high-risk",
+  detectRedundantTests: true,
+  protectProductionCode: true
+});
+
 // craft-super-code/scripts/init-policy.mjs
 var UsageError2 = class extends Error {
 };
@@ -484,6 +505,7 @@ Options:
   --path FILE      Explicit policy path (overrides --dir)
   --detect         Read the project's manifests and fill checks.* from its own
                    declared commands (read-only; no package manager is run)
+  --coverage-risk critical|high|normal|low   Set risk tier (default normal, 90% lines / 85% branches)
   --force          Overwrite an existing policy.json
   --dry-run        Print the policy without writing it
   --json           Emit machine-readable JSON on stdout
@@ -511,6 +533,10 @@ function parseArgs2(argv) {
       case "--path":
         args.path = argv[++i];
         if (!args.path) throw new UsageError2("--path requires a value");
+        break;
+      case "--coverage-risk":
+        args.coverageRisk = argv[++i];
+        if (!Object.hasOwn(coverageRisks, args.coverageRisk)) throw new UsageError2("invalid --coverage-risk");
         break;
       case "--force":
         args.force = true;
@@ -567,7 +593,8 @@ function buildPolicy(detected) {
   return {
     version: 1,
     stack: stackOf(detected),
-    coverage: { lineThreshold: 100, branchThreshold: 100 },
+    coverage: { ...coverageRisks.normal },
+    testStrategy: defaultTestStrategy,
     git: { isolation: "auto", reuseActiveBranch: true },
     verify: { scope: "incremental", mavenDisableJacocoCheck: true },
     docs: {
@@ -619,10 +646,10 @@ function main2() {
     console.log(usage2());
     return;
   }
-  const policyPath = options.path ? path2.resolve(options.path) : path2.join(path2.resolve(options.dir), ".super-code", "policy.json");
+  const policyPath = options.path ? path3.resolve(options.path) : path3.join(path3.resolve(options.dir), ".super-code", "policy.json");
   let detected = null;
   if (options.detect) {
-    detected = detect(path2.resolve(options.dir));
+    detected = detect(path3.resolve(options.dir));
     if (!options.json) {
       console.error(
         `init-policy: detected ${detected.languages.join(", ") || "(no manifest)"}; test=${detected.commands.test || "(none)"}`
@@ -630,9 +657,10 @@ function main2() {
     }
   }
   const policy = buildPolicy(detected);
+  if (options.coverageRisk) policy.coverage = { risk: options.coverageRisk, paths: {} };
   const serialized = `${JSON.stringify(policy, null, 2)}
 `;
-  if (fs2.existsSync(policyPath) && !options.force) {
+  if (fs3.existsSync(policyPath) && !options.force) {
     console.error(`init-policy: refusing to overwrite existing policy: ${policyPath}`);
     console.error("Use --force to replace it, or --dry-run to inspect the template.");
     process.exit(1);
@@ -654,8 +682,8 @@ function main2() {
     return;
   }
   try {
-    fs2.mkdirSync(path2.dirname(policyPath), { recursive: true });
-    fs2.writeFileSync(policyPath, serialized, {
+    fs3.mkdirSync(path3.dirname(policyPath), { recursive: true });
+    fs3.writeFileSync(policyPath, serialized, {
       encoding: "utf8",
       flag: options.force ? "w" : "wx"
     });

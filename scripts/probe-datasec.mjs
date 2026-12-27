@@ -36,6 +36,7 @@ export function execute(command, args, home, url, timeout = 22000, launch = spaw
     TERM: 'xterm-256color',
     HOME: home,
     TMPDIR: home,
+    CRAFT_TRACE_DIR: path.join(home, '.craft-traces'),
     CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
     CODEX_HOME: path.join(home, '.codex'),
     ANTHROPIC_API_KEY: 'local-fixture',

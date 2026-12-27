@@ -13,10 +13,11 @@ node "<plugin_root>/bin/hook.mjs" check --staged
 node "<plugin_root>/bin/hook.mjs" check --file PATH
 node "<plugin_root>/bin/hook.mjs" protect --file PATH
 node "<plugin_root>/bin/hook.mjs" status [--root .]
+node "<plugin_root>/bin/hook.mjs" diagnose [HOST [EVENT]]   # synthetic capability check, host execution unverified
 node "<plugin_root>/bin/hook.mjs" pause [--minutes 30]   # auto-resumes after TTL
 node "<plugin_root>/bin/hook.mjs" resume
 ```
 - Built-in rules (`CRAFT_DATASEC_RULES`): `phone,email,identity,ipv4,bank,api_key,password,provider_key,jwt,private_key,chinese_name,service_400,landline,license_plate,us_ssn,iban,cn_address`.
-- Project custom declarative rules: place YAML-frontmatter Markdown rules in `.craft/datasec-rules.local.md` or `.craft/datasec-rules/*.md`.
+- After user approval of the datasec-custom-rules digest, load YAML-frontmatter Markdown rules from `.craft/datasec-rules.local.md` or `.craft/datasec-rules/*.md`.
 
 诊断与建议（按需）：`node ../../bin/craft-doctor.mjs all`；证据分析参考 `references/advice.md`（`node ../../bin/craft-datasec-advice.mjs`），不替代授权与验收。

@@ -1,4 +1,14 @@
-# Craft Marketplace 0.40.0
+# Craft Marketplace
+
+## 0.46.1 更新（2026-12-27）
+
+- [Super Code](plugins/craft-super-code/skills/craft-super-code/SKILL.md) 的增量覆盖率按行和分支分别核算。常规默认 90%/85%，低风险 85%/75%，高风险 95%/90%，关键风险 100%/100%。保留项目和 CI 下限。用 `craft-delivery budget --json` 查看补测预算和剩余缺口。
+- [Context](plugins/craft-context/skills/craft-context/SKILL.md) 可配置固定 Git 子目录、Obsidian、WebDAV 和腾讯文档。用 `craft-ctx sources doctor` 检查私有配置。个人草稿、公开、提交与推送分别确认。
+- Codebase 补充契约影响分析，Usage 统一三端缓存计量，Slim 支持分层压缩和回读。DataSec 默认仍只检查中国大陆手机号和邮箱。
+
+从 Git 市场更新后重开会话，并在 Codex 的 `/hooks` 核对变更。当前六个插件的版本与摘要以 `release.json` 的 `version` 和 `cli_plugins` 为准。`component_releases` 是独立组件的历史记录。
+
+## 交付流程
 
 [Super Code 交付流程与验收](plugins/craft-super-code/skills/craft-super-code/references/lifecycle.md)涵盖需求清单对照、分项交付、可配置的增量单测覆盖率、独立评审和 QA。受保护 CI 可另行校验修复前后的断言和双签名。
 
@@ -46,15 +56,13 @@ Super Code 支持带交接的「换个会话继续」。默认压缩三次后提
 
 ### 启用数据保护前的检查
 
-默认不因附件本身阻止请求，也不会自动解析图片、视频、PDF、Word 或压缩包。混合输入中的文本仍会检查。需要阻止未核验附件时显式设置 CRAFT_DATASEC_ATTACHMENTS=on。OCR、文档和媒体抽查只由显式文件检查命令触发。
+DataSec 默认只自动脱敏中国大陆手机号与邮箱，不阻断用户提示。Claude Code、Codex 在 PreToolUse 使用 `updatedInput`，Antigravity 使用 `overwrite`，均不授予执行权限。Claude Code 和 Codex 支持替换工具结果；Antigravity 仅改写参数。输入和失败事件不保证改写，`CRAFT_DATASEC_SCAN_FAILURES=on` 只在支持的事件上发不含原文的提醒。`CRAFT_DATASEC_ATTACHMENTS=on` 仅影响显式检查入口，不能代替宿主的附件拦截。
 
-运行 `node plugins/craft-datasec/bin/hook.mjs rules` 查看生效规则。CRAFT_DATASEC_RULES 可以追加指定规则，CRAFT_DATASEC_PROFILE=strict 可以启用凭据和其他扩展检查。项目自定义规则仍然有效。Context、Slim 和 Super Code 写入记忆、缓存或报告时继续使用各自的保护规则。
+用 `node plugins/craft-datasec/bin/hook.mjs rules` 查看生效规则。`CRAFT_DATASEC_RULES` 可追加指定规则，`CRAFT_DATASEC_PROFILE=strict` 可开启扩展规则。项目自定义规则需要按 `datasec-custom-rules` 内容摘要授权。Context、Slim 和 Super Code 写入记忆、缓存或报告时另有独立保护。
 
 Doctor 由 craft-common-base 统一维护，六个插件各自内置相同的诊断脚本。在市场根目录运行 `node plugins/craft-super-code/bin/craft-doctor.mjs codex plugins/craft-*` 可汇总检查六个插件。单独安装 DataSec 时仍可运行包内的 `node bin/craft-doctor.mjs codex`，其他宿主将参数改成 claude 或 antigravity。这个命令读取包内声明。Claude Code 和 Codex 的 runtime 会列出近 24 小时匹配的本地事件、未观察到的事件和下一步核对方法。请从实际项目目录运行诊断，任务期间沿用相同的 SC_TASK_ID。未提供任务标识时记录可能来自同名目录。手动调用也能留下记录。若 execution 或 trust 为 unknown，尚无法确认宿主会拦截。升级后应复查 Hook 内容和信任状态。
 
-在隔离环境使用本地测试端点，先用普通合成文本验证请求能到达，再使用可触发规则的合成输入，核对宿主明确拒绝且端点没有收到该输入。两次请求均未到达时不能判为成功。不要用真实敏感数据试验。任何一项未确认，都应暂停依赖这条路径传递敏感内容。
-
-本轮默认安装测试中，Claude 拦截了合成手机号和邮箱，普通文本与非联系方式样本通过。Codex 的本机测试端点收到了这四类样本。Codex 用户需在 /hooks 审阅实际命令和信任状态，再独立复验。本轮按范围暂不验收 Antigravity。Claude 不能保证替换失败输出，另两端缺少独立的 PostToolUseFailure 事件。
+建议在隔离环境用合成数据验证：先确认普通工具参数正常送达，再核对含手机号或邮箱的参数已改写、原值未送达，而且审批仍由宿主处理。不要用真实敏感数据测试。没有真实宿主和接收端两侧证据时，结论仅是本地回放通过，不是线上拦截已生效。
 
 同一任务在各命令中使用相同的 SC_TASK_ID。先通过 craft-ctx search 查找候选，实际使用时执行 use。专项验证传入 craft-verify --ctx-use-id，随后用 feedback --from-verify --task 结算。通用验证不自动给召回内容加分。团队或全局晋升须确认共享范围。三端事件回放不代表用户环境已加载插件。
 
@@ -62,7 +70,7 @@ Doctor 由 craft-common-base 统一维护，六个插件各自内置相同的诊
 
 ## 构建、验证与回退
 
-在市场仓库中执行。先检查来源，确认后才用 --apply 同步。验证失败时保留上次可用包。升级前备份项目和个人 Context，先在副本试迁移。回退前保留新增事件和遗忘标记，不要恢复用户已要求遗忘的内容。
+在市场仓库中执行。先检查来源，确认后才用 --apply 同步。三宿主及各插件版本必须一致；默认拒绝降版与同版本不同内容。确需同版本重建或回退，应另获授权后分别使用 `--allow-same-version`、`--allow-downgrade`。验证失败时保留上次可用包。升级前备份项目和个人 Context，先在副本试迁移。回退前保留新增事件和遗忘标记，不要恢复用户已要求遗忘的内容。
 
 ```sh
 node scripts/sync-from-capability.mjs ../craft-capability/dist/plugins

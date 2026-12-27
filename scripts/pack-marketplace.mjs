@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, resolve, sep } from "node:path";
 import { deflateRawSync } from "node:zlib";
@@ -18,18 +18,24 @@ if (!/^\d+\.\d+\.\d+$/u.test(String(version))) throw new Error("release.json ver
 const packages = resolve(root, "dist", "packages");
 mkdirSync(packages, { recursive: true });
 const archive = join(packages, `craft-marketplace-${version}.zip`);
-rmSync(archive, { force: true });
 
 const included = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" })
-  .split("\0").filter(Boolean).filter((path) => !path.startsWith("dist/packages/"))
+  .split("\0").filter(Boolean).filter((path) => !path.startsWith("dist/"))
   // A sync can remove a tracked payload; do not fail the release zip because
   // the index still names a file that is no longer on disk.
   .filter((path) => existsSync(join(root, path)));
-// Include newly generated entry points before the release is staged.
+// Include all generated resources, including unstaged compilers, analyzers and command assets.
 for (const name of release.components) {
-  for (const file of ['craft-doctor.mjs', 'craft-tools.mjs', 'detect-stack.mjs', 'init-policy.mjs']) {
-    const rel = `plugins/${name}/bin/${file}`;
-    if (existsSync(join(root, rel))) included.push(rel);
+  if (!/^craft-[a-z-]+$/u.test(name)) throw Error('Invalid component name');
+  const dir = join(root, 'plugins', name);
+  const expected = release.cli_plugins?.[name]?.payload_digest;
+  if (!expected && release.delivery_mode !== 'tri-host-cli-plugins') continue;
+  if (!expected || !existsSync(dir)) throw Error(`Invalid plugin payload: ${name}`);
+  const { payloadInfo, validatePluginSource } = await import('./sync-from-capability.mjs');
+  const issues = validatePluginSource(dir, name);
+  if (issues.length || payloadInfo(dir).payload_digest !== expected) throw Error(`Invalid plugin payload: ${name}`);
+  for (const path of readdirSync(dir, { recursive: true })) {
+    if (lstatSync(join(dir, path)).isFile()) included.push(`plugins/${name}/${path.split(sep).join('/')}`);
   }
 }
 const extra = ['docs/v035.md', 'catalog/host-priority.json', 'catalog/recommended-plugins.json',
@@ -113,7 +119,13 @@ function writeZip(target, base, files) {
   end.writeUInt32LE(directorySize, 12);
   end.writeUInt32LE(offset, 16);
   end.writeUInt16LE(0, 20);
-  writeFileSync(target, Buffer.concat([...localParts, ...centralParts, end]));
+  const tmp = `${target}.${crypto.randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, Buffer.concat([...localParts, ...centralParts, end]), { flag: 'wx', flush: true });
+    renameSync(tmp, target);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }
 
 function crc32(buffer) {

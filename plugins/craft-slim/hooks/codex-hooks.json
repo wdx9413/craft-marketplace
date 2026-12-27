@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/bin/craft-slim-hook.mjs\"",
+            "command": "node \"${PLUGIN_ROOT}/bin/craft-slim-hook.mjs\" --host codex",
             "timeout": 5
           }
         ]

@@ -32,7 +32,10 @@ var EXTENDED_RULES = [
   { name: "password", pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: "i", group: 1 },
   { name: "provider_key", pattern: String.raw`\b(?:sk-[\w-]{24,}|gh[pousr]_[\w]{30,}|AKIA[A-Z0-9]{16})\b` },
   { name: "jwt", pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}` },
-  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
+  // A private key block cannot contain another BEGIN marker. The negative lookahead stops
+  // each attempt at the next BEGIN and the body is capped, so repeated BEGIN markers without
+  // an END stay linear instead of backtracking quadratically over the whole text.
+  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S]){0,131072}?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
   { name: "chinese_name", pattern: String.raw`姓名["'\s:：]+([\p{Script=Han}]{2,4})`, flags: "u", group: 1, enabled: false },
   { name: "service_400", pattern: String.raw`(?<!\d)400[ -]?\d{3}[ -]?\d{4}(?!\d)`, enabled: false },
   { name: "landline", pattern: String.raw`(?<!\d)0(?:10|2\d|[3-9]\d{2})[ -]?\d{7,8}(?!\d)`, enabled: false },
@@ -108,8 +111,11 @@ var Sanitizer = class {
     }
     matches.sort((a, b) => a.start - b.start || b.end - a.end);
     let end = 0, result = "";
+    let protectedIndex = 0;
     for (const match of matches) {
-      if (match.start < end || protectedRanges.some(([start, stop]) => match.start < stop && match.end > start)) continue;
+      if (match.start < end) continue;
+      while (protectedIndex < protectedRanges.length && protectedRanges[protectedIndex][1] <= match.start) protectedIndex += 1;
+      if (protectedIndex < protectedRanges.length && match.end > protectedRanges[protectedIndex][0]) continue;
       const value = text.slice(match.start, match.end);
       const candidate = subject.slice(match.start, match.end);
       if (match.name === "email" && !/^[^@]+@[^@]+$/.test(candidate)) throw new Error("Invalid email rule match");
@@ -150,49 +156,253 @@ var Sanitizer = class {
   }
 };
 
+// craft-datasec/structured.ts
+function containsRedaction(text) {
+  return /\[CRAFT_|\[REDACTED\]|[a-z0-9]\*@[a-z0-9.-]+\.[a-z]{2,}/iu.test(text);
+}
+
 // craft-datasec/custom-rules.ts
+import fs2 from "node:fs";
+import path2 from "node:path";
+import { createHash } from "node:crypto";
+
+// shared/trust.mjs
+import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { parseArgs } from "node:util";
+var TRUST_SCHEMA = "craft.trust.v1";
+function resolveDataRoot(options = {}) {
+  const root = options.dataDir || process.env.CRAFT_DATA_DIR;
+  return path.resolve(root || path.join(options.homeDir || os.homedir(), ".craft_data"));
+}
+function trustStorePath(options = {}) {
+  return path.join(resolveDataRoot(options), "global", "trust.json");
+}
+function normalizeKind(kind) {
+  const value = String(kind || "").trim().toLowerCase();
+  if (!TRUST_KINDS.includes(value)) throw new Error(`Invalid trust kind. Choose ${TRUST_KINDS.join(", ")}`);
+  return value;
+}
+function canonicalRoot(root) {
+  const abs = path.resolve(root || process.cwd());
+  try {
+    return fs.realpathSync.native ? fs.realpathSync.native(abs) : fs.realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+function readTrustStore(options = {}) {
+  const file = options.file || trustStorePath(options);
+  try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile() || fs.lstatSync(path.dirname(file)).isSymbolicLink()) return { schema: TRUST_SCHEMA, entries: {}, grants: {} };
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!parsed || typeof parsed !== "object" || parsed.schema !== TRUST_SCHEMA) {
+      return { schema: TRUST_SCHEMA, entries: {}, grants: {} };
+    }
+    return {
+      schema: TRUST_SCHEMA,
+      entries: parsed.entries && typeof parsed.entries === "object" ? parsed.entries : {},
+      grants: parsed.grants && typeof parsed.grants === "object" ? parsed.grants : {}
+    };
+  } catch {
+    return { schema: TRUST_SCHEMA, entries: {}, grants: {} };
+  }
+}
+function makeTrustKey(kind, root, digest) {
+  return `${normalizeKind(kind)}|${canonicalRoot(root)}|${digest}`;
+}
+function isTrusted(kind, root, digest, options = {}) {
+  if (!digest) return { trusted: false, reason: "missing_digest" };
+  const store = readTrustStore(options);
+  const key = makeTrustKey(kind, root, digest);
+  const entry = store.entries[key];
+  if (!entry || entry.digest !== digest || entry.root !== canonicalRoot(root) || entry.kind !== normalizeKind(kind)) {
+    return { trusted: false, reason: "not_trusted", key };
+  }
+  return { trusted: true, reason: "trusted_digest", key, entry };
+}
+var TRUST_KINDS = Object.freeze([
+  "lsp",
+  "craft-config",
+  "verify-commands",
+  "review-endpoint",
+  "quality-gate",
+  "datasec-custom-rules"
+]);
+
+// craft-datasec/custom-rules.ts
 var RULE_NAME_RE = /^[a-z][a-z0-9_]{0,31}$/u;
 var DEFAULT_PAUSE_TTL_MS = 30 * 60 * 1e3;
+var TRUST_KIND = "datasec-custom-rules";
+var FLAGS_RE = /^[iu]{1,2}$/u;
+var MAX_RULE_FILE_BYTES = 64 * 1024;
+var MAX_RULE_FILES = 32;
+var MAX_CUSTOM_RULES = 50;
+var MAX_PATTERN_CHARS = 1024;
 function isRegularNonSymlink(filePath) {
+  return regularFile(filePath) !== void 0;
+}
+function regularFile(filePath) {
   try {
-    const stat = fs.lstatSync(filePath);
-    return stat.isFile() && !stat.isSymbolicLink();
+    const stat = fs2.lstatSync(filePath);
+    return stat.isFile() && !stat.isSymbolicLink() ? stat : void 0;
   } catch {
-    return false;
+    return void 0;
   }
 }
 function isRegularDir(dirPath) {
   try {
-    const stat = fs.lstatSync(dirPath);
+    const stat = fs2.lstatSync(dirPath);
     return stat.isDirectory() && !stat.isSymbolicLink();
   } catch {
     return false;
   }
 }
-function loadCustomDatasecRules(repoRoot) {
-  if (!repoRoot) return [];
-  const craftDir = path.join(repoRoot, ".craft");
-  if (!isRegularDir(craftDir)) return [];
-  const files = [];
-  for (const name of ["datasec-rules.local.md", "datasec-rules.md"]) {
-    const f = path.join(craftDir, name);
-    if (isRegularNonSymlink(f)) files.push(f);
-  }
-  const rulesDir = path.join(craftDir, "datasec-rules");
-  if (isRegularDir(rulesDir)) {
-    for (const entry of fs.readdirSync(rulesDir).sort()) {
-      if (!entry.endsWith(".md")) continue;
-      const f = path.join(rulesDir, entry);
-      if (isRegularNonSymlink(f)) files.push(f);
+function isSafeCustomPattern(pattern) {
+  if (typeof pattern !== "string" || !pattern || pattern.length > MAX_PATTERN_CHARS) return false;
+  const groups = [];
+  let lastGroupVariable = false;
+  let closedGroup = false;
+  let afterQuantifier = false;
+  let i = 0;
+  while (i < pattern.length) {
+    const ch = pattern[i];
+    if (ch === "\\") {
+      if (i + 1 >= pattern.length) return false;
+      i += 2;
+      closedGroup = false;
+      afterQuantifier = false;
+      continue;
     }
+    if (ch === "[") {
+      let j = i + 1;
+      if (pattern[j] === "^") j += 1;
+      while (j < pattern.length && pattern[j] !== "]") {
+        if (pattern[j] === "\\") j += 1;
+        j += 1;
+      }
+      if (j >= pattern.length) return false;
+      i = j + 1;
+      closedGroup = false;
+      afterQuantifier = false;
+      continue;
+    }
+    if (ch === "(") {
+      groups.push(false);
+      i += 1;
+      if (pattern[i] === "?") {
+        i += 1;
+        if (pattern[i] === "<") {
+          i += 1;
+          if (pattern[i] === "=" || pattern[i] === "!") i += 1;
+          else {
+            while (i < pattern.length && pattern[i] !== ">") i += 1;
+            if (i < pattern.length) i += 1;
+          }
+        } else if (pattern[i] === ":" || pattern[i] === "=" || pattern[i] === "!") {
+          i += 1;
+        } else {
+          while (i < pattern.length && /[a-z-]/u.test(pattern[i])) i += 1;
+          if (pattern[i] === ":") i += 1;
+        }
+      }
+      closedGroup = false;
+      afterQuantifier = false;
+      continue;
+    }
+    if (ch === ")") {
+      const inner = groups.pop();
+      if (inner !== void 0 && inner && groups.length > 0) groups[groups.length - 1] = true;
+      lastGroupVariable = inner === true;
+      closedGroup = inner !== void 0;
+      afterQuantifier = false;
+      i += 1;
+      continue;
+    }
+    if (ch === "?" && afterQuantifier) {
+      afterQuantifier = false;
+      i += 1;
+      continue;
+    }
+    if (ch === "*" || ch === "+" || ch === "?" || ch === "{") {
+      let min = 0;
+      let max = Infinity;
+      let length = 0;
+      let variable = true;
+      if (ch === "*" || ch === "+") {
+        length = 1;
+      } else if (ch === "?") {
+        max = 1;
+        length = 1;
+      } else {
+        const m = /^\{(\d+)(?:,(\d*))?\}/u.exec(pattern.slice(i));
+        if (!m) {
+          closedGroup = false;
+          afterQuantifier = false;
+          i += 1;
+          continue;
+        }
+        min = Number(m[1]);
+        if (m[2] === void 0) {
+          max = min;
+          variable = false;
+        } else if (m[2] === "") {
+          max = Infinity;
+        } else {
+          max = Number(m[2]);
+          variable = max !== min;
+        }
+        length = m[0].length;
+      }
+      if (min > 1e6 || Number.isFinite(max) && max > 1e7) return false;
+      if (closedGroup && lastGroupVariable && max > 1) return false;
+      if (variable && groups.length > 0) groups[groups.length - 1] = true;
+      closedGroup = false;
+      afterQuantifier = true;
+      i += length;
+      continue;
+    }
+    closedGroup = false;
+    afterQuantifier = false;
+    i += 1;
   }
+  return true;
+}
+var statusCache = /* @__PURE__ */ new Map();
+function cacheKey(repoRoot) {
+  return repoRoot ? path2.resolve(repoRoot) : "";
+}
+function rememberStatus(repoRoot, status) {
+  const key = cacheKey(repoRoot);
+  if (!statusCache.has(key) && statusCache.size >= 256) {
+    const oldest = statusCache.keys().next().value;
+    if (oldest !== void 0) statusCache.delete(oldest);
+  }
+  statusCache.set(key, status);
+  return status;
+}
+function trustHint(digest) {
+  return `\u9879\u76EE\u81EA\u5B9A\u4E49\u89C4\u5219\u672A\u83B7\u6388\u6743\uFF0C\u672A\u52A0\u8F7D\u3002\u8BF7\u7528\u6237\u6838\u5BF9\u89C4\u5219\u540E\u5728\u9879\u76EE\u6839\u76EE\u5F55\u6267\u884C node "<\u63D2\u4EF6\u76EE\u5F55>/bin/craft-trust.mjs" trust --kind ${TRUST_KIND} --digest ${digest} --root .`;
+}
+function parseCustomRules(contents) {
   const rules = [];
-  for (const file of files) {
-    const raw = fs.readFileSync(file, "utf8");
+  let rejectedRules = 0;
+  let truncated = false;
+  for (const content of contents) {
+    if (rules.length >= MAX_CUSTOM_RULES) {
+      truncated = true;
+      break;
+    }
+    const raw = content.toString("utf8");
     const blocks = raw.split(/\n(?=---\s*\n\s*name\s*:)/u);
     for (const block of blocks) {
+      if (rules.length >= MAX_CUSTOM_RULES) {
+        truncated = true;
+        break;
+      }
       const m = /^---\s*\n([\s\S]*?)\n---/u.exec(block.trim());
       if (!m) continue;
       const fm = m[1];
@@ -203,31 +413,206 @@ function loadCustomDatasecRules(repoRoot) {
       if (field("enabled").toLowerCase() === "false") continue;
       const rawName = field("name").toLowerCase().replace(/[^a-z0-9_]/gu, "_");
       const pattern = field("pattern");
-      if (!RULE_NAME_RE.test(rawName) || !pattern) continue;
-      const flags = field("flags") || void 0;
+      if (!RULE_NAME_RE.test(rawName) || !pattern || DEFAULT_RULES.some((rule) => rule.name === rawName)) {
+        rejectedRules += 1;
+        continue;
+      }
+      const rawFlags = field("flags");
+      let flags;
+      if (rawFlags) {
+        if (!FLAGS_RE.test(rawFlags) || new Set(rawFlags).size !== rawFlags.length) {
+          rejectedRules += 1;
+          continue;
+        }
+        flags = [...rawFlags].sort().join("");
+      }
+      if (pattern.length > MAX_PATTERN_CHARS || !isSafeCustomPattern(pattern)) {
+        rejectedRules += 1;
+        continue;
+      }
       try {
         new RegExp(pattern, flags);
       } catch {
+        rejectedRules += 1;
         continue;
       }
       rules.push({ name: rawName, pattern, flags, enabled: true });
     }
   }
-  return rules;
+  return { rules, rejectedRules, truncated };
+}
+function evaluateCustomRules(repoRoot, options = {}) {
+  if (!repoRoot) {
+    return {
+      status: rememberStatus(void 0, {
+        state: "none",
+        trusted: true,
+        count: 0,
+        digest: "",
+        reason: "no_repo_root",
+        files: [],
+        skippedFiles: 0,
+        rejectedRules: 0,
+        truncated: false
+      }),
+      rules: []
+    };
+  }
+  const root = path2.resolve(repoRoot);
+  const craftDir = path2.join(root, ".craft");
+  if (!isRegularDir(craftDir)) {
+    return {
+      status: rememberStatus(root, {
+        state: "none",
+        trusted: true,
+        count: 0,
+        digest: "",
+        reason: "no_custom_rules",
+        files: [],
+        skippedFiles: 0,
+        rejectedRules: 0,
+        truncated: false
+      }),
+      rules: []
+    };
+  }
+  const candidates = [];
+  for (const name of ["datasec-rules.local.md", "datasec-rules.md"]) {
+    const f = path2.join(craftDir, name);
+    if (isRegularNonSymlink(f)) candidates.push(f);
+  }
+  const rulesDir = path2.join(craftDir, "datasec-rules");
+  if (isRegularDir(rulesDir)) {
+    try {
+      for (const entry of fs2.readdirSync(rulesDir).sort()) {
+        if (!entry.endsWith(".md")) continue;
+        const f = path2.join(rulesDir, entry);
+        if (isRegularNonSymlink(f)) candidates.push(f);
+      }
+    } catch {
+    }
+  }
+  let skippedFiles = 0;
+  const files = [];
+  for (const file of candidates) {
+    const stat = regularFile(file);
+    if (!stat || stat.size > MAX_RULE_FILE_BYTES || files.length >= MAX_RULE_FILES) {
+      skippedFiles += 1;
+      continue;
+    }
+    files.push(file);
+  }
+  const displayFiles = files.map((file) => path2.relative(root, file).replace(/\\/gu, "/"));
+  if (!files.length) {
+    return {
+      status: rememberStatus(root, {
+        state: "none",
+        trusted: true,
+        count: 0,
+        digest: "",
+        reason: "no_custom_rules",
+        files: [],
+        skippedFiles,
+        rejectedRules: 0,
+        truncated: false
+      }),
+      rules: []
+    };
+  }
+  const snapshot = /* @__PURE__ */ new Map();
+  const hash = createHash("sha256");
+  let remaining = MAX_RULE_FILE_BYTES;
+  try {
+    for (const file of [...files].sort()) {
+      const fd = fs2.openSync(file, fs2.constants.O_RDONLY | fs2.constants.O_NOFOLLOW);
+      try {
+        const stat = fs2.fstatSync(fd);
+        if (!stat.isFile()) throw new Error("Not a regular file");
+        remaining -= stat.size;
+        if (remaining < 0) break;
+        const bytes = Buffer.alloc(stat.size);
+        if (fs2.readSync(fd, bytes) !== bytes.length) throw new Error("Incomplete rule file");
+        snapshot.set(file, bytes);
+        hash.update(file.replace(/\\/gu, "/")).update("\0").update(bytes).update("\0");
+      } finally {
+        fs2.closeSync(fd);
+      }
+    }
+  } catch {
+  }
+  if (snapshot.size !== files.length) {
+    return {
+      status: rememberStatus(root, {
+        state: "rejected",
+        trusted: false,
+        count: 0,
+        digest: "",
+        reason: remaining < 0 ? "total_size_exceeded" : "rule_read_failed",
+        files: displayFiles,
+        skippedFiles: skippedFiles + files.length,
+        rejectedRules: 0,
+        truncated: false
+      }),
+      rules: []
+    };
+  }
+  const digest = "sha256:" + hash.digest("hex");
+  let verdict;
+  try {
+    verdict = isTrusted(TRUST_KIND, root, digest, { dataDir: options.dataDir });
+  } catch {
+    verdict = { trusted: false, reason: "trust_check_failed" };
+  }
+  if (!verdict.trusted) {
+    return {
+      status: rememberStatus(root, {
+        state: "untrusted",
+        trusted: false,
+        count: 0,
+        digest,
+        reason: verdict.reason || "not_trusted",
+        files: displayFiles,
+        skippedFiles,
+        rejectedRules: 0,
+        truncated: false,
+        hint: trustHint(digest)
+      }),
+      rules: []
+    };
+  }
+  const { rules, rejectedRules, truncated } = parseCustomRules(files.map((file) => snapshot.get(file)));
+  const state = rules.length > 0 ? "active" : rejectedRules > 0 ? "rejected" : "empty";
+  return {
+    status: rememberStatus(root, {
+      state,
+      trusted: true,
+      count: rules.length,
+      digest,
+      reason: verdict.reason || "trusted_digest",
+      files: displayFiles,
+      skippedFiles,
+      rejectedRules,
+      truncated
+    }),
+    rules
+  };
+}
+function loadCustomDatasecRules(repoRoot, options = {}) {
+  return evaluateCustomRules(repoRoot, options).rules;
 }
 function resolveActiveRules(repoRoot, env = process.env) {
   const requested = [env.CRAFT_DATASEC_RULES, env.CRAFT_DATASEC_PROFILE === "strict" ? "identity,bank" : ""].filter(Boolean);
   const disabled = new Set(env.CRAFT_DATASEC_DISABLED_RULES?.split(",").map((s) => s.trim()));
   const base = enabledBuiltinRules(requested.join(",") || void 0, env.CRAFT_DATASEC_PROFILE === "strict").map((rule) => disabled.has(rule.name) ? { ...rule, enabled: false } : rule);
-  const custom = loadCustomDatasecRules(repoRoot);
+  const custom = loadCustomDatasecRules(repoRoot, { dataDir: env.CRAFT_DATA_DIR });
   return custom.length > 0 ? [...base, ...custom] : base;
 }
 
 // craft-slim/hook.mjs
-import fs2 from "node:fs";
-import path2 from "node:path";
+import fs3 from "node:fs";
+import path3 from "node:path";
 import { fileURLToPath } from "node:url";
-var UNSAFE_SHELL_RE = /[|><;`\n\r]|\$\(|&&|\|\|/u;
+var UNSAFE_SHELL_RE = /[|><;`&\n\r]|\$\(/u;
 var SAFE_CD_DIR_RE = /^[A-Za-z0-9._/@ -]+$/u;
 var PATH_TRAVERSAL_RE = /(?:^|\/)\.\.(?:\/|$)/u;
 var SENSITIVE_CMD_RE = /\b(?:secret|secrets|token|tokens|password|passwd|pwd|credential|credentials|apikey|api[_-]?key|private[_-]?key|dotenv|env)\b|(?:^|[\s/'"=])\.env(?:\b|\.)/iu;
@@ -375,7 +760,7 @@ function detectSingleCommandHint(cmd) {
 function isSensitiveCommand(command) {
   const cmd = String(command || "").trim();
   if (!cmd) return false;
-  if (SENSITIVE_CMD_RE.test(cmd) || /^(?:kubectl|docker)\s+logs\b/u.test(cmd)) return true;
+  if (SENSITIVE_CMD_RE.test(cmd.replaceAll("_", "-")) || /^(?:kubectl|docker)\b.*\blogs\b/u.test(cmd) || /[$%]/u.test(cmd)) return true;
   if (/^kubectl\b.*\b(?:get|describe)\s+(?:secrets?|cm|configmaps?)\b/iu.test(cmd)) return true;
   if (/^docker\s+inspect\b/iu.test(cmd)) {
     return !SAFE_DOCKER_INSPECT_FORMAT_RE.test(cmd);
@@ -395,7 +780,7 @@ function analyzeSlimCommand(command) {
     cdPrefix: split.cdPrefix,
     innerCommand: split.innerCommand,
     hint,
-    noSave: isSensitiveCommand(split.innerCommand)
+    noSave: isSensitiveCommand(split.innerCommand) || Boolean(split.cdPrefix && isSensitiveCommand(split.cdPrefix))
   };
 }
 function detectCommandHint(command) {
@@ -403,18 +788,30 @@ function detectCommandHint(command) {
 }
 function resolveSlimBin(options = {}) {
   if (options.slimBin) return options.slimBin;
-  const here = options.baseDir || path2.dirname(fileURLToPath(import.meta.url));
-  const sibling = path2.join(here, "craft-slim.mjs");
-  return fs2.existsSync(sibling) ? sibling : path2.join(here, "slim.mjs");
+  const here = options.baseDir || path3.dirname(fileURLToPath(import.meta.url));
+  const sibling = path3.join(here, "craft-slim.mjs");
+  return fs3.existsSync(sibling) ? sibling : path3.join(here, "slim.mjs");
 }
 function decideSlimHook(payload, options = {}) {
   const env = options.env || process.env;
   if (String(env.CRAFT_SLIM || "").trim().toLowerCase() === "off") return {};
   if (payload?.decision || payload?.overwrite || payload?.hookSpecificOutput?.permissionDecision || payload?.hookSpecificOutput?.updatedInput || payload?.updatedInput) return {};
   if (env.CRAFT_DATASEC_BLOCK_SHELL === "1" || env.CRAFT_SHELL_REWRITER !== void 0 && env.CRAFT_SHELL_REWRITER !== "craft-slim") return {};
+  const event = payload?.hook_event_name ?? payload?.hookEventName;
+  const tool = payload?.toolCall?.name ?? payload?.tool_name;
+  if (event && event !== "PreToolUse") return {};
+  if (tool && !/^(?:Bash|exec_command|shell|shell_command|run_command)$/u.test(tool)) return {};
   const isAntigravity = options.host === "antigravity" || Boolean(payload?.toolCall);
-  const cmdField = payload?.tool_input && typeof payload.tool_input.cmd === "string" ? "cmd" : "command";
-  const command = isAntigravity ? payload?.toolCall?.args?.CommandLine : payload?.tool_input?.[cmdField];
+  const toolInput = payload?.tool_input && typeof payload.tool_input === "object" && !Array.isArray(payload.tool_input) ? payload.tool_input : null;
+  const agCommand = payload?.toolCall?.args?.CommandLine;
+  let cmdField = null;
+  let command;
+  if (isAntigravity && typeof agCommand === "string") {
+    command = agCommand;
+  } else if (toolInput) {
+    cmdField = ["command", "cmd", "CommandLine"].find((key) => typeof toolInput[key] === "string") || null;
+    command = cmdField ? toolInput[cmdField] : void 0;
+  }
   if (typeof command !== "string") return {};
   const repoRoot = isAntigravity ? Array.isArray(payload?.workspacePaths) ? payload.workspacePaths[0] : void 0 : typeof payload?.cwd === "string" ? payload.cwd : void 0;
   let scanCount = 0;
@@ -422,16 +819,19 @@ function decideSlimHook(payload, options = {}) {
     const activeDatasecRules = resolveActiveRules(repoRoot, env);
     const combinedRules = [...activeDatasecRules, ...EXTENDED_RULES];
     const scan = new Sanitizer(combinedRules, () => "");
-    scan.text(command);
+    const args = isAntigravity ? payload.toolCall.args : toolInput;
+    if (containsRedaction(JSON.stringify(args))) return {};
+    scan.value(args);
     scanCount = scan.count;
   } catch {
     return {};
   }
-  if (scanCount || command.includes("[CRAFT_")) return {};
+  if (scanCount) return {};
   const analysis = analyzeSlimCommand(command);
   if (!analysis) return {};
   const slimBin = resolveSlimBin(options);
-  const noSaveFlag = analysis.noSave ? " --no-save" : "";
+  const saveRawOptIn = String(env.CRAFT_SLIM_SAVE_RAW ?? "").trim() === "1";
+  const noSaveFlag = analysis.noSave || !saveRawOptIn ? " --no-save" : "";
   const slimCmd = `node "${slimBin}" --hint ${analysis.hint}${noSaveFlag} -- ${analysis.innerCommand}`;
   const wrapped = analysis.cdPrefix ? `${analysis.cdPrefix} && ${slimCmd}` : slimCmd;
   if (isAntigravity) {
@@ -444,9 +844,8 @@ function decideSlimHook(payload, options = {}) {
   return {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
-      permissionDecision: "allow",
       updatedInput: {
-        ...payload.tool_input,
+        ...toolInput,
         [cmdField]: wrapped
       }
     }
@@ -470,7 +869,7 @@ async function runSlimHookCli({ host, stdin = process.stdin, stdout = process.st
   stdout.write(`${JSON.stringify(processRawSlimHook(raw, { host }))}
 `);
 }
-var invokedDirectly = Boolean(process.argv[1]) && fs2.existsSync(process.argv[1]) && fs2.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) && (path2.basename(process.argv[1]) === "craft-slim-hook.mjs" || path2.basename(process.argv[1]) === "hook.mjs");
+var invokedDirectly = Boolean(process.argv[1]) && fs3.existsSync(process.argv[1]) && fs3.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) && (path3.basename(process.argv[1]) === "craft-slim-hook.mjs" || path3.basename(process.argv[1]) === "hook.mjs");
 if (invokedDirectly) {
   const hostIdx = process.argv.indexOf("--host");
   const host = hostIdx >= 0 ? process.argv[hostIdx + 1] : void 0;

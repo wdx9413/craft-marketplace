@@ -19,35 +19,76 @@ const REQUIRED_MANIFESTS = [
   ".antigravity-plugin/plugin.json",
 ];
 
+const SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
+
 const FORBIDDEN_PATTERNS = [
   /(?:^|\/)test-[^/]+\.mjs$/u,
   /(?:^|\/)evals(?:\/|$)/u,
   /(?:^|\/)craft-eval(?:\/|$)/u,
   /(?:^|\/)docs\/design(?:\/|$)/u,
+  /(?:^|\/)tests?\//u,
+  /(?:^|\/)[^/]+\.(?:test|spec)\.[cm]?[jt]sx?$/iu,
+  /(?:^|\/)test-[^/]+\.ts$/u,
+  /(?:^|\/)\.super-code\/loop(?:\/|$)/u,
+  /(?:^|\/)\.craft\/tmp(?:\/|$)/u,
 ];
+
+function compareSemver(a, b) {
+  const parts = b.split('.');
+  for (const [i, value] of a.split('.').entries()) {
+    if (value !== parts[i]) return value.length - parts[i].length || (value < parts[i] ? -1 : 1);
+  }
+  return 0;
+}
 
 function walkFiles(dir, base = dir) {
   const out = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
+    if (entry.isSymbolicLink() || (!entry.isDirectory() && !entry.isFile())) throw Error(`Unsupported plugin entry: ${entry.name}`);
     if (entry.isDirectory()) out.push(...walkFiles(full, base));
     else if (entry.isFile()) out.push(path.relative(base, full).split(path.sep).join("/"));
   }
   return out;
 }
 
+export function payloadInfo(dir) {
+  const files = walkFiles(dir).sort();
+  const hash = createHash('sha256');
+  for (const rel of files) hash.update(rel).update('\0').update(fs.readFileSync(path.join(dir, rel)));
+  return { files: files.length, payload_digest: hash.digest('hex') };
+}
+
 export function validatePluginSource(pluginDir, name) {
   const errors = [];
+  if (!fs.lstatSync(pluginDir).isDirectory()) return [`${name}: expected a plugin directory`];
+  let files;
+  try { files = walkFiles(pluginDir); } catch (error) { return [`${name}: ${error.message}`]; }
+  const versions = {};
   for (const rel of REQUIRED_MANIFESTS) {
     const full = path.join(pluginDir, rel);
     if (!fs.existsSync(full)) {
       errors.push(`${name}: missing required manifest ${rel}`);
       continue;
     }
-    const parsed = JSON.parse(fs.readFileSync(full, "utf8"));
+    let parsed;
+    try { parsed = JSON.parse(fs.readFileSync(full, 'utf8')); } catch { return [`${name}: invalid manifest ${rel}`]; }
+    if (!parsed || typeof parsed !== 'object') return [`${name}: invalid manifest ${rel}`];
     if (parsed.name !== name) errors.push(`${name}: manifest ${rel} name mismatch (${parsed.name})`);
+    if (typeof parsed.version !== 'string' || !SEMVER_RE.test(parsed.version)) {
+      errors.push(`${name}: manifest ${rel} version is not a plain semver (${parsed.version})`);
+    }
+    versions[rel] = parsed.version;
   }
-  for (const rel of walkFiles(pluginDir)) {
+  const hostVersions = Object.values(versions);
+  if (hostVersions.length === REQUIRED_MANIFESTS.length && new Set(hostVersions).size > 1) {
+    errors.push(
+      `${name}: tri-host manifest versions disagree (claude=${versions[".claude-plugin/plugin.json"]}, codex=${versions[".codex-plugin/plugin.json"]}, antigravity=${versions[".antigravity-plugin/plugin.json"]})`
+    );
+  }
+  for (const rel of files) {
+    // This production CLI checks test quality. Keep the exclusion exact to the plugin and path.
+    if (name === 'craft-super-code' && rel === 'bin/test-quality-check.mjs') continue;
     if (FORBIDDEN_PATTERNS.some((re) => re.test(rel))) {
       errors.push(`${name}: forbidden test/eval/design artifact in payload: ${rel}`);
     }
@@ -60,6 +101,10 @@ export function syncFromCapability(sourcePluginsRoot, marketplaceRoot, options =
   const components = options.components ?? ["craft-codebase", "craft-super-code", "craft-context", "craft-datasec", "craft-slim", "craft-usage"];
   const errors = [];
   const synced = [];
+  const versions = new Set();
+  if (!Array.isArray(components) || !components.length || components.some(name => !/^craft-[a-z][a-z-]*$/u.test(name))) {
+    return { ok: false, errors: ['Invalid plugin selection'], synced, budget: null, warnings: [] };
+  }
 
   for (const name of components) {
     const src = path.join(sourcePluginsRoot, name);
@@ -67,15 +112,62 @@ export function syncFromCapability(sourcePluginsRoot, marketplaceRoot, options =
       errors.push(`missing built plugin in source: ${name}`);
       continue;
     }
-    errors.push(...validatePluginSource(src, name));
+    const issues = validatePluginSource(src, name);
+    errors.push(...issues);
+    if (!issues.length) versions.add(JSON.parse(fs.readFileSync(path.join(src, REQUIRED_MANIFESTS[0]), 'utf8')).version);
   }
+  if (versions.size > 1) errors.push('All plugins in a release must have the same version');
   if (errors.length > 0) {
-    return { ok: false, errors, synced, budget: null };
+    return { ok: false, errors, synced, budget: null, warnings: [] };
   }
 
   const budget = checkMarketplaceTokenBudget(sourcePluginsRoot, { plugins: components });
-  if (!budget.ok) return {ok:false,errors:["token budget exceeded or missing core plugins"],synced,budget};
+  if (!budget.ok) return {ok:false,errors:["token budget exceeded or missing core plugins"],synced,budget,warnings:[]};
+  const warnings = [];
   const destPluginsRoot = path.join(marketplaceRoot, "plugins");
+  const releasePath = path.join(marketplaceRoot, "release.json");
+  const existing = fs.existsSync(releasePath) ? JSON.parse(fs.readFileSync(releasePath, "utf8")) : null;
+  const [releaseVersion] = versions;
+  const invalid = reason => ({ ok: false, errors: [reason], synced, budget, warnings });
+  // Git releases refresh the tracked version marker without building an archive.
+  const dist = path.join(marketplaceRoot, 'dist');
+  const latest = path.join(dist, 'latest.txt');
+  const dir = fs.lstatSync(dist, { throwIfNoEntry: false });
+  if (dir && !dir.isDirectory()) return invalid('Invalid marketplace dist directory');
+  const marker = fs.lstatSync(latest, { throwIfNoEntry: false });
+  if (marker && (!marker.isFile() || marker.nlink !== 1)) return invalid('Invalid marketplace version marker');
+  if (fs.lstatSync(destPluginsRoot, { throwIfNoEntry: false })?.isSymbolicLink()) return invalid('Invalid marketplace plugins directory');
+  for (const name of components) {
+    const dest = path.join(destPluginsRoot, name);
+    if (fs.lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink()) return invalid(`Invalid plugin destination: ${name}`);
+    if (existing?.version === releaseVersion && !options.allowSameVersion) {
+      const current = existing.cli_plugins?.[name]?.payload_digest;
+      const next = payloadInfo(path.join(sourcePluginsRoot, name)).payload_digest;
+      if ((current && current !== next) || (fs.existsSync(dest) && payloadInfo(dest).payload_digest !== next)) {
+        return invalid(`${name}: changed bytes at the same version ${releaseVersion}; bump version or pass --allow-same-version explicitly`);
+      }
+    }
+  }
+  if (existing) {
+    if (existing.version !== undefined && (typeof existing.version !== 'string' || !SEMVER_RE.test(existing.version))) return invalid('Invalid release version');
+    if (existing.version !== undefined && compareSemver(releaseVersion, existing.version) < 0 && options.allowDowngrade !== true) {
+      return {
+        ok: false,
+        errors: [`Component version must not decrease: existing ${existing.version} > new ${releaseVersion} (pass allowDowngrade for explicit rollback)`],
+        synced,
+        budget,
+        warnings,
+      };
+    }
+    const ledger = existing.component_releases;
+    if (ledger && typeof ledger === "object" && releaseVersion) {
+      for (const [component, entry] of Object.entries(ledger)) {
+        if (entry && typeof entry === "object" && entry.version && entry.version !== releaseVersion) {
+          warnings.push(`component_releases.${component} version ${entry.version} differs from release version ${releaseVersion} (component ledger is owned by sync-component.mjs)`);
+        }
+      }
+    }
+  }
   if (apply) {
     fs.mkdirSync(destPluginsRoot, { recursive: true });
     for (const name of components) {
@@ -85,28 +177,15 @@ export function syncFromCapability(sourcePluginsRoot, marketplaceRoot, options =
       fs.cpSync(src, dst, { recursive: true });
       synced.push(name);
     }
-    const releasePath = path.join(marketplaceRoot, "release.json");
-    if (fs.existsSync(releasePath)) {
-      const existing = JSON.parse(fs.readFileSync(releasePath, "utf8"));
+    if (existing) {
       const allComponents = fs.readdirSync(destPluginsRoot, { withFileTypes: true })
         .filter((d) => d.isDirectory())
         .map((d) => d.name)
         .sort();
       const componentDigests = {};
       for (const name of allComponents) {
-        const files = walkFiles(path.join(destPluginsRoot, name)).sort();
-        const hash = createHash("sha256");
-        for (const rel of files) {
-          hash.update(rel);
-          hash.update("\0");
-          hash.update(fs.readFileSync(path.join(destPluginsRoot, name, rel)));
-        }
-        componentDigests[name] = { files: files.length, payload_digest: hash.digest("hex") };
+        componentDigests[name] = payloadInfo(path.join(destPluginsRoot, name));
       }
-      const firstManifestPath = path.join(destPluginsRoot, allComponents[0], ".claude-plugin", "plugin.json");
-      const releaseVersion = fs.existsSync(firstManifestPath)
-        ? (JSON.parse(fs.readFileSync(firstManifestPath, "utf8")).version || existing.version)
-        : existing.version;
       const cap = path.resolve(sourcePluginsRoot, "../..");
       const provenance = fs.existsSync(path.join(cap, ".git")) ? sourceProvenance(cap, releaseVersion) : null;
       for (const rel of [".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json"]) {
@@ -155,10 +234,11 @@ export function syncFromCapability(sourcePluginsRoot, marketplaceRoot, options =
         cli_plugins: componentDigests,
       };
       fs.writeFileSync(releasePath, `${JSON.stringify(updated, null, 2)}\n`, "utf8");
+      if (marker) fs.writeFileSync(latest, `${releaseVersion}\n`, 'utf8');
     }
   }
 
-  return { ok: errors.length === 0, errors, synced, budget };
+  return { ok: errors.length === 0, errors, synced, budget, warnings };
 }
 
 const invokedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
@@ -174,10 +254,12 @@ if (invokedDirectly) {
   const skipValues = new Set([capabilityCommit, commonCommit].filter(Boolean));
   const sourceArg = argv.find((a) => !a.startsWith("--") && !skipValues.has(a));
   if (!sourceArg) {
-    console.error("Usage: node scripts/sync-from-capability.mjs <craft-capability/dist/plugins> [--apply] [--capability-commit SHA] [--common-commit SHA]");
+    console.error("Usage: node scripts/sync-from-capability.mjs <craft-capability/dist/plugins> [--apply] [--allow-same-version|--allow-downgrade] [--capability-commit SHA] [--common-commit SHA]");
     process.exit(2);
   }
-  const result = syncFromCapability(path.resolve(sourceArg), process.cwd(), { apply, capabilityCommit, commonCommit });
+  const result = syncFromCapability(path.resolve(sourceArg), process.cwd(), { apply, capabilityCommit, commonCommit,
+    allowSameVersion: argv.includes('--allow-same-version'), allowDowngrade: argv.includes('--allow-downgrade') });
+  for (const warning of result.warnings) console.warn(`WARN: ${warning}`);
   if (!result.ok) {
     for (const e of result.errors) console.error(`ERROR: ${e}`);
     process.exit(1);

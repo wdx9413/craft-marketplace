@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./bin/craft-slim-hook.mjs --host antigravity",
+            "command": "node \"${ANTIGRAVITY_PLUGIN_ROOT}/bin/craft-slim-hook.mjs\" --host antigravity",
             "timeout": 5
           }
         ]

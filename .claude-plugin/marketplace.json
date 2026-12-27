@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "craft-marketplace",
-  "version": "0.43.0",
+  "version": "0.46.1",
   "description": "Craft 六个本地 CLI 插件",
   "owner": {
     "name": "wdx9413"
@@ -21,7 +21,7 @@
     },
     {
       "name": "craft-slim",
-      "description": "Zero-dependency live-zone tool output dehydrator (RTK-style) that shrinks noisy command output before entering context while preserving prompt cache and saving lossless raw logs.",
+      "description": "Zero-dependency live-zone tool output dehydrator (RTK-style) that shrinks noisy command output before entering context while preserving prompt cache and supporting optional private raw logs.",
       "source": "./plugins/craft-slim",
       "category": "development"
     },

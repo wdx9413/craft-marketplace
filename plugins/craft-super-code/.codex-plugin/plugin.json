@@ -1,6 +1,6 @@
 {
   "name": "craft-super-code",
-  "version": "0.43.0",
+  "version": "0.46.1",
   "description": "Auto mode by default with explicit manual gate option, pre-plan craft-clarify, risk-based checks, 4-language log-dehydrating verification (craft-verify), 3-strike circuit breaker, isolated cross-model review (craft-review), and optional safety hooks.",
   "author": {
     "name": "wdx9413"
@@ -8,6 +8,29 @@
   "license": "MIT",
   "skills": "./skills/",
   "hooks": "./hooks/codex-hooks.json",
+  "agents": [
+    "./agents/health-reviewer.md",
+    "./agents/risk-reviewer.md",
+    "./agents/spec-reviewer.md",
+    "./agents/standards-reviewer.md"
+  ],
+  "commands": [
+    "./commands/sc-audit.md",
+    "./commands/sc-autopilot.md",
+    "./commands/sc-classify.md",
+    "./commands/sc-grill.md",
+    "./commands/sc-implement-graph.md",
+    "./commands/sc-learn.md",
+    "./commands/sc-loop.md",
+    "./commands/sc-model.md",
+    "./commands/sc-orchestrate.md",
+    "./commands/sc-plan.md",
+    "./commands/sc-requirements.md",
+    "./commands/sc-retro.md",
+    "./commands/sc-review.md",
+    "./commands/sc-tdd.md",
+    "./commands/super-code.md"
+  ],
   "cli": [
     {
       "name": "craft-git",
@@ -68,6 +91,22 @@
     {
       "name": "craft-handoff",
       "path": "./bin/craft-handoff.mjs"
+    },
+    {
+      "name": "craft-trust",
+      "path": "./bin/craft-trust.mjs"
+    },
+    {
+      "name": "craft-autopilot",
+      "path": "./bin/craft-autopilot.mjs"
+    },
+    {
+      "name": "craft-rework",
+      "path": "./bin/craft-rework.mjs"
+    },
+    {
+      "name": "craft-orchestrate",
+      "path": "./bin/craft-orchestrate.mjs"
     },
     {
       "name": "craft-super-code-advice",

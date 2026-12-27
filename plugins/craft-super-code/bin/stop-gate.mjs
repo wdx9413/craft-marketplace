@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { resolveRuntimeTmpDir } from "./runtime-paths.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -19,12 +20,13 @@ if (String(env.SC_STOP_GATE || "").trim().toLowerCase() === "off" || (isAg && in
   process.exit(0);
 }
 const root = path.resolve(input?.cwd || (Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : "") || process.cwd());
+const files = ['task-gate.json', 'active-task.json', 'verify-last.json', 'circuit-breaker.json', 'verify-strikes.json'];
+const tmp = resolveRuntimeTmpDir(root);
 const hasWorkflow = Boolean(env.SC_TASK_ID)
-  || fs.existsSync(path.join(root, ".craft", "tmp", "task-gate.json"))
-  || fs.existsSync(path.join(root, ".craft", "tmp", "active-task.json"))
-  || fs.existsSync(path.join(root, ".craft", "tmp", "verify-last.json"))
-  || fs.existsSync(path.join(root, ".craft", "tmp", "circuit-breaker.json"))
-  || fs.existsSync(path.join(root, ".super-code", "loop", "state.json"));
+  || files.some(file => fs.existsSync(path.join(tmp, file)) || fs.existsSync(path.join(root, '.craft', 'tmp', file)))
+  || fs.existsSync(path.join(root, '.super-code', 'policy.json'))
+  || fs.existsSync(path.join(root, '.super-code', 'loop', 'state.json'))
+  || ['loop', 'ralph-loop'].some(dir => fs.existsSync(path.join(tmp, dir, 'state.json')));
 if (!hasWorkflow) {
   const session = input?.session_id || input?.conversationId || env.SC_SESSION_ID || env.CODEX_THREAD_ID || "";
   const rDir = path.join(env.XDG_STATE_HOME || path.join(os.homedir(), ".local/state"), "craft", "rollover");

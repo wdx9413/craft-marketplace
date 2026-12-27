@@ -36,6 +36,8 @@ function createFixture(includeExtras) {
   writeFileSync(join(temporary, "catalog", "host-priority.json"), JSON.stringify({ hosts: [] }));
   writeFileSync(join(temporary, "README.md"), "package fixture\n");
   writeFileSync(join(temporary, "dist", "packages", "craft-marketplace-9.8.6.zip"), "old package bytes".repeat(100));
+  writeFileSync(join(temporary, 'dist', 'latest.txt'), '9.8.6\n');
+  writeFileSync(join(temporary, 'dist', 'craft-marketplace-9.8.6.manifest.json'), '{}');
   if (includeExtras) {
     for (const path of extraPaths) {
       const fullPath = join(temporary, path);
@@ -56,7 +58,8 @@ test("marketplace package excludes previous version archives and supports both h
     const archive = join(temporary, "dist", "packages", "craft-marketplace-9.8.7.zip");
     const entries = zipEntries(archive);
     assert(entries.includes("README.md"));
-    assert(entries.every((entry) => !entry.startsWith("dist/packages/")));
+    assert(entries.every((entry) => !entry.startsWith('dist/')));
+    assert.equal(readFileSync(join(temporary, 'dist', 'latest.txt'), 'utf8').trim(), '9.8.7');
     const manifest = JSON.parse(readFileSync(join(temporary, "dist", "craft-marketplace-9.8.7.manifest.json"), "utf8"));
     assert(manifest.files.includes("README.md"));
     assert(manifest.files.every((path) => !path.startsWith("dist/packages/")));

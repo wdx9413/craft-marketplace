@@ -19,6 +19,8 @@ test("marketplace ships lightweight tri-host CLI craft-context without legacy 34
   assert.match(skill, /upsert/);
   assert.match(skill, /feedback/);
   assert.match(skill, /migrate/);
+  assert.match(skill, /sources doctor/);
+  assert.match(skill, /curate plan/);
 });
 
 test("bundled craft-ctx enforces 4 redlines, Upsert dedup, and 2-fail auto-stale end-to-end", () => {

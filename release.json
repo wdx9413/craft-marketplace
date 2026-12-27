@@ -1,10 +1,10 @@
 {
   "marketplace": "craft-marketplace",
-  "version": "0.43.0",
+  "version": "0.46.1",
   "source_repository": "https://github.com/wdx9413/craft-capability.git",
-  "source_commit": "fe656ad1a6fbe99ce7a0b037962b7921496e77b7",
-  "source_state": "committed",
-  "source_note": "v0.43.0 payloads were synchronized from a clean checkout of fe656ad1a6fbe99ce7a0b037962b7921496e77b7; Git-visible source snapshot sha256:b8946e12f36a9f0c54ce770cf04b49aba0727e00a95f303f79c20a75dc57cebb. source_commit identifies HEAD, not dirty source contents; this snapshot does not attest the build process.",
+  "source_commit": "5527a95cb8d9ae9c7cf990e53d9cc6c17de5f146",
+  "source_state": "dirty",
+  "source_note": "v0.46.1 payloads were synchronized from a dirty working tree based on 5527a95cb8d9ae9c7cf990e53d9cc6c17de5f146; Git-visible source snapshot sha256:3bbce49d4a23208b5a0dda1d43209d5f48ff1872e742e08e7ac33f46812c530a. source_commit identifies HEAD, not dirty source contents; this snapshot does not attest the build process.",
   "components": [
     "craft-codebase",
     "craft-context",
@@ -22,7 +22,7 @@
     "craft-usage"
   ],
   "claude_marketplace": ".claude-plugin/marketplace.json",
-  "source_tree_digest": "sha256:b8946e12f36a9f0c54ce770cf04b49aba0727e00a95f303f79c20a75dc57cebb",
+  "source_tree_digest": "sha256:3bbce49d4a23208b5a0dda1d43209d5f48ff1872e742e08e7ac33f46812c530a",
   "component_source_commits": {
     "craft-context": "55a142cbe0fc7060f8c7219ca9f9c6a7d39f7b77",
     "craft-datasec": "26b50e729c734069b6b542aeb9a39ea4b376e54b",
@@ -33,16 +33,16 @@
     {
       "name": "craft-capability",
       "repository": "https://github.com/wdx9413/craft-capability.git",
-      "commit": "fe656ad1a6fbe99ce7a0b037962b7921496e77b7",
-      "state": "committed",
-      "snapshot": "sha256:b8946e12f36a9f0c54ce770cf04b49aba0727e00a95f303f79c20a75dc57cebb"
+      "commit": "5527a95cb8d9ae9c7cf990e53d9cc6c17de5f146",
+      "state": "dirty",
+      "snapshot": "sha256:3bbce49d4a23208b5a0dda1d43209d5f48ff1872e742e08e7ac33f46812c530a"
     },
     {
       "name": "craft-common",
       "repository": "https://github.com/wdx9413/craft-common.git",
       "commit": "42d489e5b6df41e767841574b0420d1bd1ef37fb",
-      "state": "committed",
-      "snapshot": "sha256:e71a62c087584cfa11b0ef7e55383b3257314edd9aaff4182bb84ee49fe8140c"
+      "state": "dirty",
+      "snapshot": "sha256:397adb4435ffcf11b8977cf5bec797277ee6809178407d2d143b5c2f3f1348a0"
     }
   ],
   "registry_lock_sha256": "8548f41eb110b73d83286fe08c50a37d1bcf9f93caf56530d2152f8a53c7390d",
@@ -18052,28 +18052,28 @@
   "delivery_mode": "tri-host-cli-plugins",
   "cli_plugins": {
     "craft-codebase": {
-      "files": 8,
-      "payload_digest": "7bcc5a1afd8c94f18eb14dcd3c38aaecd37db2295b75e53ddfef0f63ce0982ed"
+      "files": 18,
+      "payload_digest": "e10b2f9346c4ea9e1ce213bb6955967476ceccf31d1a5e730b60f8fad95806d9"
     },
     "craft-context": {
       "files": 14,
-      "payload_digest": "5ed4dacfeeb35be0b9d849d91cc862274d795f4e69178bcd09e089b2ec6bfc4e"
+      "payload_digest": "57a551d520dd3f2ee482f45551d4b0ad97f2ac8c63cc016f768f1d5cb230dd30"
     },
     "craft-datasec": {
-      "files": 11,
-      "payload_digest": "d2bb515cb7deaa92896fe7e43a9f8b7f06dec026a193f5ae76bf29fcdb98a1d9"
+      "files": 12,
+      "payload_digest": "ef84c3f8c41d0c1f17ae6c948fc618101a044cfbeb83faea4fe814fac434705c"
     },
     "craft-slim": {
       "files": 12,
-      "payload_digest": "6935d3278b9664d0cb10727b2e139fb293e2c619c8d761c362d43d74010e8971"
+      "payload_digest": "2a11b8ac587f4b2932769d6b6d33cb1b10bf547626b2d3be63abb18228c1e393"
     },
     "craft-super-code": {
-      "files": 62,
-      "payload_digest": "fd0bcd97d868aa6f64d50f23b77d4def68d5c1299f81a174267ca424fb07de0a"
+      "files": 94,
+      "payload_digest": "90e98603b005904a89bfca8fe296584f7c070c8a3903001a797add8d70b0c90d"
     },
     "craft-usage": {
       "files": 9,
-      "payload_digest": "3c1ed4136428204f5962773f8e767f25519af5441a839177f7abcd2a48f8b4d4"
+      "payload_digest": "fe54b89d9dda8ad0c083e3623fb855bbbbeab1c664dd9b5e9fc8b8fcff57a221"
     }
   }
 }
