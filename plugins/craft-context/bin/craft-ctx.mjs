@@ -2470,6 +2470,7 @@ function getSqliteDatabaseSync() {
   return cachedSqliteDb;
 }
 var verifiedInternally = /* @__PURE__ */ Symbol("verified by promotion workflow");
+var recoveryProof = /* @__PURE__ */ Symbol("matched recovery receipt");
 var boundVerification = /* @__PURE__ */ Symbol("bound test receipt");
 var VALID_MEMBERS = /* @__PURE__ */ new Set(["memory", "knowledge", "experience", "notes"]);
 var VERIFY_FRESHNESS_MS = 24 * 60 * 60 * 1e3;
@@ -2542,6 +2543,20 @@ function checkKey(commands) {
 }
 function behavioralReceipt(run) {
   return run.checks === void 0 || run.checks?.behavior === "pass" && run.checks.tests === "pass";
+}
+function ranRecoveryCases(run, caseIds) {
+  const commands = run.ok ? run.testCommands : run.commands;
+  if (!Array.isArray(commands) || !Array.isArray(run.executed) || !Array.isArray(caseIds) || !caseIds.length || !caseIds.every((id) => typeof id === "string" && /^[a-f0-9]{16}$/u.test(id))) return false;
+  const test = run.executed.find((row) => row?.kind === "tests" && row.command === commands[0] && row.status === run.status);
+  if (!Array.isArray(test?.caseIds) || test.exitCode !== run.exitCode || run.checks?.tests !== run.status) return false;
+  const observed = new Set(test.caseIds);
+  return run.ok ? caseIds.every((id) => observed.has(id)) : caseIds.some((id) => observed.has(id));
+}
+function recoveryTarget(run, caseIds) {
+  if (run.exitCode !== 0 || typeof run.baseSha !== "string" || !run.baseSha.trim() || run.beforeDigest !== void 0 && run.beforeDigest !== run.diffHash || run.afterDigest !== void 0 && run.afterDigest !== run.diffHash || !Array.isArray(run.assertionEvidence) || !run.assertionEvidence.length || !run.assertionEvidence.every((p) => p?.reason === "verified" && p.expected > 0 && p.missing === 0) || !ranRecoveryCases(run, caseIds)) return;
+  if (typeof run.implementationDigest !== "string" || !/^[\da-f]{64}$/u.test(run.implementationDigest)) return;
+  const changeDigest = createHash11("sha256").update(JSON.stringify([run.baseSha, run.diffHash])).digest("hex");
+  return { targetDigest: run.implementationDigest, changeDigest };
 }
 function verifiedRunId(run) {
   if (!behavioralReceipt(run) || run.ok !== true || run.status !== "pass" || run.antiGaming !== true || run.mutatedDuringRun !== false || typeof run.at !== "string" || typeof run.diffHash !== "string" || !run.diffHash.trim() || !Array.isArray(run.testCommands) || !run.testCommands.length || !run.testCommands.every((cmd) => typeof cmd === "string" && cmd.trim())) return;
@@ -2768,6 +2783,13 @@ function distinctTaskEvidenceCount(refs) {
     keys.add(r.taskId ? `task:${r.taskId}` : `ev:${r.evidenceId}`);
   }
   return keys.size;
+}
+function promotionEvidenceCount(entry, refs = entry.evidenceRefs) {
+  if (!entry.scenarioKey?.startsWith("recovery:")) return distinctTaskEvidenceCount(refs);
+  const origin = refs?.find((ref) => ref.kind === "fail_to_pass");
+  if (!origin?.targetDigest || !origin.changeDigest || !origin.taskId || !origin.caseIds?.length) return 0;
+  const adopted = refs?.filter((ref) => ref.kind === "use_feedback" && ref.taskId && ref.taskId !== origin.taskId && ref.targetDigest && ref.targetDigest !== origin.targetDigest && ref.changeDigest && ref.changeDigest !== origin.changeDigest && ref.evidenceId !== origin.evidenceId);
+  return 1 + distinctTaskEvidenceCount(adopted);
 }
 function parseNoteFrontmatter(raw) {
   const norm = raw.replace(/\r\n/gu, "\n");
@@ -4286,7 +4308,8 @@ ${input.sections.verification}`
     const newEvidenceRef = input.evidenceId ? {
       evidenceId: input.evidenceId,
       ...input.taskId ? { taskId: input.taskId } : {},
-      kind: input.confirmedByUser && input.evidenceId === "user-confirmation" ? "user_confirmed" : "verify",
+      kind: input[recoveryProof] ? "fail_to_pass" : input.confirmedByUser && input.evidenceId === "user-confirmation" ? "user_confirmed" : "verify",
+      ...input[recoveryProof],
       summary: sanitizeNoteText(input.sections.verification || "verified"),
       recordedAt: nowIso
     } : void 0;
@@ -4701,16 +4724,21 @@ ${input.sections.verification}`
     const skip = { ok: true, skipped: true, results: [], message: "FEEDBACK | check outside recovery scope" };
     const proofs = verifyData.assertionEvidence;
     if (!bound || bound.revision !== use.revision || bound.trustState === "paused" || timeBlock(bound, nowMs) || this.sourceCheck(this.loadAllActive().entries, nowMs)(bound) || verifyData.mutatedDuringRun === true || verifyData.ok && (!behavioralReceipt(verifyData) || verifyData.exitCode !== void 0 && verifyData.exitCode !== 0) || proofs !== void 0 && (!Array.isArray(proofs) || proofs.some((proof) => proof?.reason !== "verified" || !(proof.expected > 0) || proof.missing !== 0))) return skip;
+    let target;
     if (scenario?.startsWith("recovery:")) {
-      if (bound.scopeTier !== "local" || bound.repoId !== this.repoId || bound.status !== "active" || process.env.CRAFT_CTX_AUTO_PROMOTE === "off") return skip;
+      if (bound.scopeTier !== "local" || bound.repoId !== this.repoId || !verifyPath.startsWith(this.runtimeTmpDir() + path10.sep) || bound.status !== "active" || process.env.CRAFT_CTX_AUTO_PROMOTE === "off") return skip;
       const [, check2, failure2] = scenario.split(":");
+      const origin = bound.evidenceRefs?.find((ref) => ref.kind === "fail_to_pass");
       if (verifyData.ok) {
         const verified2 = verifiedRunId(verifyData);
-        if (!verified2 || checkKey(verifyData.testCommands) !== check2) return skip;
+        if (!verified2 || checkKey(verifyData.testCommands) !== check2 || !origin?.targetDigest || !origin.changeDigest || !origin.taskId) return skip;
+        const candidate = recoveryTarget(verifyData, origin.caseIds);
+        if (!candidate || bound.evidenceRefs?.some((ref) => ref.targetDigest === candidate.targetDigest || ref.changeDigest === candidate.changeDigest)) return skip;
+        target = candidate;
         evidenceId = verified2;
       } else {
         const { signature } = verifyData;
-        if (verifyData.status !== "fail" || verifyData.exitCode !== 1 || verifyData.mutatedDuringRun !== false || !verifyData.diffHash || checkKey(verifyData.commands) !== check2 || !signature?.file || !signature.errorType || typeof signature.headline !== "string" || recurrenceKey(signature.file, signature.errorType, signature.headline) !== failure2) {
+        if (verifyData.status !== "fail" || verifyData.exitCode !== 1 || verifyData.mutatedDuringRun !== false || !verifyData.diffHash || checkKey(verifyData.commands) !== check2 || !ranRecoveryCases(verifyData, origin?.caseIds) || !signature?.file || !signature.errorType || typeof signature.headline !== "string" || recurrenceKey(signature.file, signature.errorType, signature.headline) !== failure2) {
           return skip;
         }
         evidenceId = makeShortId("recurrence", JSON.stringify([verifyTaskId, scenario]));
@@ -4734,6 +4762,7 @@ ${input.sections.verification}`
         evidenceId,
         revision: revById.get(id),
         source: "verify",
+        [recoveryProof]: target,
         ...verified && verifyPath.startsWith(this.runtimeTmpDir() + path10.sep) ? { [boundVerification]: proofs?.length ? "assertions" : "tests" } : {}
       });
       return { id, ok: res.ok, demoted: res.demoted, paused: res.paused, skipped: res.skipped, message: res.message };
@@ -4874,6 +4903,9 @@ ${input.sections.verification}`
     const supplemental = !!verification && task.some((e) => e.outcome === outcome && !e.verification);
     const skip = { ok: true, skipped: true, entry: current, demoted: false, message: "FEEDBACK | duplicate or unbound outcome" };
     if (targetRev > currentRev || !Number.isSafeInteger(targetRev) || targetRev < 1) return skip;
+    if (outcome === "hit" && current.scenarioKey?.startsWith("recovery:") && !options[recoveryProof] && !options.narrowBoundary) {
+      return { ...skip, message: "FEEDBACK | \u6062\u590D\u7ECF\u9A8C\u9700\u7528\u539F\u6D4B\u8BD5\u5728\u4E0D\u540C\u53D8\u66F4\u4E0A\u590D\u9A8C\uFF0C\u518D\u7528 --from-verify \u53CD\u9988" };
+    }
     if (options.useId && !events.some((e) => e.type === "use" && e.useId === options.useId && e.entryId === id && e.taskId === options.taskId && e.revision === targetRev && e.actionId && Date.parse(e.at) <= Date.parse(nowIso))) return skip;
     if (outcome === "hit" && options.useId && !verification && options.source !== "verify" && (!options.evidenceId?.trim() || options.evidenceId === options.useId)) return skip;
     if (outcome === "misleading" && !options.taskId && task.some((e) => e.outcome === "misleading" && e.counterExample === options.counterExample)) return skip;
@@ -4909,13 +4941,17 @@ ${input.sections.verification}`
       ...supplemental ? { supplemental } : {}
     });
     if (targetRev !== currentRev) {
+      if (outcome === "misleading") {
+        entries[index] = { ...current, needsVerification: true };
+        this.writeTierEntries(tier, entries);
+      }
       return {
         ok: true,
         skipped: true,
         eventId,
-        entry: current,
+        entry: entries[index],
         demoted: false,
-        message: `FEEDBACK | recorded for superseded revision r${targetRev} (current is r${currentRev}); current revision unchanged`
+        message: outcome === "misleading" ? `FEEDBACK | \u5DF2\u4FDD\u7559 r${targetRev} \u7684\u53CD\u4F8B\uFF0C\u5F53\u524D\u4FEE\u8BA2 r${currentRev} \u9700\u590D\u6838` : `FEEDBACK | \u5DF2\u8BB0\u5F55 r${targetRev} \u7684\u53CD\u9988\uFF0C\u5F53\u524D\u4FEE\u8BA2 r${currentRev} \u8BA1\u6570\u4E0D\u53D8`
       };
     }
     if (supplemental) return { ok: true, eventId, entry: current, demoted: false, message: "FEEDBACK | verification linked" };
@@ -4937,6 +4973,7 @@ ${input.sections.verification}`
           evidenceId: options.evidenceId,
           ...options.taskId ? { taskId: options.taskId } : {},
           kind: options.useId ? "use_feedback" : "verify",
+          ...options[recoveryProof],
           recordedAt: nowIso
         });
       }
@@ -4990,7 +5027,7 @@ ${input.sections.verification}`
       const cleanBoundary = sanitizeNoteText(options.narrowBoundary);
       bodyToWrite = replaceBoundaryLine(this.readBody(current), cleanBoundary);
       nextRevision = currentRev + 1;
-      nextTrust = current.trustState === "trial" ? "trial" : "active";
+      nextTrust = current.trustState === "trial" || current.scenarioKey?.startsWith("recovery:") && promotionEvidenceCount(current) < 2 ? "trial" : "active";
       nextStatus = "active";
       paused = false;
       this.appendLocalEvent({
@@ -5046,7 +5083,7 @@ ${input.sections.verification}`
       });
       if (splitRes.ok) splitEntry = splitRes.entry;
     }
-    const promotionEligible = updated.trustState === "trial" && distinctTaskEvidenceCount(updated.evidenceRefs) >= 2;
+    const promotionEligible = updated.trustState === "trial" && promotionEvidenceCount(updated) >= 2;
     if (promotionEligible && process.env.CRAFT_CTX_AUTO_PROMOTE !== "off" && tier === "local" && current.member === "experience" && current.status === "active" && current.verified && !nextCounterExamples.length && outcome === "hit" && options.useId && options.taskId && options.evidenceId?.trim() && options.evidenceId !== options.useId && !options.narrowBoundary && !current.needsVerification && !current.failCount && current.evidenceRefs?.some((ref) => ref.taskId && ref.taskId !== options.taskId && ref.evidenceId !== options.evidenceId && ["fail_to_pass", "use_feedback", "verify"].includes(ref.kind ?? "")) && !current.evidenceRefs.some((ref) => ref.evidenceId === options.evidenceId)) {
       const result = this.promote({
         entryId: id,
@@ -5133,7 +5170,7 @@ ${input.sections.verification}`
       revokedEventId: target.eventId
     });
     const current = normalizeEntry(found.entry);
-    const promotion = events.some((e) => e.entryId === id && e.action === "promote" && e.revision === current.revision && target.revision === e.revision - 1);
+    const promotion = target.outcome === "hit" && events.some((e) => e.entryId === id && e.action === "promote" && e.revision === current.revision && target.revision === e.revision - 1);
     if (target.supplemental || target.revision !== current.revision && !promotion) {
       return { ok: true, entry: current, revokedEventId: target.eventId, message: "REVOKED | historical feedback" };
     }
@@ -5156,8 +5193,9 @@ ${input.sections.verification}`
     if (target.outcome === "misleading" && nextTrust === "paused" && !nextCounterExamples?.some((ce) => ce.revision === current.revision)) {
       nextTrust = "active";
     }
-    if (target.outcome === "hit" && current.member === "experience" && found.tier === "local" && target.evidenceId && distinctTaskEvidenceCount(nextEvidenceRefs) < 2) {
-      this.recordPortableExperience(current, true);
+    const withdrawnHit = target.outcome === "hit" && current.member === "experience" && found.tier === "local" && target.evidenceId;
+    if ((withdrawnHit || current.scenarioKey?.startsWith("recovery:")) && promotionEvidenceCount(current, nextEvidenceRefs) < 2) {
+      if (withdrawnHit) this.recordPortableExperience(current, true);
       if (nextTrust === "active") nextTrust = "trial";
     }
     const updated = normalizeEntry({
@@ -5802,17 +5840,21 @@ ${input.sections.verification}`
     const stat = fs10.lstatSync(receipt, { throwIfNoEntry: false });
     if (!stat?.isFile() || stat.size > 256 * 1024) return;
     const check2 = JSON.parse(fs10.readFileSync(receipt, "utf8"));
-    if (check2.taskId !== taskId) return;
+    if (check2?.taskId !== taskId) return;
     if (check2.ctxUseId) this.feedbackFromVerify(void 0, void 0, { taskId });
     if (process.env.CRAFT_CTX_AUTO_PROMOTE === "off") return;
     const evidenceId = verifiedRunId(check2);
     if (!evidenceId) return;
     const command = checkKey(check2.testCommands);
-    if (!command || !check2.recoveredFromFailure || !this.projectDir) return;
-    const matches = candidates.filter((c) => c.source === "verify_draft" && c.trustState === "trial" && c.conflictIds.length === 0 && c.evidenceRefs.length === 1 && c.evidenceRefs[0].taskId === taskId && c.evidenceRefs[0].recordedAt === check2.at);
+    const executedCommand = check2.testCommands?.[0];
+    const recovery = check2.recovery;
+    if (!command || !executedCommand || check2.recoveredFromFailure !== true || !this.projectDir || !recovery?.evidenceId || !receipt.startsWith(this.runtimeTmpDir() + path10.sep) || recovery.commandHash !== createHash11("sha256").update(executedCommand).digest("hex")) return;
+    const target = recoveryTarget(check2, recovery.caseIds);
+    if (!target) return;
+    const matches = candidates.filter((c) => c.source === "verify_draft" && c.trustState === "trial" && c.conflictIds.length === 0 && c.evidenceRefs.some((ref) => ref.kind === "fail_to_pass" && ref.taskId === taskId && ref.recordedAt === check2.at && ref.evidenceId === recovery.evidenceId && ref.summary === executedCommand));
     if (matches.length !== 1) return;
     const [candidate] = matches;
-    if (candidate.verification !== check2.testCommands[0]) return;
+    if (candidate.verification !== executedCommand) return;
     const failure2 = candidate.targetPath && candidate.scenarioKey !== "unknown_error" ? recurrenceKey(candidate.targetPath, candidate.tags[0], candidate.summary) : "unattributed";
     const guidance = (/* @__PURE__ */ new Map([
       ["AssertionError", "\u65AD\u8A00\u5931\u8D25\u65F6\u4FDD\u7559\u5B9E\u9645\u503C\u4E0E\u9884\u671F\u503C\uFF0C\u4FEE\u590D\u540E\u91CD\u8DD1\u539F\u65AD\u8A00\u5E76\u68C0\u67E5\u8FB9\u754C\u8F93\u5165"],
@@ -5830,6 +5872,7 @@ ${input.sections.verification}`
       verified: true,
       taskId,
       evidenceId,
+      [recoveryProof]: { ...target, caseIds: recovery.caseIds },
       summary,
       tags: ["\u56DE\u5F52\u9A8C\u8BC1"],
       scenarioKey: `recovery:${command}:${failure2}`,
@@ -5880,10 +5923,10 @@ ${input.sections.verification}`
       const mergedEvidence = [...existing?.evidenceRefs ?? []];
       if (!alreadySeenFp || !existing) {
         for (const ev of cand.evidenceRefs) {
-          const dup = mergedEvidence.some(
-            (e) => ev.taskId && e.taskId === ev.taskId || e.evidenceId === ev.evidenceId
-          );
-          if (!dup) mergedEvidence.push(ev);
+          if (mergedEvidence.some((e) => e.evidenceId === ev.evidenceId)) continue;
+          const prior = ev.taskId ? mergedEvidence.findIndex((e) => e.taskId === ev.taskId) : -1;
+          if (prior < 0) mergedEvidence.push(ev);
+          else if (ev.kind === "fail_to_pass" && ev.recordedAt >= mergedEvidence[prior].recordedAt) mergedEvidence[prior] = ev;
         }
       }
       const subject = cand.tags[0] ?? cand.scopeTag;
@@ -6240,7 +6283,7 @@ ${input.sections.verification}`
         message: `expanding ${current.id} to ${targetScope} scope requires explicit --confirm-share authorization`
       };
     }
-    const evidenceCount = distinctTaskEvidenceCount(current.evidenceRefs);
+    const evidenceCount = promotionEvidenceCount(current);
     if (current.member === "experience" && current.trustState === "trial" && evidenceCount < 2) {
       return {
         ok: false,
@@ -6357,7 +6400,7 @@ function storeRecallBlock(item) {
   const meta = formatPipeLine(
     `${e.id}@r${e.revision ?? 1} [${e.scopeTier}:${e.scopeTag}]`,
     `${e.member}/${e.concept}`,
-    `${e.summary} (score=${item.score}, verified=${e.verified}${stateTag}${reasonTag})`
+    `${e.summary} (score=${item.score}, verified=${e.verified}${stateTag}${reasonTag}${e.needsVerification ? ", \u5F53\u524D\u4FEE\u8BA2\u9700\u590D\u6838" : ""})`
   );
   return wrapUntrustedBlock(`${e.member}/${e.concept}`, `${meta}
 ${item.body}`, {
@@ -6384,7 +6427,7 @@ function formatSearchResults(res, options = {}) {
     lines.push(formatPipeLine(
       `${e.id}@r${e.revision ?? 1} [${e.scopeTier}:${e.scopeTag}]`,
       `${e.member}/${e.concept}`,
-      `${e.summary} (score=${item.score}, verified=${e.verified}${stateTag}${reasonTag})`
+      `${e.summary} (score=${item.score}, verified=${e.verified}${stateTag}${reasonTag}${e.needsVerification ? ", \u5F53\u524D\u4FEE\u8BA2\u9700\u590D\u6838" : ""})`
     ));
     lines.push(sanitizeBodyForContext(item.body));
   }
@@ -7026,6 +7069,29 @@ function reviewedInput(root, file) {
   check(typeof row.key === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/u.test(row.key) && members.includes(row.member) && date(row.created) && (row.due == null || date(row.due) && row.due >= row.created) && Array.isArray(row.tags) && row.tags.length <= 16 && [row.title, row.source, row.judgment, row.counterexample, row.review, ...row.tags].every((x) => typeof x === "string" && x.trim().length > 0 && x.length < 4096 && !/[<>\p{C}\p{Zl}\p{Zp}]|(?:https?:\/\/)(?:localhost|127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|[^/\s]*@)|https?:\/\/\S+\?/iu.test(x)), "invalid_personal_note");
   return row;
 }
+function duplicateKey(source, file, project, transport) {
+  const [library] = source.folder.split("/");
+  const key = path14.posix.basename(file);
+  if (fs12.lstatSync(plainPath(path14.join(source.root, library, key)), { throwIfNoEntry: false })) return true;
+  const folder = `${library}/craft`;
+  if (source.folder !== folder) openSource({ ...source, folder }, project, transport);
+  const base = path14.join(source.root, folder);
+  if (!fs12.lstatSync(base, { throwIfNoEntry: false })) return false;
+  const pending = [base];
+  const destination = path14.join(source.root, source.folder, file);
+  let visited = 0;
+  while (pending.length) {
+    const dir = plainPath(pending.pop());
+    for (const entry of fs12.readdirSync(dir, { withFileTypes: true })) {
+      check(++visited <= 4e3, "source_budget_exceeded");
+      check(!entry.isSymbolicLink(), "linked_directory");
+      const next = path14.join(dir, entry.name);
+      if (entry.name === key && next !== destination) return true;
+      if (entry.isDirectory()) pending.push(next);
+    }
+  }
+  return false;
+}
 async function curate(store, target, draft, action, args, transport, admissible2) {
   check(target.mode === "curate" && ["list", "plan", "apply"].includes(action), "curation_target_required");
   const entries = () => eligibleNotes(store, target).notes;
@@ -7069,9 +7135,9 @@ ${row.judgment}
   if (isPublic) check(target.publicFolder && (await draft.read(file))?.hash === hash, "review_current_draft_first");
   const io = isPublic ? openSource(source, store.repoRoot, transport) : draft;
   const previous = await io.read(file);
-  const duplicates = fs12.existsSync(path14.join(source.root, source.folder)) && (await io.list()).some((name) => name !== file && path14.posix.basename(name) === `${row.key}.md`);
+  const duplicates = duplicateKey(source, file, store.repoRoot, transport);
   const status = duplicates || previous && previous.hash !== hash ? "conflict" : previous ? "unchanged" : "create";
-  const planId = digest3(JSON.stringify(["curate", planIdentity(target), store.repoId, row, original?.entry.revision, original?.body, file, hash, previous?.hash, isPublic]));
+  const planId = digest3(JSON.stringify(["curate", planIdentity(target), store.repoId, row, original?.entry.revision, original?.body, file, hash, previous?.hash, isPublic, status]));
   const plan = { planId, destination: target.id, folder: source.folder, file, public: isPublic, action: status, digest: hash, title: row.title };
   if (action === "plan") return plan;
   check(args.plan === planId && args["confirm-personal"] && (!isPublic || args["confirm-public"]) && status !== "conflict", "review_and_confirmation_required");

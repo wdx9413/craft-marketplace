@@ -1,5 +1,19 @@
 # Craft Marketplace
 
+## 从目标开始工作
+
+直接说目标和授权范围，例如“修好同名记录会选错的问题，先在本地验证”。助手应自己查明选错的条件，构造反例，修复后重跑原例，并核对另一条记录没有变化。交付时说明实际结果、证据和未决项。只问问题时只读。
+
+今天的工作顺序与跨项目复盘可用 [Personal Agent Kit](https://github.com/wdx9413/personal-agent-kit/blob/main/workflows/ai-native.md)，不需要将项目材料复制到个人知识库。
+
+以下 `craft-ctx`、`craft-verify` 等是命令简称。若终端没有短命令，在目标项目用 `node "<对应插件根目录>/bin/命令名.mjs"` 追加参数，例如 `node "<Super Code 插件根目录>/bin/craft-verify.mjs" --help`。查实际启用目录和版本，不能将本地构建当成宿主已更新。
+
+## 0.47.1 本地验证要点
+
+- 先复现再重跑失败的用例。另一个测试通过、换任务编号重复同一改动，都不能证明经验已经独立复验。用 `history` 和 `quality` 读回修订和验证结果。
+- 新计划使用独立的自动执行工作区。换会话时核对当前差异；多仓提交后按[交付说明](plugins/craft-super-code/skills/craft-super-code/references/cli-tools.md)对每个完整 HEAD 重新验收，合入、部署和生效单独核对。
+- 运行下方隔离测试，并核对 `release.json` 的来源。未提交源码构建记录为 `dirty`，不表示已发布、升级或授信。
+
 ## 0.46.1 更新（2026-12-27）
 
 - [Super Code](plugins/craft-super-code/skills/craft-super-code/SKILL.md) 的增量覆盖率按行和分支分别核算。常规默认 90%/85%，低风险 85%/75%，高风险 95%/90%，关键风险 100%/100%。保留项目和 CI 下限。用 `craft-delivery budget --json` 查看补测预算和剩余缺口。

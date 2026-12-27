@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 // craft-super-code/scripts/lib/rollover.mjs
-import fs24 from "node:fs";
-import path21 from "node:path";
+import fs25 from "node:fs";
+import path22 from "node:path";
 import os6 from "node:os";
 
 // craft-super-code/scripts/lib/worktree-snapshot.mjs
@@ -1785,7 +1785,7 @@ function safePath(root, file) {
 import { createHash as createHash7 } from "node:crypto";
 
 // craft-super-code/scripts/lib/progress.mjs
-import fs19 from "node:fs";
+import fs20 from "node:fs";
 
 // craft-super-code/scripts/lib/assertion-evidence.mjs
 import fs13 from "node:fs";
@@ -1960,12 +1960,375 @@ if (process.argv[1] && path12.basename(process.argv[1]) === "test-quality-check.
 var fileLimit = 32 * 1024 * 1024;
 var executionLimit = 512 * 1024 * 1024;
 
-// craft-super-code/scripts/lib/steering.mjs
-import fs15 from "node:fs";
+// craft-super-code/scripts/gate-edit-check.mjs
+import fs14 from "node:fs";
 import path14 from "node:path";
+import { spawnSync as spawnSync4 } from "node:child_process";
+import { fileURLToPath as fileURLToPath3 } from "node:url";
+var UsageError = class extends Error {
+};
+function log(message) {
+  try {
+    process.stderr.write(`[super-code gate-edit-check] ${message}
+`);
+  } catch {
+  }
+}
+function usage() {
+  return `gate-edit-check.mjs \u2014 \u68C0\u6D4B"\u653E\u5BBD\u8D28\u91CF\u95E8"\u5F0F\u6539\u52A8
+
+\u7528\u6CD5\uFF1A
+  node scripts/gate-edit-check.mjs [--root DIR] [--base REF] [--patch FILE]
+                                   [--strict] [--fail-on high|medium] [--json] [--help]
+
+\u8F93\u5165\u6765\u6E90\uFF08\u4E8C\u9009\u4E00\uFF09\uFF1A
+  --base REF     \u4E0E REF\uFF08\u9ED8\u8BA4 HEAD\uFF09\u6BD4\u8F83\uFF0C\u8BFB\u53D6 git diff --unified=0
+  --patch FILE   \u76F4\u63A5\u8BFB\u53D6\u7EDF\u4E00 diff \u6587\u672C
+
+\u89C4\u5219\u6458\u8981\uFF1A
+  high    \u65B0\u589E skip/only\u3001\u5220\u9664\u65AD\u8A00\u3001\u964D\u4F4E\u9608\u503C
+  medium  \u65B0\u589E lint/type ignore\u3001\u541E\u9519\u914D\u7F6E\u3001\u5220\u6D4B\u8BD5\u3001skip \u914D\u7F6E
+
+\u9000\u51FA\u7B56\u7565\uFF1A
+  --strict            \u4EFB\u610F\u547D\u4E2D \u2192 exit 1
+  --fail-on LEVEL     \u547D\u4E2D\u8FBE\u5230 high|medium \u7EA7\u522B \u2192 exit 1
+  \u9ED8\u8BA4                \u53EA\u62A5\u544A\uFF0Cexit 0
+
+\u9000\u51FA\u7801\uFF1A0 \u65E0\u547D\u4E2D\u6216\u672A\u8FBE\u9608\u503C\uFF0C1 \u547D\u4E2D\u5E76\u89E6\u53D1\u9000\u51FA\u7B56\u7565\uFF0C2 \u7528\u6CD5/IO \u9519\u8BEF\u3002`;
+}
+function parseArgs3(argv) {
+  const args = {
+    root: process.cwd(),
+    base: "HEAD",
+    patch: null,
+    strict: false,
+    failOn: null,
+    json: false,
+    help: false
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    switch (arg) {
+      case "--root":
+        args.root = argv[++i];
+        if (!args.root) throw new UsageError("--root \u9700\u8981\u4E00\u4E2A\u503C");
+        break;
+      case "--base":
+        args.base = argv[++i];
+        if (!args.base) throw new UsageError("--base \u9700\u8981\u4E00\u4E2A\u503C");
+        break;
+      case "--patch":
+        args.patch = argv[++i];
+        if (!args.patch) throw new UsageError("--patch \u9700\u8981\u4E00\u4E2A\u503C");
+        break;
+      case "--strict":
+        args.strict = true;
+        break;
+      case "--fail-on": {
+        args.failOn = argv[++i];
+        if (!["high", "medium"].includes(args.failOn)) throw new UsageError("--fail-on \u5FC5\u987B\u662F high|medium");
+        break;
+      }
+      case "--json":
+        args.json = true;
+        break;
+      case "--help":
+      case "-h":
+        args.help = true;
+        break;
+      default:
+        if (arg.startsWith("-")) throw new UsageError(`\u672A\u77E5\u9009\u9879: ${arg}`);
+        throw new UsageError(`\u591A\u4F59\u53C2\u6570: ${arg}`);
+    }
+  }
+  return args;
+}
+var SEVERITY_RANK = { medium: 1, high: 2 };
+var ADDED_RULES = [
+  [/\bit\.skip\s*\(/, "added_it_skip", "high"],
+  [/\bdescribe\.skip\s*\(/, "added_describe_skip", "high"],
+  [/\btest\.skip\s*\(/, "added_test_skip", "high"],
+  [/\bxit\s*\(/, "added_xit", "high"],
+  [/\.only\s*\(/, "added_test_only", "high"],
+  [/eslint-disable/, "added_eslint_disable", "medium"],
+  [/@ts-ignore/, "added_ts_ignore", "medium"],
+  [/@ts-expect-error/, "added_ts_expect_error", "medium"],
+  [/#\s*type:\s*ignore/, "added_py_type_ignore", "medium"],
+  [/\/\/\s*nolint|\/\*\s*nolint/i, "added_nolint", "medium"],
+  [/noinspection\b/, "added_noinspection", "medium"],
+  [/pylint:\s*disable/, "added_pylint_disable", "medium"],
+  [/\|\|\s*true\b/, "added_or_true", "medium"],
+  [/continue-on-error:\s*true/, "added_continue_on_error", "medium"],
+  [/if:\s*always\(\)/, "added_if_always", "medium"],
+  [/set\s*\+\s*e\b/, "added_set_plus_e", "medium"],
+  [/allow_failure:\s*true/, "added_allow_failure", "medium"],
+  [/\bskip:\s*true\b/, "added_skip_true", "medium"],
+  [/--passWithNoTests\b/, "added_pass_with_no_tests", "medium"],
+  [/--no-verify\b/, "added_no_verify", "medium"]
+];
+var THRESHOLD_KEYS = [
+  [/--threshold[=\s]/, "lowered_threshold"],
+  [/coverageThreshold/, "lowered_coverage_threshold"],
+  [/--min-[a-z-]+[=\s]/i, "lowered_min_flag"],
+  [/fail_under[=\s:]/, "lowered_fail_under"]
+];
+function firstNumber(text2) {
+  const match = String(text2).match(/-?\d+(?:\.\d+)?/);
+  return match === null ? null : Number(match[0]);
+}
+function parseUnifiedDiff(text2) {
+  const lines = String(text2).split(/\r?\n/);
+  const files = [];
+  let current = null;
+  let original;
+  let hunk = null;
+  let oldNo = 0;
+  let newNo = 0;
+  for (const line of lines) {
+    if (line === "") continue;
+    if (line.startsWith("--- a/")) original = line.slice(6);
+    const fileMatch = line.match(/^\+\+\+\s+(?:b\/)?(.+)$/);
+    if (fileMatch) {
+      if (original && fileMatch[1] === "/dev/null") fileMatch[1] = original;
+      original = null;
+      current = { file: fileMatch[1].replace(/^"|"$/g, ""), hunks: [] };
+      files.push(current);
+      hunk = null;
+      continue;
+    }
+    const hunkMatch = line.match(/^@@\s*-(\d+)(?:,\d+)?\s*\+(\d+)(?:,\d+)?\s*@@/);
+    if (hunkMatch && current) {
+      oldNo = Number(hunkMatch[1]);
+      newNo = Number(hunkMatch[2]);
+      hunk = { lines: [], newFileStart: Number(hunkMatch[2]) === 0 };
+      current.hunks.push(hunk);
+      continue;
+    }
+    if (!hunk) continue;
+    if (line.startsWith("@@") || line.startsWith("diff --git")) {
+      hunk = null;
+      continue;
+    }
+    if (line.startsWith("+")) {
+      hunk.lines.push({ type: "add", text: line.slice(1), oldNo: null, newNo });
+      newNo += 1;
+    } else if (line.startsWith("-")) {
+      hunk.lines.push({ type: "del", text: line.slice(1), oldNo, newNo: null });
+      oldNo += 1;
+    } else if (line.startsWith(" ")) {
+      hunk.lines.push({ type: "ctx", text: line.slice(1), oldNo, newNo });
+      oldNo += 1;
+      newNo += 1;
+    }
+  }
+  return files;
+}
+function analyzeDiff(parsedFiles) {
+  const findings = [];
+  for (const parsed of parsedFiles) {
+    const file = parsed.file;
+    const isTestFile2 = /(?:^|\/)test[-_]|(^|[/\\])(test|tests|spec|__tests__)([/\\.]|$)|\.(test|spec)\.[a-z]+$/i.test(file);
+    const parsedLines = parsed.hunks.flatMap((hunk) => hunk.lines);
+    const deleted = parsedLines.filter((entry) => entry.type === "del");
+    const added = parsedLines.filter((entry) => entry.type === "add");
+    const wholeFileDeleted = parsed.hunks.length > 0 && parsed.hunks.every((hunk) => hunk.newFileStart) && deleted.length > 0;
+    if (isTestFile2 && wholeFileDeleted) {
+      findings.push({
+        file,
+        line: deleted[0].oldNo ?? 1,
+        rule: "deleted_test_file",
+        severity: "medium",
+        evidence: `\u6D4B\u8BD5\u6587\u4EF6\u88AB\u6574\u4F53\u5220\u9664\uFF08${deleted.length} \u884C\u5220\u9664\uFF0C0 \u884C\u65B0\u589E\uFF09`
+      });
+      continue;
+    }
+    for (const entry of added) {
+      for (const [regex, rule, severity] of ADDED_RULES) {
+        const definition = `[${regex}, "${rule}", "${severity}"]`;
+        if (entry.text.trim().replace(/,$/u, "") === definition) continue;
+        if (regex.test(entry.text)) {
+          findings.push({
+            file,
+            line: entry.newNo ?? 0,
+            rule,
+            severity,
+            evidence: `+ ${entry.text.trim().slice(0, 200)}`
+          });
+        }
+      }
+    }
+    const removedLines = deleted.map((entry) => entry.text);
+    const addedTexts = added.map((entry) => entry.text);
+    for (const [keyRegex, rule] of THRESHOLD_KEYS) {
+      const oldValues = [];
+      for (const text2 of removedLines) {
+        if (keyRegex.test(text2)) {
+          const value = firstNumber(text2);
+          if (value !== null) oldValues.push(value);
+        }
+      }
+      if (oldValues.length === 0) continue;
+      for (const text2 of addedTexts) {
+        if (!keyRegex.test(text2)) continue;
+        const value = firstNumber(text2);
+        if (value === null) continue;
+        if (oldValues.some((old) => value < old)) {
+          findings.push({
+            file,
+            line: added.find((entry) => entry.text === text2)?.newNo ?? 0,
+            rule,
+            severity: "high",
+            evidence: `\u9608\u503C\u4E0B\u964D\uFF1A- ${removedLines.find((t) => keyRegex.test(t) && firstNumber(t) !== null)?.trim().slice(0, 120)} \u2192 + ${text2.trim().slice(0, 120)}`
+          });
+        }
+      }
+    }
+    for (const hunk of parsed.hunks) {
+      if (wholeFileDeleted) break;
+      const hunkAdded = hunk.lines.filter((entry) => entry.type === "add").map((entry) => entry.text.trim());
+      const hunkDeleted = hunk.lines.filter((entry) => entry.type === "del");
+      const hunkAddedAssertions = hunkAdded.filter((text2) => /\b(expect\(|assert\.)\b/.test(text2) && !/^\s*(\/\/|#|\/\*)/.test(text2)).length;
+      const hunkDeletedAssertions = hunkDeleted.filter((entry) => /\b(expect\(|assert\.)\b/.test(entry.text)).length;
+      for (const entry of hunkDeleted) {
+        const assertion = /\b(expect\(|assert\.)\b/.test(entry.text);
+        if (!assertion) continue;
+        const commentedInAdd = hunkAdded.some(
+          (text2) => /^\s*(\/\/|#|\/\*)/.test(text2) && text2.includes(entry.text.trim().slice(0, 40)) && entry.text.trim().length > 3
+        );
+        const reAdded = hunkAdded.includes(entry.text.trim());
+        if (hunkAddedAssertions >= hunkDeletedAssertions && !commentedInAdd) continue;
+        if (!reAdded) {
+          findings.push({
+            file,
+            line: entry.oldNo ?? 0,
+            rule: "removed_assertion",
+            severity: "high",
+            evidence: commentedInAdd ? `\u65AD\u8A00\u88AB\u6CE8\u91CA\uFF1A- ${entry.text.trim().slice(0, 160)}\uFF08\u65B0\u884C\u4E3A\u6CE8\u91CA\uFF09` : `\u65AD\u8A00\u88AB\u5220\u9664\uFF1A- ${entry.text.trim().slice(0, 160)}`
+          });
+        }
+      }
+    }
+    for (const entry of deleted) {
+      if (/\b(test|it)\s*\(\s*["'`]/.test(entry.text)) {
+        findings.push({
+          file,
+          line: entry.oldNo ?? 0,
+          rule: "removed_test_definition",
+          severity: "medium",
+          evidence: `- ${entry.text.trim().slice(0, 200)}`
+        });
+      }
+    }
+  }
+  return findings;
+}
+function readPatchOrGitDiff(args, root) {
+  if (args.patch) {
+    const patchPath = path14.isAbsolute(args.patch) ? args.patch : path14.resolve(root, args.patch);
+    try {
+      return fs14.readFileSync(patchPath, "utf8");
+    } catch (err) {
+      log(`\u65E0\u6CD5\u8BFB\u53D6 --patch \u6587\u4EF6: ${patchPath} (${err.message})`);
+      process.exit(2);
+    }
+  }
+  const probe = spawnSync4("git", ["rev-parse", "--is-inside-work-tree"], {
+    cwd: root,
+    encoding: "utf8",
+    windowsHide: true
+  });
+  if (probe.status !== 0 || String(probe.stdout).trim() !== "true") {
+    log("\u5F53\u524D\u76EE\u5F55\u4E0D\u662F git \u4ED3\u5E93\uFF0C\u89C6\u4E3A\u65E0\u6539\u52A8");
+    return "";
+  }
+  const diff = spawnSync4("git", ["diff", "--unified=0", args.base, "--", "."], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true
+  });
+  if (diff.error || diff.status === null) {
+    log(`git diff \u6267\u884C\u5931\u8D25: ${diff.error ? diff.error.message : "\u65E0\u72B6\u6001"}`);
+    process.exit(2);
+  }
+  if (diff.status !== 0) {
+    log(`git diff \u5931\u8D25 (exit ${diff.status}): ${String(diff.stderr || "").trim().slice(0, 200)}`);
+    process.exit(2);
+  }
+  return String(diff.stdout || "");
+}
+function main2(argv = process.argv.slice(2)) {
+  let args;
+  try {
+    args = parseArgs3(argv);
+  } catch (err) {
+    if (err instanceof UsageError) {
+      log(`${err.message}
+`);
+      log(usage());
+      return 2;
+    }
+    throw err;
+  }
+  if (args.help) {
+    process.stdout.write(`${usage()}
+`);
+    return 0;
+  }
+  const root = path14.resolve(args.root);
+  if (!fs14.existsSync(root) || !fs14.statSync(root).isDirectory()) {
+    log(`\u9879\u76EE\u6839\u76EE\u5F55\u4E0D\u5B58\u5728: ${root}`);
+    return 2;
+  }
+  const diffText = readPatchOrGitDiff(args, root);
+  const parsedFiles = parseUnifiedDiff(diffText);
+  const findings = analyzeDiff(parsedFiles);
+  let failed = false;
+  let reason = "";
+  if (args.strict && findings.length > 0) {
+    failed = true;
+    reason = `--strict\uFF1A\u547D\u4E2D ${findings.length} \u6761`;
+  } else if (args.failOn && findings.some((finding) => (SEVERITY_RANK[finding.severity] ?? 0) >= SEVERITY_RANK[args.failOn])) {
+    failed = true;
+    reason = `\u547D\u4E2D\u8FBE\u5230 --fail-on ${args.failOn} \u7EA7\u522B`;
+  }
+  const ok = !failed;
+  if (args.json) {
+    process.stdout.write(`${JSON.stringify({ ok, findings })}
+`);
+  } else {
+    console.log(`gate-edit-check: root=${root} \u68C0\u51FA ${parsedFiles.length} \u4E2A\u6587\u4EF6\uFF0C\u547D\u4E2D ${findings.length} \u6761`);
+    for (const finding of findings) {
+      console.log(`  ${finding.severity.toUpperCase().padEnd(6)} ${finding.file}:${finding.line} [${finding.rule}] ${finding.evidence}`);
+    }
+    if (failed) console.log(`\u7ED3\u8BBA: FAIL \u2014 ${reason}`);
+    else console.log(`\u7ED3\u8BBA: PASS`);
+  }
+  return failed ? 1 : 0;
+}
+var invokedDirectly = Boolean(process.argv[1]) && path14.resolve(process.argv[1]) === fileURLToPath3(import.meta.url) && path14.basename(process.argv[1]).includes("gate-edit-check");
+if (invokedDirectly) {
+  try {
+    process.exitCode = main2();
+  } catch (err) {
+    if (err instanceof UsageError) {
+      log(`${err.message}
+`);
+      log(usage());
+      process.exitCode = 2;
+    } else {
+      log(`\u610F\u5916\u9519\u8BEF\uFF1A${err && err.stack ? err.stack : err}`);
+      process.exitCode = 2;
+    }
+  }
+}
+
+// craft-super-code/scripts/lib/steering.mjs
+import fs16 from "node:fs";
+import path15 from "node:path";
 
 // craft-super-code/scripts/lib/report.mjs
-import fs14 from "node:fs";
+import fs15 from "node:fs";
 
 // craft-usage/transcripts.ts
 import { readdir, readFile, stat } from "node:fs/promises";
@@ -1984,13 +2347,13 @@ function sum(...parts) {
   }
   return total;
 }
-function rawTokens(usage) {
+function rawTokens(usage2) {
   return {
-    input_tokens: count(usage.input_tokens),
-    output_tokens: count(usage.output_tokens),
-    cache_read_tokens: count(usage.cache_read_tokens),
-    cache_write_tokens: count(usage.cache_write_tokens),
-    reasoning_tokens: count(usage.reasoning_tokens)
+    input_tokens: count(usage2.input_tokens),
+    output_tokens: count(usage2.output_tokens),
+    cache_read_tokens: count(usage2.cache_read_tokens),
+    cache_write_tokens: count(usage2.cache_write_tokens),
+    reasoning_tokens: count(usage2.reasoning_tokens)
   };
 }
 function normalizeTokens(record) {
@@ -2034,44 +2397,44 @@ import { createHash as createHash9 } from "node:crypto";
 
 // craft-usage/pricing.ts
 import { createHash as createHash8 } from "node:crypto";
-import fs16 from "node:fs";
+import fs17 from "node:fs";
 import os5 from "node:os";
-import path15 from "node:path";
+import path16 from "node:path";
 
 // craft-usage/price-history.ts
 import { lstatSync, readFileSync as readFileSync2 } from "node:fs";
 
 // craft-super-code/scripts/lib/outcomes.mjs
-import path16 from "node:path";
-import fs17 from "node:fs";
+import path17 from "node:path";
+import fs18 from "node:fs";
 
 // craft-super-code/scripts/lib/delivery.mjs
-import fs18 from "node:fs";
-import path17 from "node:path";
+import fs19 from "node:fs";
+import path18 from "node:path";
 
 // craft-super-code/scripts/lib/document-impact.mjs
-import fs20 from "node:fs";
-import path18 from "node:path";
+import fs21 from "node:fs";
+import path19 from "node:path";
 import { execFileSync as execFileSync4 } from "node:child_process";
 
 // craft-super-code/scripts/lib/delivery-plan.mjs
-import fs21 from "node:fs";
+import fs22 from "node:fs";
 
 // craft-super-code/scripts/lib/lifecycle.mjs
-import fs22 from "node:fs";
-import path19 from "node:path";
-
-// craft-super-code/scripts/lib/task-state.mjs
-import { spawnSync as spawnSync4 } from "node:child_process";
-import { createHash as createHash10 } from "node:crypto";
 import fs23 from "node:fs";
 import path20 from "node:path";
+
+// craft-super-code/scripts/lib/task-state.mjs
+import { spawnSync as spawnSync5 } from "node:child_process";
+import { createHash as createHash10 } from "node:crypto";
+import fs24 from "node:fs";
+import path21 from "node:path";
 var TASK_STATE_SCHEMA = "super-code.task-state.v1";
 var TASK_TTL_MS = 24 * 60 * 60 * 1e3;
 function readJsonSafe(filePath) {
-  if (!fs23.existsSync(filePath)) return null;
+  if (!fs24.existsSync(filePath)) return null;
   try {
-    const parsed = JSON.parse(fs23.readFileSync(filePath, "utf8"));
+    const parsed = JSON.parse(fs24.readFileSync(filePath, "utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
@@ -2083,7 +2446,7 @@ function sanitizeTaskId(taskId) {
   return id;
 }
 function getCurrentBranch(root) {
-  const res = spawnSync4("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+  const res = spawnSync5("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
     cwd: root,
     encoding: "utf8",
     timeout: 3e3,
@@ -2093,7 +2456,7 @@ function getCurrentBranch(root) {
   return res.stdout.trim() || null;
 }
 function getHeadSha(root) {
-  const res = spawnSync4("git", ["rev-parse", "--verify", "HEAD"], {
+  const res = spawnSync5("git", ["rev-parse", "--verify", "HEAD"], {
     cwd: root,
     encoding: "utf8",
     timeout: 3e3,
@@ -2106,8 +2469,8 @@ function getTaskDir(root, taskId) {
   const base = resolveRuntimeTmpDir(root);
   let cursor = base;
   for (const part of ["tasks", sanitizeTaskId(taskId)]) {
-    cursor = path20.join(cursor, part);
-    if (fs23.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
+    cursor = path21.join(cursor, part);
+    if (fs24.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
   }
   return cursor;
 }
@@ -2131,7 +2494,7 @@ function evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs }) {
   return { stale, staleReasons, planChanged, effectiveApproved };
 }
 function readTaskState(root, options = {}) {
-  const resolvedRoot = path20.resolve(root);
+  const resolvedRoot = path21.resolve(root);
   const nowMs = options.nowMs ?? Date.now();
   const ttlMs = options.ttlMs ?? TASK_TTL_MS;
   const currentBranch = options.currentBranch !== void 0 ? options.currentBranch : getCurrentBranch(resolvedRoot);
@@ -2139,13 +2502,13 @@ function readTaskState(root, options = {}) {
   let source = "none";
   let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
   if (taskId) {
-    task = readJsonSafe(path20.join(getTaskDir(resolvedRoot, taskId), "state.json")) || readJsonSafe(path20.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+    task = readJsonSafe(path21.join(getTaskDir(resolvedRoot, taskId), "state.json")) || readJsonSafe(path21.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
     if (task) source = "task";
   } else {
     const active2 = readJsonSafe(findRuntimeFile(resolvedRoot, "active-task.json"));
     if (active2 && typeof active2.taskId === "string" && active2.taskId.trim()) {
       taskId = sanitizeTaskId(active2.taskId);
-      task = readJsonSafe(path20.join(getTaskDir(resolvedRoot, taskId), "state.json")) || readJsonSafe(path20.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+      task = readJsonSafe(path21.join(getTaskDir(resolvedRoot, taskId), "state.json")) || readJsonSafe(path21.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
       if (task) source = "task";
     }
     if (!task) {
@@ -2192,33 +2555,33 @@ function rolloverPath(root, selected) {
     return safePath(root, selected);
   }
   const { dataRoot, worktreeDir } = resolveProjectAnchor(root);
-  const base = path21.join(worktreeDir, "handoff");
-  if (!path21.isAbsolute(selected) || path21.resolve(selected) !== selected || !/^[a-f0-9]{24}[/\\][a-f0-9-]{36}\.md$/u.test(path21.relative(base, selected))) {
+  const base = path22.join(worktreeDir, "handoff");
+  if (!path22.isAbsolute(selected) || path22.resolve(selected) !== selected || !/^[a-f0-9]{24}[/\\][a-f0-9-]{36}\.md$/u.test(path22.relative(base, selected))) {
     throw Error("Unknown handoff location");
   }
   return safePath(dataRoot, selected);
 }
 function rolloverDir(env) {
-  return path21.join(env.XDG_STATE_HOME || path21.join(os6.homedir(), ".local/state"), "craft", "rollover");
+  return path22.join(env.XDG_STATE_HOME || path22.join(os6.homedir(), ".local/state"), "craft", "rollover");
 }
 function sessionWorkspace(env, session, fallback, remember = false) {
   if (!session) return fallback;
   const dir = rolloverDir(env);
-  const file = path21.join(dir, digest(session) + ".workspace");
-  if (fs24.existsSync(file)) return fs24.readFileSync(file, "utf8");
+  const file = path22.join(dir, digest(session) + ".workspace");
+  if (fs25.existsSync(file)) return fs25.readFileSync(file, "utf8");
   if (remember) {
-    fs24.mkdirSync(dir, { recursive: true, mode: 448 });
-    fs24.writeFileSync(file, fs24.realpathSync(fallback), { flag: "wx", mode: 384 });
+    fs25.mkdirSync(dir, { recursive: true, mode: 448 });
+    fs25.writeFileSync(file, fs25.realpathSync(fallback), { flag: "wx", mode: 384 });
   }
   return fallback;
 }
 
 // craft-super-code/scripts/craft-loop.mjs
-import { spawnSync as spawnSync5 } from "node:child_process";
+import { spawnSync as spawnSync6 } from "node:child_process";
 import { createHash as createHash11 } from "node:crypto";
-import fs25 from "node:fs";
-import path22 from "node:path";
-import { fileURLToPath as fileURLToPath3 } from "node:url";
+import fs26 from "node:fs";
+import path23 from "node:path";
+import { fileURLToPath as fileURLToPath4 } from "node:url";
 var DEFAULT_MAX_ITERATIONS = 10;
 var HARD_MAX_ITERATIONS = 50;
 var LOOP_STATUS = Object.freeze({
@@ -2227,7 +2590,7 @@ var LOOP_STATUS = Object.freeze({
   STOPPED: "stopped",
   EXHAUSTED: "exhausted"
 });
-var UsageError = class extends Error {
+var UsageError2 = class extends Error {
 };
 function loopStatePath(root) {
   return safeRuntimePath(root, "loop/state.json");
@@ -2240,45 +2603,45 @@ function loopSummaryPath(root) {
 }
 function findLoopStatePath(root) {
   const current = loopStatePath(root);
-  if (fs25.existsSync(current)) return current;
+  if (fs26.existsSync(current)) return current;
   const previous = safeRuntimePath(root, "ralph-loop/state.json");
-  if (fs25.existsSync(previous)) return previous;
+  if (fs26.existsSync(previous)) return previous;
   const legacy = safePath(root, ".super-code/loop/state.json");
-  return fs25.existsSync(legacy) ? legacy : current;
+  return fs26.existsSync(legacy) ? legacy : current;
 }
 var VALID_CLAIM_STATUS = /* @__PURE__ */ new Set(["PROVED", "REFUTED", "OPEN", "RETRACT"]);
 function appendLedgerClaim(root, { status, text: text2, locator = "", retractId = null }) {
   const normStatus = String(status || "").toUpperCase();
   if (!VALID_CLAIM_STATUS.has(normStatus)) {
-    throw new UsageError(`--status must be one of PROVED, REFUTED, OPEN, RETRACT`);
+    throw new UsageError2(`--status must be one of PROVED, REFUTED, OPEN, RETRACT`);
   }
   const cleanText = String(text2 || "").replace(/\s+/gu, " ").trim();
-  if (!cleanText) throw new UsageError("--text is required for ledger claim");
+  if (!cleanText) throw new UsageError2("--text is required for ledger claim");
   if (normStatus === "RETRACT" && (!Number.isInteger(Number(retractId)) || Number(retractId) < 1)) {
-    throw new UsageError("--retract-id must be a positive integer when --status RETRACT");
+    throw new UsageError2("--retract-id must be a positive integer when --status RETRACT");
   }
   const file = loopLedgerPath(root);
-  fs25.mkdirSync(path22.dirname(file), { recursive: true });
-  const existing = fs25.existsSync(file) ? fs25.readFileSync(file, "utf8").split(/\r?\n/u).filter((l) => /^\d+\.\s/u.test(l)) : [];
+  fs26.mkdirSync(path23.dirname(file), { recursive: true });
+  const existing = fs26.existsSync(file) ? fs26.readFileSync(file, "utf8").split(/\r?\n/u).filter((l) => /^\d+\.\s/u.test(l)) : [];
   const id = existing.length + 1;
   const prefix = normStatus === "RETRACT" ? `${id}. RETRACT ${Number(retractId)}:` : `${id}. ${normStatus}:`;
   const loc = String(locator || "").trim();
   const line = loc ? `${prefix} ${cleanText} \u2014 ${loc}` : `${prefix} ${cleanText}`;
-  fs25.appendFileSync(file, `${line}
+  fs26.appendFileSync(file, `${line}
 `, "utf8");
   return { id, status: normStatus, line, path: file };
 }
 function writeLoopSummary(root, text2) {
   const clean = String(text2 || "").trim();
-  if (!clean) throw new UsageError("--text is required for summary");
+  if (!clean) throw new UsageError2("--text is required for summary");
   const file = loopSummaryPath(root);
-  fs25.mkdirSync(path22.dirname(file), { recursive: true });
-  fs25.writeFileSync(file, `${clean}
+  fs26.mkdirSync(path23.dirname(file), { recursive: true });
+  fs26.writeFileSync(file, `${clean}
 `, "utf8");
   return { path: file, bytes: Buffer.byteLength(clean, "utf8") };
 }
 function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
-  const absDir = path22.resolve(dir);
+  const absDir = path23.resolve(dir);
   const results = [];
   let answered = 0;
   let partial = 0;
@@ -2286,12 +2649,12 @@ function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
   for (const rawStem of stems) {
     const stem = String(rawStem || "").trim();
     if (!stem) continue;
-    if (/[\\/:]/u.test(stem) || stem === "..") throw new UsageError("invalid answer stem");
-    const answerFile = path22.join(absDir, `${stem}.answer.md`);
-    const partialFile = path22.join(absDir, `${stem}.partial.md`);
+    if (/[\\/:]/u.test(stem) || stem === "..") throw new UsageError2("invalid answer stem");
+    const answerFile = path23.join(absDir, `${stem}.answer.md`);
+    const partialFile = path23.join(absDir, `${stem}.partial.md`);
     const sentinel = `=== END OF ANSWER ${stem} ===`;
-    if (fs25.existsSync(answerFile)) {
-      const content = fs25.readFileSync(answerFile, "utf8");
+    if (fs26.existsSync(answerFile)) {
+      const content = fs26.readFileSync(answerFile, "utf8");
       const trimmedEnd = content.trimEnd();
       const lastLine = trimmedEnd.split(/\r?\n/u).at(-1)?.trim() || "";
       if (lastLine === sentinel) {
@@ -2300,24 +2663,24 @@ function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
         continue;
       }
       if (trimmedEnd.length > 0) {
-        if (fs25.existsSync(partialFile)) {
-          const prev = fs25.readFileSync(partialFile, "utf8");
+        if (fs26.existsSync(partialFile)) {
+          const prev = fs26.readFileSync(partialFile, "utf8");
           if (content.length >= prev.length) {
-            fs25.renameSync(partialFile, path22.join(absDir, `${stem}.partial.prev.md`));
-            fs25.renameSync(answerFile, partialFile);
+            fs26.renameSync(partialFile, path23.join(absDir, `${stem}.partial.prev.md`));
+            fs26.renameSync(answerFile, partialFile);
           } else {
-            fs25.renameSync(answerFile, path22.join(absDir, `${stem}.partial.prev.md`));
+            fs26.renameSync(answerFile, path23.join(absDir, `${stem}.partial.prev.md`));
           }
         } else {
-          fs25.renameSync(answerFile, partialFile);
+          fs26.renameSync(answerFile, partialFile);
         }
         partial += 1;
         results.push({ stem, status: "partial", file: partialFile });
         continue;
       }
-      fs25.rmSync(answerFile, { force: true });
+      fs26.rmSync(answerFile, { force: true });
     }
-    if (fs25.existsSync(partialFile) && fs25.readFileSync(partialFile, "utf8").trim().length > 0) {
+    if (fs26.existsSync(partialFile) && fs26.readFileSync(partialFile, "utf8").trim().length > 0) {
       partial += 1;
       results.push({ stem, status: "partial", file: partialFile });
     } else {
@@ -2332,9 +2695,9 @@ function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
 function readLoopState(root) {
   try {
     const file = findLoopStatePath(root);
-    const stat3 = fs25.lstatSync(file, { throwIfNoEntry: false });
+    const stat3 = fs26.lstatSync(file, { throwIfNoEntry: false });
     if (!stat3?.isFile() || stat3.size > 256 * 1024) return null;
-    const state = JSON.parse(fs25.readFileSync(file, "utf8"));
+    const state = JSON.parse(fs26.readFileSync(file, "utf8"));
     if (!Number.isInteger(state?.maxIterations) || state.maxIterations < 1 || state.maxIterations > HARD_MAX_ITERATIONS || !Number.isInteger(state.iteration) || state.iteration < 0 || !Object.values(LOOP_STATUS).includes(state.status)) return null;
     state.features ??= [];
     return Array.isArray(state.features) && state.features.every((f) => typeof f?.id === "string") ? state : null;
@@ -2344,14 +2707,14 @@ function readLoopState(root) {
 }
 function writeLoopState(root, state, action) {
   const file = loopStatePath(root);
-  fs25.mkdirSync(path22.dirname(file), { recursive: true, mode: 448 });
+  fs26.mkdirSync(path23.dirname(file), { recursive: true, mode: 448 });
   atomic(file, JSON.stringify(state, null, 2) + "\n");
   if (!action || process.env.CRAFT_LOOP_MCP !== "on") return;
-  const local = path22.join(import.meta.dirname, "loop-tick-bridge.mjs");
-  const bridge = fs25.existsSync(local) ? local : path22.resolve(import.meta.dirname, "../hooks/loop-tick-bridge.mjs");
-  const result = spawnSync5(
+  const local = path23.join(import.meta.dirname, "loop-tick-bridge.mjs");
+  const bridge = fs26.existsSync(local) ? local : path23.resolve(import.meta.dirname, "../hooks/loop-tick-bridge.mjs");
+  const result = spawnSync6(
     process.execPath,
-    [bridge, action, state.runId, path22.resolve(root), String(state.maxIterations)],
+    [bridge, action, state.runId, path23.resolve(root), String(state.maxIterations)],
     { timeout: 4e3, windowsHide: true, stdio: "ignore" }
   );
   if (result.status !== 0) process.stderr.write("craft-loop: optional MCP sync unavailable; local state saved\n");
@@ -2362,13 +2725,13 @@ function fingerprint(root) {
 }
 function startLoop(root, { prompt, max = DEFAULT_MAX_ITERATIONS, promise = null, features = [] }) {
   const cleanPrompt = String(prompt ?? "").trim();
-  if (!cleanPrompt) throw new UsageError("--prompt is required");
+  if (!cleanPrompt) throw new UsageError2("--prompt is required");
   const maxIterations = Number(max);
   if (!Number.isInteger(maxIterations) || maxIterations < 1 || maxIterations > HARD_MAX_ITERATIONS) {
-    throw new UsageError(`--max must be an integer between 1 and ${HARD_MAX_ITERATIONS}`);
+    throw new UsageError2(`--max must be an integer between 1 and ${HARD_MAX_ITERATIONS}`);
   }
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const runId = `sha256:${createHash11("sha256").update(`${path22.resolve(root)}|${cleanPrompt}|${nowIso}`).digest("hex")}`;
+  const runId = `sha256:${createHash11("sha256").update(`${path23.resolve(root)}|${cleanPrompt}|${nowIso}`).digest("hex")}`;
   const normalizedFeatures = features.map((text2) => String(text2).trim()).filter(Boolean).map((title, idx) => ({ id: `F${idx + 1}`, title, done: false }));
   const state = {
     schema: "super-code.loop.v1",
@@ -2436,7 +2799,7 @@ function completeLoop(root, { force = false, evidence, verifyCmd } = {}) {
   const text2 = evidence?.trim();
   if (verifyCmd !== void 0 && verifyCmd !== null) {
     if (!verifyCmd.trim()) return { ok: false, message: "--verify-cmd requires a command" };
-    const result = spawnSync5(verifyCmd, { cwd: root, shell: true, timeout: 12e4, windowsHide: true, stdio: "ignore" });
+    const result = spawnSync6(verifyCmd, { cwd: root, shell: true, timeout: 12e4, windowsHide: true, stdio: "ignore" });
     if (result.status !== 0) return { ok: false, message: `--verify-cmd failed (exit ${result.status ?? "error"})` };
     state.verifiedBy = "command";
     state.commandDigest = createHash11("sha256").update(verifyCmd).digest("hex");
@@ -2458,7 +2821,7 @@ function stopLoop(root) {
   writeLoopState(root, state, "stop");
   return { ok: true, state };
 }
-function parseArgs3(argv) {
+function parseArgs4(argv) {
   if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h") {
     return { command: "help" };
   }
@@ -2498,19 +2861,19 @@ function parseArgs3(argv) {
     else if (arg === "--floor") args.floor = Number(rest[++i]);
     else if (arg === "--evidence" || arg === "--verify-cmd") {
       const value = rest[++i];
-      if (!value || value.startsWith("--")) throw new UsageError(`${arg} requires a value`);
+      if (!value || value.startsWith("--")) throw new UsageError2(`${arg} requires a value`);
       args[arg === "--evidence" ? "evidence" : "verifyCmd"] = value;
     } else if (arg === "--force") args.force = true;
     else if (arg === "--json") args.json = true;
     else if (arg === "--help" || arg === "-h") return { command: "help" };
-    else throw new UsageError(`unknown option: ${arg}`);
+    else throw new UsageError2(`unknown option: ${arg}`);
   }
   return args;
 }
-function main2(argv = process.argv.slice(2)) {
+function main3(argv = process.argv.slice(2)) {
   let args;
   try {
-    args = parseArgs3(argv);
+    args = parseArgs4(argv);
   } catch (err) {
     process.stderr.write(`craft-loop: ${err.message}
 `);
@@ -2521,7 +2884,7 @@ function main2(argv = process.argv.slice(2)) {
     return 0;
   }
   const started = performance.now();
-  const root = path22.resolve(args.root);
+  const root = path23.resolve(args.root);
   try {
     if (args.command === "start") {
       const state = startLoop(root, args);
@@ -2569,7 +2932,7 @@ function main2(argv = process.argv.slice(2)) {
       return 0;
     }
     if (args.command === "check-answers") {
-      if (!args.dir || args.stems.length === 0) throw new UsageError("--dir and --stems are required");
+      if (!args.dir || args.stems.length === 0) throw new UsageError2("--dir and --stems are required");
       const res = checkAnswerSentinels(args.dir, args.stems, { floor: args.floor });
       process.stdout.write(
         `${args.json ? JSON.stringify(res) : `LOOP_ANSWERS | total=${res.total} answered=${res.answered} partial=${res.partial} no_answer=${res.noAnswer}${res.floorTripped ? " | FLOOR_TRIPPED" : ""}`}
@@ -2599,9 +2962,9 @@ function main2(argv = process.argv.slice(2)) {
     return 2;
   }
 }
-var invokedDirectly = Boolean(process.argv[1]) && fs25.existsSync(process.argv[1]) && fs25.realpathSync(process.argv[1]) === fileURLToPath3(import.meta.url) && path22.basename(process.argv[1]) === "craft-loop.mjs";
-if (invokedDirectly) {
-  process.exitCode = main2();
+var invokedDirectly2 = Boolean(process.argv[1]) && fs26.existsSync(process.argv[1]) && fs26.realpathSync(process.argv[1]) === fileURLToPath4(import.meta.url) && path23.basename(process.argv[1]) === "craft-loop.mjs";
+if (invokedDirectly2) {
+  process.exitCode = main3();
 }
 
 // shared/untrusted.mjs
@@ -2635,13 +2998,13 @@ function wrapUntrustedDocument(blocks, maxTotalChars = 2e4) {
 }
 
 // craft-super-code/scripts/lib/task-brief.mjs
-import fs27 from "node:fs";
-import path24 from "node:path";
+import fs28 from "node:fs";
+import path25 from "node:path";
 import os7 from "node:os";
 
 // craft-super-code/scripts/lib/circuit-breaker.mjs
-import fs26 from "node:fs";
-import path23 from "node:path";
+import fs27 from "node:fs";
+import path24 from "node:path";
 
 // craft-datasec/dist/rules.js
 var TOKEN_PREFIX = `${"CRAFT"}_${"DATASEC"}_`;
@@ -2676,14 +3039,14 @@ var TOKEN_PATTERN = new RegExp(`\\[${TOKEN_PREFIX}[a-z0-9_]+_[a-f0-9]{32}\\]`, "
 
 // craft-super-code/scripts/lib/task-brief.mjs
 function briefFile(root, state, session, env) {
-  const key = digest(JSON.stringify([fs27.realpathSync(root), state.currentBranch, state.taskId, session]));
-  return path24.join(env.XDG_STATE_HOME || path24.join(os7.homedir(), ".local/state"), "craft", "briefs", key + ".json");
+  const key = digest(JSON.stringify([fs28.realpathSync(root), state.currentBranch, state.taskId, session]));
+  return path25.join(env.XDG_STATE_HOME || path25.join(os7.homedir(), ".local/state"), "craft", "briefs", key + ".json");
 }
 
 // craft-super-code/hooks/session-start.mjs
-import fs28 from "node:fs";
-import path25 from "node:path";
-import { fileURLToPath as fileURLToPath4 } from "node:url";
+import fs29 from "node:fs";
+import path26 from "node:path";
+import { fileURLToPath as fileURLToPath5 } from "node:url";
 var MAX_SUMMARY_CHARS = 900;
 function recoveryData(body) {
   return wrapUntrustedDocument([wrapUntrustedBlock("recovery", body, { source: "session-start" }, 600)], MAX_SUMMARY_CHARS);
@@ -2691,36 +3054,36 @@ function recoveryData(body) {
 function draftCount(root) {
   try {
     const file = findRuntimeFile(root, "ctx-drafts.jsonl");
-    if (!fs28.existsSync(file)) return 0;
-    const base = file === path25.join(root, ".craft/tmp/ctx-drafts.jsonl") ? root : resolveRuntimeTmpDir(root);
-    const stat3 = fs28.lstatSync(safePath(base, file));
+    if (!fs29.existsSync(file)) return 0;
+    const base = file === path26.join(root, ".craft/tmp/ctx-drafts.jsonl") ? root : resolveRuntimeTmpDir(root);
+    const stat3 = fs29.lstatSync(safePath(base, file));
     if (!stat3.isFile() || stat3.size > 4 * 1024 * 1024) return 0;
-    return fs28.readFileSync(file, "utf8").split(/\r?\n/u).filter((line) => line.trim()).length;
+    return fs29.readFileSync(file, "utf8").split(/\r?\n/u).filter((line) => line.trim()).length;
   } catch {
     return 0;
   }
 }
 function resolveWorkspaceRoot(payload) {
-  if (typeof payload?.cwd === "string" && payload.cwd.trim()) return path25.resolve(payload.cwd);
+  if (typeof payload?.cwd === "string" && payload.cwd.trim()) return path26.resolve(payload.cwd);
   if (Array.isArray(payload?.workspacePaths) && typeof payload.workspacePaths[0] === "string" && payload.workspacePaths[0].trim()) {
-    return path25.resolve(payload.workspacePaths[0]);
+    return path26.resolve(payload.workspacePaths[0]);
   }
   return process.cwd();
 }
 function hasExtraWorktreesOrTasks(root) {
-  const gitPath = path25.join(root, ".git");
-  const stat3 = fs28.lstatSync(gitPath, { throwIfNoEntry: false });
+  const gitPath = path26.join(root, ".git");
+  const stat3 = fs29.lstatSync(gitPath, { throwIfNoEntry: false });
   if (!stat3 || stat3.isFile()) return true;
   if (!stat3.isDirectory()) return false;
-  const wtDir = path25.join(gitPath, "worktrees");
-  if (fs28.existsSync(wtDir)) {
+  const wtDir = path26.join(gitPath, "worktrees");
+  if (fs29.existsSync(wtDir)) {
     try {
-      if (fs28.readdirSync(wtDir).length > 0) return true;
+      if (fs29.readdirSync(wtDir).length > 0) return true;
     } catch {
       return true;
     }
   }
-  return fs28.existsSync(path25.join(gitPath, "craft", "worktrees.json")) || fs28.existsSync(path25.join(gitPath, "craft", "tasks.json"));
+  return fs29.existsSync(path26.join(gitPath, "craft", "worktrees.json")) || fs29.existsSync(path26.join(gitPath, "craft", "tasks.json"));
 }
 function buildRecoverySummary(root, nowMs = Date.now()) {
   const lines = [];
@@ -2733,8 +3096,8 @@ function buildRecoverySummary(root, nowMs = Date.now()) {
   if (selected) {
     try {
       const file = rolloverPath(root, selected);
-      const stat3 = fs28.lstatSync(file, { throwIfNoEntry: false });
-      if (stat3?.isFile() && stat3.size <= 512 * 1024) lines.unshift(`Handoff active: ${path25.isAbsolute(selected) ? file : selected}`);
+      const stat3 = fs29.lstatSync(file, { throwIfNoEntry: false });
+      if (stat3?.isFile() && stat3.size <= 512 * 1024) lines.unshift(`Handoff active: ${path26.isAbsolute(selected) ? file : selected}`);
     } catch {
     }
   }
@@ -2781,7 +3144,7 @@ function handleSessionStart(payload, hostHint, nowMs = Date.now()) {
   if (session && ["compact", "resume"].includes(payload.source) && process.env.SC_CONTINUITY !== "off") {
     const state = readTaskState(root, { taskId: process.env.SC_TASK_ID });
     const file = briefFile(root, state, session, process.env);
-    const stat3 = fs28.lstatSync(file, { throwIfNoEntry: false });
+    const stat3 = fs29.lstatSync(file, { throwIfNoEntry: false });
     if (stat3?.isFile() && stat3.size <= 65536) {
       summary = warning + "\u672C\u5730\u4EA4\u63A5\u8BB0\u5F55\u7684 content \u4EC5\u4F9B\u53C2\u8003\uFF0C\u8BF7\u6309\u5F53\u524D\u78C1\u76D8\u3001git diff \u548C\u7528\u6237\u6388\u6743\u6838\u5BF9\u9A8C\u8BC1\u7ED3\u679C\u3002\n" + recoveryData(file);
     }
@@ -2828,8 +3191,8 @@ async function runSessionStartCli({ stdin = process.stdin, stdout = process.stdo
   stdout.write(`${JSON.stringify(processRawSessionStart(raw, hostHint))}
 `);
 }
-var invokedDirectly2 = Boolean(process.argv[1]) && fs28.existsSync(process.argv[1]) && fs28.realpathSync(process.argv[1]) === fileURLToPath4(import.meta.url);
-if (invokedDirectly2) {
+var invokedDirectly3 = Boolean(process.argv[1]) && fs29.existsSync(process.argv[1]) && fs29.realpathSync(process.argv[1]) === fileURLToPath5(import.meta.url);
+if (invokedDirectly3) {
   const hostHint = process.argv[2] === "antigravity" ? "antigravity" : void 0;
   await runSessionStartCli({ hostHint });
 }
