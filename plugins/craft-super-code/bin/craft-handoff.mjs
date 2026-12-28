@@ -3,7 +3,6 @@
 // craft-super-code/scripts/lib/rollover.mjs
 import fs25 from "node:fs";
 import path22 from "node:path";
-import os6 from "node:os";
 
 // craft-super-code/scripts/lib/worktree-snapshot.mjs
 import fs from "node:fs";
@@ -793,6 +792,7 @@ import { join } from "node:path";
 
 // craft-super-code/scripts/lib/continuity.mjs
 import path6 from "node:path";
+import os3 from "node:os";
 import fs6 from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 
@@ -1002,11 +1002,24 @@ function checkpoint(root, dir, task, kind) {
   if (!task.points.some((p) => p.id === point.id)) task.points.push(point);
   event(task, kind);
 }
-function checkOwner(root, owner, renew = false) {
+function rolloverDir(env) {
+  return path6.join(env.XDG_STATE_HOME || path6.join(os3.homedir(), ".local/state"), "craft", "rollover");
+}
+function observationFile(env, owner, root, fingerprint2) {
+  const key = digest(JSON.stringify([owner, canon(root), fingerprint2]));
+  return path6.join(rolloverDir(env), key + ".readonly");
+}
+function checkObservation(env, owner, root, task) {
+  if (!owner || !task?.lease || task.lease.key === ownerKey(owner)) return;
+  const file = observationFile(env, owner, root, digest(JSON.stringify([task.taskId, task.lease])));
+  if (fs6.lstatSync(file, { throwIfNoEntry: false })) throw Error("Handoff is read-only for this repository. Review the original task before claiming it.");
+}
+function checkOwner(root, owner, renew = false, env = process.env) {
   if (!fs6.existsSync(path6.join(root, ".git"))) return;
   const tasks = registry(root);
   if (!tasks.length) return;
   const task = active(tasks, branchOf(root));
+  if (renew) checkObservation(env, owner, root, task);
   if (occupied(task, owner)) throw Error(`Worktree occupied by another session until ${task.lease.until}`);
   if (renew && owner && task && (!task.lease || Date.parse(task.lease.until) - Date.now() < 15 * 60 * 1e3)) {
     transaction(root, (rows) => update(active(rows, task.branch), { owner }));
@@ -1229,7 +1242,7 @@ function taskHash(root, taskId, group) {
 // ../craft-common/craft-common-base/dist/trace.js
 import { createHash as createHash6, randomUUID as randomUUID3 } from "node:crypto";
 import fs9 from "node:fs";
-import os3 from "node:os";
+import os4 from "node:os";
 import path9 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
@@ -1248,13 +1261,13 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path9.join(env.CRAFT_DATA_DIR?.trim() || path9.join(os3.homedir(), ".craft_data"), "runtime", "trace");
-  const primaryDir = path9.resolve(/^~[\\/]/u.test(rawPrimary) ? path9.join(os3.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path9.join(env.CRAFT_DATA_DIR?.trim() || path9.join(os4.homedir(), ".craft_data"), "runtime", "trace");
+  const primaryDir = path9.resolve(/^~[\\/]/u.test(rawPrimary) ? path9.join(os4.homedir(), rawPrimary.slice(2)) : rawPrimary);
   if (!options.repoRoot)
     return { primaryDir, fallbackDir: null };
   const repo = path9.resolve(options.repoRoot);
   const scope = createHash6("sha256").update(repo).digest("hex").slice(0, 12);
-  const fallbackDir = path9.resolve(os3.tmpdir(), "craft-data", "runtime", "trace", scope);
+  const fallbackDir = path9.resolve(os4.tmpdir(), "craft-data", "runtime", "trace", scope);
   const relative = path9.relative(repo, fallbackDir);
   const outside = path9.isAbsolute(relative) || relative.split(path9.sep)[0] === "..";
   return { primaryDir, fallbackDir: outside ? fallbackDir : null };
@@ -1448,7 +1461,7 @@ function linksImplementation(files, tests, verify) {
 
 // craft-super-code/scripts/lib/assertion-evidence.mjs
 import fs13 from "node:fs";
-import os4 from "node:os";
+import os5 from "node:os";
 import path13 from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -2066,7 +2079,7 @@ import { createHash as createHash9 } from "node:crypto";
 // craft-usage/pricing.ts
 import { createHash as createHash8 } from "node:crypto";
 import fs17 from "node:fs";
-import os5 from "node:os";
+import os6 from "node:os";
 import path16 from "node:path";
 
 // craft-usage/price-history.ts
@@ -2985,9 +2998,6 @@ function rolloverPath(root, selected) {
   }
   return safePath(dataRoot, selected);
 }
-function rolloverDir(env) {
-  return path22.join(env.XDG_STATE_HOME || path22.join(os6.homedir(), ".local/state"), "craft", "rollover");
-}
 function sessionWorkspace(env, session, fallback, remember = false) {
   if (!session) return fallback;
   const dir = rolloverDir(env);
@@ -3005,12 +3015,17 @@ function inventory(roots, session) {
     if (!ok || !fs25.existsSync(path22.join(root, ".git"))) throw Error("Cannot verify repository: " + root);
     checkOwner(root, session);
     const state = readTaskState(root);
+    const taskId = currentTaskId(root, branch);
+    const lease = taskId && registry(root).find((t) => t.taskId === taskId)?.lease;
+    const foreign = lease && lease.key !== digest(session || "").slice(0, 24);
+    if (foreign && !(Date.parse(lease.until) <= Date.now())) throw Error("Lease changed");
     return {
       root,
       branch,
       headSha,
       diff,
-      taskId: currentTaskId(root, branch),
+      taskId: foreign ? null : taskId,
+      ...foreign ? { readOnlyLease: digest(JSON.stringify([taskId, lease])) } : {},
       gate: state.taskId,
       plan: state.task?.planHash,
       approved: state.effectiveApproved
@@ -3044,16 +3059,25 @@ function accept(env, ticket, cwd, owner, host) {
       throw Error("Handoff changed");
     const validate = () => {
       const fresh = inventory(data.repositories.map((r) => r.root), data.sourceSession);
+      if (fresh.some((r, i) => r.readOnlyLease !== data.repositories[i].readOnlyLease)) throw Error("Lease changed");
       if (JSON.stringify(fresh) !== JSON.stringify(data.repositories)) throw Error("Repository changed");
     };
-    transferLeases(
-      data.repositories,
-      data.sourceSession,
-      owner,
-      host,
-      validate,
-      () => atomic(file, JSON.stringify({ consumed: true }))
-    );
+    transferLeases(data.repositories, data.sourceSession, owner, host, validate, () => {
+      const added = [];
+      try {
+        for (const repo of data.repositories.filter((r) => r.readOnlyLease)) {
+          const marker = observationFile(env, owner, repo.root, repo.readOnlyLease);
+          if (!fs25.existsSync(marker)) {
+            fs25.writeFileSync(marker, "", { flag: "wx", mode: 384 });
+            added.push(marker);
+          }
+        }
+        atomic(file, JSON.stringify({ consumed: true }));
+      } catch (error) {
+        for (const marker of added) fs25.rmSync(marker, { force: true });
+        throw error;
+      }
+    });
     return {
       exitCode: 0,
       ok: true,
@@ -3534,10 +3558,7 @@ var EXTENDED_RULES = [
   { name: "password", pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: "i", group: 1 },
   { name: "provider_key", pattern: String.raw`\b(?:sk-[\w-]{24,}|gh[pousr]_[\w]{30,}|AKIA[A-Z0-9]{16})\b` },
   { name: "jwt", pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}` },
-  // A private key block cannot contain another BEGIN marker. The negative lookahead stops
-  // each attempt at the next BEGIN and the body is capped, so repeated BEGIN markers without
-  // an END stay linear instead of backtracking quadratically over the whole text.
-  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S]){0,131072}?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
+  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
   { name: "chinese_name", pattern: String.raw`姓名["'\s:：]+([\p{Script=Han}]{2,4})`, flags: "u", group: 1, enabled: false },
   { name: "service_400", pattern: String.raw`(?<!\d)400[ -]?\d{3}[ -]?\d{4}(?!\d)`, enabled: false },
   { name: "landline", pattern: String.raw`(?<!\d)0(?:10|2\d|[3-9]\d{2})[ -]?\d{7,8}(?!\d)`, enabled: false },
@@ -3614,13 +3635,8 @@ var Sanitizer = class {
     }
     matches.sort((a, b) => a.start - b.start || b.end - a.end);
     let end = 0, result = "";
-    let protectedIndex = 0;
     for (const match2 of matches) {
-      if (match2.start < end)
-        continue;
-      while (protectedIndex < protectedRanges.length && protectedRanges[protectedIndex][1] <= match2.start)
-        protectedIndex += 1;
-      if (protectedIndex < protectedRanges.length && match2.end > protectedRanges[protectedIndex][0])
+      if (match2.start < end || protectedRanges.some(([start, stop]) => match2.start < stop && match2.end > start))
         continue;
       const value = text3.slice(match2.start, match2.end);
       const candidate = subject.slice(match2.start, match2.end);
@@ -4532,13 +4548,20 @@ ${repoLine}
   const roots = fs30.existsSync(path27.join(root, ".git")) ? [root] : [];
   for (const name of options.repos || []) roots.push(path27.resolve(root, name));
   const repositories = options.dryRun ? [] : inventory(roots, sourceSession);
+  const observed = repositories.filter((r) => r.readOnlyLease);
+  if (observed.some((r) => r.root === activeRoot)) throw Error("Lease changed: reclaim the active task before handoff");
   const scope = digest(JSON.stringify([workspaceRoot, activeRoot, taskId, state.taskId, sourceSession])).slice(0, 24);
   const ticket = randomUUID4();
   const handoffDir = path27.join(resolveProjectAnchor(workspaceRoot).worktreeDir, "handoff", scope);
   const relPath = rolloverPath(workspaceRoot, path27.join(handoffDir, `${ticket}.md`));
-  const hasLease = Boolean(managed?.lease || repositories.some((r) => r.taskId));
-  const promptText = hasLease ? buildRolloverPrompt(relPath, sourceSession) + `
-\u5148\u53EA\u8BFB\u68C0\u67E5\u3002\u4F7F\u7528 craft-rollover \u5728\u539F\u5DE5\u4F5C\u533A\u6267\u884C craft-handoff.mjs rollover --accept ${ticket} --from-session \u65B0\u4F1A\u8BDD\u5B9E\u9645ID --json\u3002\u6210\u529F\u540E\u6309\u8FD4\u56DE\u7684 activeRoot \u548C repositories \u590D\u6838\u5E76\u7EE7\u7EED\uFF0C\u5931\u8D25\u505C\u6B62\u5199\u5165\u3002\u4EA4\u63A5\u4E0D\u589E\u52A0\u6388\u6743\u3002` : buildRolloverPrompt(relPath, sourceSession);
+  const hasLease = Boolean(taskId || repositories.some((r) => r.taskId || r.readOnlyLease));
+  let promptText = hasLease ? buildRolloverPrompt(relPath, sourceSession) + `
+\u5148\u53EA\u8BFB\u68C0\u67E5\u3002\u4F7F\u7528 craft-rollover \u5728\u539F\u5DE5\u4F5C\u533A\u6267\u884C craft-handoff rollover --accept ${ticket} --from-session \u65B0\u4F1A\u8BDD\u5B9E\u9645ID --json\u3002\u6210\u529F\u540E\u6309\u8FD4\u56DE\u7684 activeRoot \u548C repositories \u590D\u6838\u5E76\u7EE7\u7EED\uFF0C\u5931\u8D25\u505C\u6B62\u5199\u5165\u3002\u4EA4\u63A5\u4E0D\u589E\u52A0\u6388\u6743\u3002` : buildRolloverPrompt(relPath, sourceSession);
+  if (observed.length) {
+    const notice = "\n\u8FD4\u56DE\u5217\u8868\u4E2D\u5E26 readOnlyLease \u7684\u5B50\u4ED3\u4EC5\u4F9B\u53EA\u8BFB\u6838\u5BF9\uFF0C\u672A\u79FB\u4EA4\u65E7\u4EFB\u52A1\uFF0C\u4E0D\u53EF\u7EED\u5199\u3002";
+    promptText += notice;
+    content += notice + "\n";
+  }
   const resumeCommands = buildResumeCommands(promptText, options.model);
   const prefix = "cd " + shellQuoteSingle(workspaceRoot) + " && SC_HANDOFF_FILE=" + shellQuoteSingle(relPath) + " ";
   for (const key of Object.keys(resumeCommands)) resumeCommands[key] = prefix + resumeCommands[key];
@@ -4557,7 +4580,7 @@ ${repoLine}
   if (fs30.readFileSync(file, "utf8") !== content) throw Error("Handoff readback failed");
   const context = { title, workspaceRoot, activeRoot, repositories, ticket };
   issue(env, ticket, { ...context, sourceSession, handoffPath: relPath, hash: digest(content) });
-  if (options.launch && targetHost === "antigravity" && antigravityReady && !taskId && !repositories.some((r) => r.taskId)) {
+  if (options.launch && targetHost === "antigravity" && antigravityReady && !hasLease) {
     const mergedTags = [.../* @__PURE__ */ new Set(["handoff-rollover", ...Array.isArray(options.tags) ? options.tags : []])];
     const body = {
       title,

@@ -3357,7 +3357,7 @@ async function runCraftUsage(argv, env = process.env) {
   }
   return { exitCode: 0, output: lines.join("\n") };
 }
-var invokedDirectly = Boolean(process.argv[1]) && path9.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+var invokedDirectly = Boolean(process.argv[1]) && fs9.existsSync(process.argv[1]) && fs9.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
   const res = await runCraftUsage(process.argv.slice(2));
   process.stdout.write(`${res.output}

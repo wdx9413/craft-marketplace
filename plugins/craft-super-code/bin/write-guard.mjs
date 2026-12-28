@@ -347,6 +347,7 @@ function parseSimpleYaml(text3) {
 
 // craft-super-code/scripts/lib/continuity.mjs
 import path5 from "node:path";
+import os3 from "node:os";
 import fs5 from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 
@@ -508,11 +509,24 @@ function update(task, opts) {
 function ownerFor(input, env = process.env) {
   return env.SC_SESSION_ID || input?.session_id || input?.sessionId || input?.conversationId;
 }
-function checkOwner(root, owner, renew = false) {
+function rolloverDir(env) {
+  return path5.join(env.XDG_STATE_HOME || path5.join(os3.homedir(), ".local/state"), "craft", "rollover");
+}
+function observationFile(env, owner, root, fingerprint) {
+  const key = digest(JSON.stringify([owner, canon(root), fingerprint]));
+  return path5.join(rolloverDir(env), key + ".readonly");
+}
+function checkObservation(env, owner, root, task) {
+  if (!owner || !task?.lease || task.lease.key === ownerKey(owner)) return;
+  const file = observationFile(env, owner, root, digest(JSON.stringify([task.taskId, task.lease])));
+  if (fs5.lstatSync(file, { throwIfNoEntry: false })) throw Error("Handoff is read-only for this repository. Review the original task before claiming it.");
+}
+function checkOwner(root, owner, renew = false, env = process.env) {
   if (!fs5.existsSync(path5.join(root, ".git"))) return;
   const tasks = registry(root);
   if (!tasks.length) return;
   const task = active(tasks, branchOf(root));
+  if (renew) checkObservation(env, owner, root, task);
   if (occupied(task, owner)) throw Error(`Worktree occupied by another session until ${task.lease.until}`);
   if (renew && owner && task && (!task.lease || Date.parse(task.lease.until) - Date.now() < 15 * 60 * 1e3)) {
     transaction(root, (rows) => update(active(rows, task.branch), { owner }));
@@ -536,7 +550,7 @@ function taskHash(root, taskId, group) {
 // ../craft-common/craft-common-base/dist/trace.js
 import { createHash as createHash4, randomUUID as randomUUID3 } from "node:crypto";
 import fs7 from "node:fs";
-import os3 from "node:os";
+import os4 from "node:os";
 import path7 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
@@ -555,13 +569,13 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path7.join(env.CRAFT_DATA_DIR?.trim() || path7.join(os3.homedir(), ".craft_data"), "runtime", "trace");
-  const primaryDir = path7.resolve(/^~[\\/]/u.test(rawPrimary) ? path7.join(os3.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path7.join(env.CRAFT_DATA_DIR?.trim() || path7.join(os4.homedir(), ".craft_data"), "runtime", "trace");
+  const primaryDir = path7.resolve(/^~[\\/]/u.test(rawPrimary) ? path7.join(os4.homedir(), rawPrimary.slice(2)) : rawPrimary);
   if (!options.repoRoot)
     return { primaryDir, fallbackDir: null };
   const repo = path7.resolve(options.repoRoot);
   const scope = createHash4("sha256").update(repo).digest("hex").slice(0, 12);
-  const fallbackDir = path7.resolve(os3.tmpdir(), "craft-data", "runtime", "trace", scope);
+  const fallbackDir = path7.resolve(os4.tmpdir(), "craft-data", "runtime", "trace", scope);
   const relative = path7.relative(repo, fallbackDir);
   const outside = path7.isAbsolute(relative) || relative.split(path7.sep)[0] === "..";
   return { primaryDir, fallbackDir: outside ? fallbackDir : null };
@@ -669,13 +683,13 @@ function wrapUntrustedDocument(blocks, maxTotalChars = 2e4) {
 
 // craft-super-code/scripts/lib/security-patterns.mjs
 import fs10 from "node:fs";
-import os5 from "node:os";
+import os6 from "node:os";
 import path10 from "node:path";
 
 // shared/trust.mjs
 import crypto from "node:crypto";
 import fs8 from "node:fs";
-import os4 from "node:os";
+import os5 from "node:os";
 import path8 from "node:path";
 import { parseArgs } from "node:util";
 var TRUST_SCHEMA = "craft.trust.v1";
@@ -692,7 +706,7 @@ function digestValue(value) {
 }
 function resolveDataRoot(options = {}) {
   const root = options.dataDir || process.env.CRAFT_DATA_DIR;
-  return path8.resolve(root || path8.join(options.homeDir || os4.homedir(), ".craft_data"));
+  return path8.resolve(root || path8.join(options.homeDir || os5.homedir(), ".craft_data"));
 }
 function trustStorePath(options = {}) {
   return path8.join(resolveDataRoot(options), "global", "trust.json");
@@ -3334,7 +3348,7 @@ function classifyChangedFiles(root, options = {}) {
 
 // craft-super-code/scripts/lib/assertion-evidence.mjs
 import fs18 from "node:fs";
-import os6 from "node:os";
+import os7 from "node:os";
 import path18 from "node:path";
 import { fileURLToPath as fileURLToPath3, pathToFileURL } from "node:url";
 
@@ -3952,7 +3966,7 @@ import { createHash as createHash10 } from "node:crypto";
 // craft-usage/pricing.ts
 import { createHash as createHash9 } from "node:crypto";
 import fs22 from "node:fs";
-import os7 from "node:os";
+import os8 from "node:os";
 import path21 from "node:path";
 
 // craft-usage/price-history.ts
@@ -4953,7 +4967,7 @@ function decideWriteGuard(input, options = {}) {
       while (!fs30.existsSync(path27.join(target, ".git")) && path27.dirname(target) !== target) target = path27.dirname(target);
       const repoDir = fs30.existsSync(path27.join(target, ".git")) ? target : root;
       if (!options.checkedRepos || !options.checkedRepos.has(repoDir)) {
-        checkOwner(repoDir, ownerFor(input, env), true);
+        checkOwner(repoDir, ownerFor(input, env), true, env);
         options.checkedRepos?.add(repoDir);
       }
     } catch (error) {

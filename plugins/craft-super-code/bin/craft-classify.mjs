@@ -3352,6 +3352,7 @@ import { join as join4 } from "node:path";
 
 // craft-super-code/scripts/lib/continuity.mjs
 import path22 from "node:path";
+import os6 from "node:os";
 import fs25 from "node:fs";
 import { randomUUID as randomUUID3 } from "node:crypto";
 var active = (tasks, branch) => tasks.find((t) => t.branch === branch && !t.archivedAt);

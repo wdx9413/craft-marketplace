@@ -798,10 +798,7 @@ var EXTENDED_RULES = [
   { name: "password", pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: "i", group: 1 },
   { name: "provider_key", pattern: String.raw`\b(?:sk-[\w-]{24,}|gh[pousr]_[\w]{30,}|AKIA[A-Z0-9]{16})\b` },
   { name: "jwt", pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}` },
-  // A private key block cannot contain another BEGIN marker. The negative lookahead stops
-  // each attempt at the next BEGIN and the body is capped, so repeated BEGIN markers without
-  // an END stay linear instead of backtracking quadratically over the whole text.
-  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S]){0,131072}?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
+  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
   { name: "chinese_name", pattern: String.raw`姓名["'\s:：]+([\p{Script=Han}]{2,4})`, flags: "u", group: 1, enabled: false },
   { name: "service_400", pattern: String.raw`(?<!\d)400[ -]?\d{3}[ -]?\d{4}(?!\d)`, enabled: false },
   { name: "landline", pattern: String.raw`(?<!\d)0(?:10|2\d|[3-9]\d{2})[ -]?\d{7,8}(?!\d)`, enabled: false },
@@ -878,13 +875,8 @@ var Sanitizer = class {
     }
     matches.sort((a, b) => a.start - b.start || b.end - a.end);
     let end = 0, result = "";
-    let protectedIndex = 0;
     for (const match of matches) {
-      if (match.start < end)
-        continue;
-      while (protectedIndex < protectedRanges.length && protectedRanges[protectedIndex][1] <= match.start)
-        protectedIndex += 1;
-      if (protectedIndex < protectedRanges.length && match.end > protectedRanges[protectedIndex][0])
+      if (match.start < end || protectedRanges.some(([start, stop]) => match.start < stop && match.end > start))
         continue;
       const value = text2.slice(match.start, match.end);
       const candidate = subject.slice(match.start, match.end);
@@ -1989,9 +1981,6 @@ var Bm25Index = class {
     return results.sort((left, right) => right.score - left.score || left.id.localeCompare(right.id));
   }
 };
-
-// ../craft-common/craft-common-base/dist/embedding-retrieval.js
-import { DatabaseSync } from "node:sqlite";
 
 // ../craft-common/craft-common-base/dist/context-assets.js
 import { realpathSync as realpathSync2, existsSync as existsSync2 } from "node:fs";
@@ -7482,7 +7471,9 @@ async function runDocuments(argv, defaultRoot, transport = fetch) {
     const all = sources(root);
     if (command === "sources") {
       check(positionals.length === 2 && ["list", "doctor"].includes(action), "expected_list_or_doctor");
-      const result2 = all.map((s) => {
+      const selected = values.source === void 0 ? all : all.filter((s) => s.id === values.source);
+      check(values.source === void 0 || selected.length > 0, "unknown_source");
+      const result2 = selected.map((s) => {
         const record = { id: s.id, provider: s.provider, scope: s.scope, mode: s.mode };
         if (action === "list") return record;
         try {
@@ -7528,6 +7519,69 @@ async function runDocuments(argv, defaultRoot, transport = fetch) {
   }
 }
 
+// craft-context/collect.ts
+var subjects = /* @__PURE__ */ new Set(["project", "module", "domain", "service", "directory", "file", "issue", "decision", "note"]);
+var kinds = /* @__PURE__ */ new Set(["knowledge", "memory", "experience", "notes"]);
+function field(value, max = 500) {
+  if (typeof value !== "string" || !value.trim() || value.length > max || /^-/u.test(value.trim()) || /[\x00-\x1f]/u.test(value) || !admissible(value)) throw Error("unsafe_or_missing_field");
+  return value.trim();
+}
+function prepare(row, task) {
+  if (!row || typeof row !== "object" || Array.isArray(row)) throw Error("invalid_item");
+  const data = row;
+  if (Object.keys(data).some((k) => !["member", "summary", "source", "boundary", "verify", "subject", "counterexample"].includes(k))) throw Error("unknown_field");
+  const member = field(data.member);
+  const summary = field(data.summary, 180);
+  if (!kinds.has(member)) throw Error("unknown_member");
+  const args = member === "notes" ? ["note", "--subject", field(data.subject ?? "note")] : ["upsert", "--member", member, "--kind", member === "experience" ? "procedure" : "rule"];
+  if (member === "notes" ? !subjects.has(args[2]) : data.subject !== void 0) throw Error("invalid_subject");
+  if (data.counterexample !== void 0) args.push("--counter-example", field(data.counterexample));
+  return [
+    ...args,
+    "--task",
+    task,
+    "--scope",
+    "local",
+    "--draft",
+    "--json",
+    "--summary",
+    summary,
+    "--conclusion",
+    summary,
+    "--source",
+    task + " \xB7 " + field(data.source),
+    "--boundary",
+    field(data.boundary),
+    "--verify",
+    field(data.verify)
+  ];
+}
+function collect(input, apply, root, run) {
+  if (Buffer.byteLength(input) > 65536) throw Error("input_too_large");
+  const data = JSON.parse(input);
+  if (!data || Object.keys(data).sort().join() !== "items,task" || !Array.isArray(data.items) || !data.items.length || data.items.length > 12) throw Error("invalid_batch");
+  const task = field(data.task, 100);
+  if (!/^[\w][\w.-]*$/u.test(task)) throw Error("invalid_task");
+  const commands = data.items.map((item) => prepare(item, task));
+  if (!apply) return { mode: "plan", count: commands.length };
+  const results = [];
+  for (const args of commands) {
+    const res = run(args, root);
+    let reply;
+    try {
+      reply = JSON.parse(res.output);
+    } catch {
+    }
+    results.push({
+      status: reply?.status ?? "failed",
+      id: reply?.entry?.id,
+      similar: reply?.similar?.map((item) => item.id)
+    });
+    if (res.exitCode) return { mode: "stopped", results };
+  }
+  return { mode: "draft", results };
+}
+
 // craft-context/cli.ts
 var VALID_OUTCOMES = /* @__PURE__ */ new Set(["hit", "fail", "misleading", "unknown"]);
 function documentCommand(argv) {
@@ -7542,7 +7596,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: "Usage: craft-ctx <env|sync-hosts|review-unattributed|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\nsources list|doctor \xB7 search QUERY --source ID \xB7 quality --id ID [--revision N]\nsync plan|status|conflicts|apply --target ID [--initialize] [--prune] [--plan DIGEST --confirm-share]\nrestore plan|apply --source ID [--plan DIGEST --confirm-import] [--confirm-forget]\npublish plan|apply --file RELATIVE.md --target ID [--plan DIGEST --confirm-share]\ncurate list|plan|apply --target ID [--file INPUT.json] [--public] [--plan DIGEST --confirm-personal [--confirm-public]]\ndocuments-git diff|commit|push --target ID [--public] [--plan DIGEST --confirm-commit|--confirm-push]"
+      output: "Usage: craft-ctx <collect [--apply] < batch.json|env|sync-hosts|review-unattributed|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\nsources list|doctor [--source ID] \xB7 search QUERY --source ID \xB7 quality --id ID [--revision N]\nsync plan|status|conflicts|apply --target ID [--initialize] [--prune] [--plan DIGEST --confirm-share]\nrestore plan|apply --source ID [--plan DIGEST --confirm-import] [--confirm-forget]\npublish plan|apply --file RELATIVE.md --target ID [--plan DIGEST --confirm-share]\ncurate list|plan|apply --target ID [--file INPUT.json] [--public] [--plan DIGEST --confirm-personal [--confirm-public]]\ndocuments-git diff|commit|push --target ID [--public] [--plan DIGEST --confirm-commit|--confirm-push]"
     };
   }
   let root = defaultRoot;
@@ -8216,10 +8270,28 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
 }
 var invokedDirectly = Boolean(process.argv[1]) && existsSync5(process.argv[1]) && realpathSync3(process.argv[1]) === fileURLToPath2(import.meta.url);
 if (invokedDirectly) {
-  const result = await runCraftCtxAsync(process.argv.slice(2));
-  process.stdout.write(`${result.output}
+  if (process.argv[2] === "collect") {
+    try {
+      if (process.argv.length > 4 || process.argv[3] && process.argv[3] !== "--apply") throw Error();
+      let input = "";
+      process.stdin.setEncoding("utf8");
+      for await (const chunk of process.stdin) {
+        input += chunk;
+        if (input.length > 65536) throw Error();
+      }
+      const result = collect(input, process.argv[3] === "--apply", process.cwd(), runCraftCtx);
+      console.log(JSON.stringify(result));
+      if (result.mode === "stopped") process.exitCode = 1;
+    } catch {
+      console.error("collect: invalid or unsafe input, or store unavailable. Check drafts before retrying.");
+      process.exitCode = 2;
+    }
+  } else {
+    const result = await runCraftCtxAsync(process.argv.slice(2));
+    process.stdout.write(`${result.output}
 `);
-  process.exitCode = result.exitCode;
+    process.exitCode = result.exitCode;
+  }
 }
 export {
   runCraftCtx,

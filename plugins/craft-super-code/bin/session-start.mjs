@@ -3,7 +3,6 @@
 // craft-super-code/scripts/lib/rollover.mjs
 import fs25 from "node:fs";
 import path22 from "node:path";
-import os6 from "node:os";
 
 // craft-super-code/scripts/lib/worktree-snapshot.mjs
 import fs from "node:fs";
@@ -1232,6 +1231,7 @@ function protectedBranch(config, branch) {
 
 // craft-super-code/scripts/lib/continuity.mjs
 import path6 from "node:path";
+import os3 from "node:os";
 import fs6 from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 
@@ -1454,6 +1454,18 @@ function checkpoint(root, dir, task, kind) {
 function ownerFor(input, env = process.env) {
   return env.SC_SESSION_ID || input?.session_id || input?.sessionId || input?.conversationId;
 }
+function rolloverDir(env) {
+  return path6.join(env.XDG_STATE_HOME || path6.join(os3.homedir(), ".local/state"), "craft", "rollover");
+}
+function observationFile(env, owner, root, fingerprint2) {
+  const key = digest(JSON.stringify([owner, canon(root), fingerprint2]));
+  return path6.join(rolloverDir(env), key + ".readonly");
+}
+function checkObservation(env, owner, root, task) {
+  if (!owner || !task?.lease || task.lease.key === ownerKey(owner)) return;
+  const file = observationFile(env, owner, root, digest(JSON.stringify([task.taskId, task.lease])));
+  if (fs6.lstatSync(file, { throwIfNoEntry: false })) throw Error("Handoff is read-only for this repository. Review the original task before claiming it.");
+}
 function hookTask(root, input, kind, env = process.env, protectedBranches = []) {
   if (env.SC_CONTINUITY === "off" || !fs6.existsSync(path6.join(root, ".git"))) return;
   const branch = branchOf(root);
@@ -1465,6 +1477,7 @@ function hookTask(root, input, kind, env = process.env, protectedBranches = []) 
     const task = active(tasks, branch) ?? fresh(root, branch, wt, {});
     if (!fs6.existsSync(task.worktreePath) || canon(task.worktreePath) !== wt) throw Error("Worktree path changed; check doctor");
     task.worktreePath = wt;
+    checkObservation(env, owner, root, task);
     const host = env.CODEX_HOME ? "codex" : "cli";
     update(task, { owner, host: input?.hookEventName ? "antigravity" : host });
     if (kind === "open" || env.SC_SNAPSHOT === "off") {
@@ -1661,7 +1674,7 @@ function taskHash(root, taskId, group) {
 // ../craft-common/craft-common-base/dist/trace.js
 import { createHash as createHash6, randomUUID as randomUUID3 } from "node:crypto";
 import fs9 from "node:fs";
-import os3 from "node:os";
+import os4 from "node:os";
 import path9 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
@@ -1680,13 +1693,13 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path9.join(env.CRAFT_DATA_DIR?.trim() || path9.join(os3.homedir(), ".craft_data"), "runtime", "trace");
-  const primaryDir = path9.resolve(/^~[\\/]/u.test(rawPrimary) ? path9.join(os3.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path9.join(env.CRAFT_DATA_DIR?.trim() || path9.join(os4.homedir(), ".craft_data"), "runtime", "trace");
+  const primaryDir = path9.resolve(/^~[\\/]/u.test(rawPrimary) ? path9.join(os4.homedir(), rawPrimary.slice(2)) : rawPrimary);
   if (!options.repoRoot)
     return { primaryDir, fallbackDir: null };
   const repo = path9.resolve(options.repoRoot);
   const scope = createHash6("sha256").update(repo).digest("hex").slice(0, 12);
-  const fallbackDir = path9.resolve(os3.tmpdir(), "craft-data", "runtime", "trace", scope);
+  const fallbackDir = path9.resolve(os4.tmpdir(), "craft-data", "runtime", "trace", scope);
   const relative = path9.relative(repo, fallbackDir);
   const outside = path9.isAbsolute(relative) || relative.split(path9.sep)[0] === "..";
   return { primaryDir, fallbackDir: outside ? fallbackDir : null };
@@ -1789,7 +1802,7 @@ import fs20 from "node:fs";
 
 // craft-super-code/scripts/lib/assertion-evidence.mjs
 import fs13 from "node:fs";
-import os4 from "node:os";
+import os5 from "node:os";
 import path13 from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -2398,7 +2411,7 @@ import { createHash as createHash9 } from "node:crypto";
 // craft-usage/pricing.ts
 import { createHash as createHash8 } from "node:crypto";
 import fs17 from "node:fs";
-import os5 from "node:os";
+import os6 from "node:os";
 import path16 from "node:path";
 
 // craft-usage/price-history.ts
@@ -2560,9 +2573,6 @@ function rolloverPath(root, selected) {
     throw Error("Unknown handoff location");
   }
   return safePath(dataRoot, selected);
-}
-function rolloverDir(env) {
-  return path22.join(env.XDG_STATE_HOME || path22.join(os6.homedir(), ".local/state"), "craft", "rollover");
 }
 function sessionWorkspace(env, session, fallback, remember = false) {
   if (!session) return fallback;
@@ -3022,10 +3032,7 @@ var EXTENDED_RULES = [
   { name: "password", pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: "i", group: 1 },
   { name: "provider_key", pattern: String.raw`\b(?:sk-[\w-]{24,}|gh[pousr]_[\w]{30,}|AKIA[A-Z0-9]{16})\b` },
   { name: "jwt", pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}` },
-  // A private key block cannot contain another BEGIN marker. The negative lookahead stops
-  // each attempt at the next BEGIN and the body is capped, so repeated BEGIN markers without
-  // an END stay linear instead of backtracking quadratically over the whole text.
-  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S]){0,131072}?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
+  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
   { name: "chinese_name", pattern: String.raw`姓名["'\s:：]+([\p{Script=Han}]{2,4})`, flags: "u", group: 1, enabled: false },
   { name: "service_400", pattern: String.raw`(?<!\d)400[ -]?\d{3}[ -]?\d{4}(?!\d)`, enabled: false },
   { name: "landline", pattern: String.raw`(?<!\d)0(?:10|2\d|[3-9]\d{2})[ -]?\d{7,8}(?!\d)`, enabled: false },

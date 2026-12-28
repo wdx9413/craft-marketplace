@@ -898,6 +898,7 @@ function protectedBranch(config, branch) {
 
 // craft-super-code/scripts/lib/continuity.mjs
 import path5 from "node:path";
+import os3 from "node:os";
 import fs5 from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 
@@ -1333,7 +1334,7 @@ function taskHash(root, taskId, group) {
 // ../craft-common/craft-common-base/dist/trace.js
 import { createHash as createHash5, randomUUID as randomUUID3 } from "node:crypto";
 import fs8 from "node:fs";
-import os3 from "node:os";
+import os4 from "node:os";
 import path8 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
@@ -1352,13 +1353,13 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path8.join(env.CRAFT_DATA_DIR?.trim() || path8.join(os3.homedir(), ".craft_data"), "runtime", "trace");
-  const primaryDir = path8.resolve(/^~[\\/]/u.test(rawPrimary) ? path8.join(os3.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path8.join(env.CRAFT_DATA_DIR?.trim() || path8.join(os4.homedir(), ".craft_data"), "runtime", "trace");
+  const primaryDir = path8.resolve(/^~[\\/]/u.test(rawPrimary) ? path8.join(os4.homedir(), rawPrimary.slice(2)) : rawPrimary);
   if (!options.repoRoot)
     return { primaryDir, fallbackDir: null };
   const repo = path8.resolve(options.repoRoot);
   const scope = createHash5("sha256").update(repo).digest("hex").slice(0, 12);
-  const fallbackDir = path8.resolve(os3.tmpdir(), "craft-data", "runtime", "trace", scope);
+  const fallbackDir = path8.resolve(os4.tmpdir(), "craft-data", "runtime", "trace", scope);
   const relative = path8.relative(repo, fallbackDir);
   const outside = path8.isAbsolute(relative) || relative.split(path8.sep)[0] === "..";
   return { primaryDir, fallbackDir: outside ? fallbackDir : null };
@@ -2043,7 +2044,7 @@ function classifyChangedFiles(root, options = {}) {
 
 // craft-super-code/scripts/lib/assertion-evidence.mjs
 import fs13 from "node:fs";
-import os4 from "node:os";
+import os5 from "node:os";
 import path13 from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
@@ -2661,7 +2662,7 @@ import { createHash as createHash9 } from "node:crypto";
 // craft-usage/pricing.ts
 import { createHash as createHash8 } from "node:crypto";
 import fs17 from "node:fs";
-import os5 from "node:os";
+import os6 from "node:os";
 import path16 from "node:path";
 
 // craft-usage/price-history.ts

@@ -1089,6 +1089,7 @@ function protectedBranch(config, branch) {
 
 // craft-super-code/scripts/lib/continuity.mjs
 import path5 from "node:path";
+import os3 from "node:os";
 import fs5 from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 
@@ -1590,7 +1591,7 @@ import { fileURLToPath } from "node:url";
 
 // craft-super-code/scripts/lib/overlays.mjs
 import fs6 from "node:fs";
-import os3 from "node:os";
+import os4 from "node:os";
 import path6 from "node:path";
 var DEFAULT_OVERLAY_BUDGET_BYTES = 8 * 1024;
 var VALID_STAGES = /* @__PURE__ */ new Set(["all", "plan", "implement", "verify", "review"]);
@@ -1715,7 +1716,7 @@ function collectOverlayFiles(repoRoot, homeDir) {
 function loadDomainOverlays(repoRoot, options = {}) {
   const stage = String(options.stage || "all").toLowerCase();
   const files = Array.isArray(options.files) ? options.files : [];
-  const homeDir = options.homeDir ?? os3.homedir();
+  const homeDir = options.homeDir ?? os4.homedir();
   const maxBytes = Math.max(256, Number(options.maxBytes ?? DEFAULT_OVERLAY_BUDGET_BYTES));
   const rawFiles = collectOverlayFiles(repoRoot, homeDir);
   const parsedList = [];

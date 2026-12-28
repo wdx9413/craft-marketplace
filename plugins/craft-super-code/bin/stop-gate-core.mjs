@@ -3545,10 +3545,7 @@ var EXTENDED_RULES = [
   { name: "password", pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: "i", group: 1 },
   { name: "provider_key", pattern: String.raw`\b(?:sk-[\w-]{24,}|gh[pousr]_[\w]{30,}|AKIA[A-Z0-9]{16})\b` },
   { name: "jwt", pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}` },
-  // A private key block cannot contain another BEGIN marker. The negative lookahead stops
-  // each attempt at the next BEGIN and the body is capped, so repeated BEGIN markers without
-  // an END stay linear instead of backtracking quadratically over the whole text.
-  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S]){0,131072}?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
+  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
   { name: "chinese_name", pattern: String.raw`姓名["'\s:：]+([\p{Script=Han}]{2,4})`, flags: "u", group: 1, enabled: false },
   { name: "service_400", pattern: String.raw`(?<!\d)400[ -]?\d{3}[ -]?\d{4}(?!\d)`, enabled: false },
   { name: "landline", pattern: String.raw`(?<!\d)0(?:10|2\d|[3-9]\d{2})[ -]?\d{7,8}(?!\d)`, enabled: false },
@@ -3625,13 +3622,8 @@ var Sanitizer = class {
     }
     matches.sort((a, b) => a.start - b.start || b.end - a.end);
     let end = 0, result = "";
-    let protectedIndex = 0;
     for (const match2 of matches) {
-      if (match2.start < end)
-        continue;
-      while (protectedIndex < protectedRanges.length && protectedRanges[protectedIndex][1] <= match2.start)
-        protectedIndex += 1;
-      if (protectedIndex < protectedRanges.length && match2.end > protectedRanges[protectedIndex][0])
+      if (match2.start < end || protectedRanges.some(([start, stop]) => match2.start < stop && match2.end > start))
         continue;
       const value = text3.slice(match2.start, match2.end);
       const candidate = subject.slice(match2.start, match2.end);
@@ -5221,6 +5213,7 @@ function protectedBranch(config, branch) {
 
 // craft-super-code/scripts/lib/continuity.mjs
 import path25 from "node:path";
+import os7 from "node:os";
 import fs28 from "node:fs";
 import { randomUUID as randomUUID3 } from "node:crypto";
 var now = () => (/* @__PURE__ */ new Date()).toISOString();
@@ -5421,11 +5414,24 @@ function checkpoint(root, dir, task, kind) {
 function ownerFor(input, env = process.env) {
   return env.SC_SESSION_ID || input?.session_id || input?.sessionId || input?.conversationId;
 }
-function checkOwner(root, owner, renew = false) {
+function rolloverDir(env) {
+  return path25.join(env.XDG_STATE_HOME || path25.join(os7.homedir(), ".local/state"), "craft", "rollover");
+}
+function observationFile(env, owner, root, fingerprint2) {
+  const key2 = digest(JSON.stringify([owner, canon(root), fingerprint2]));
+  return path25.join(rolloverDir(env), key2 + ".readonly");
+}
+function checkObservation(env, owner, root, task) {
+  if (!owner || !task?.lease || task.lease.key === ownerKey(owner)) return;
+  const file = observationFile(env, owner, root, digest(JSON.stringify([task.taskId, task.lease])));
+  if (fs28.lstatSync(file, { throwIfNoEntry: false })) throw Error("Handoff is read-only for this repository. Review the original task before claiming it.");
+}
+function checkOwner(root, owner, renew = false, env = process.env) {
   if (!fs28.existsSync(path25.join(root, ".git"))) return;
   const tasks = registry(root);
   if (!tasks.length) return;
   const task = active(tasks, branchOf(root));
+  if (renew) checkObservation(env, owner, root, task);
   if (occupied(task, owner)) throw Error(`Worktree occupied by another session until ${task.lease.until}`);
   if (renew && owner && task && (!task.lease || Date.parse(task.lease.until) - Date.now() < 15 * 60 * 1e3)) {
     transaction(root, (rows2) => update(active(rows2, task.branch), { owner }));
@@ -5442,6 +5448,7 @@ function hookTask(root, input, kind, env = process.env, protectedBranches = []) 
     const task = active(tasks, branch) ?? fresh(root, branch, wt, {});
     if (!fs28.existsSync(task.worktreePath) || canon(task.worktreePath) !== wt) throw Error("Worktree path changed; check doctor");
     task.worktreePath = wt;
+    checkObservation(env, owner, root, task);
     const host = env.CODEX_HOME ? "codex" : "cli";
     update(task, { owner, host: input?.hookEventName ? "antigravity" : host });
     if (kind === "open" || env.SC_SNAPSHOT === "off") {
@@ -5804,7 +5811,7 @@ import path27 from "node:path";
 
 // craft-super-code/scripts/lib/session-health.mjs
 import fs34 from "node:fs";
-import os7 from "node:os";
+import os8 from "node:os";
 import path28 from "node:path";
 var windowMs = 15 * 6e4;
 
@@ -7814,7 +7821,7 @@ if (invokedDirectly4) {
 
 // craft-super-code/scripts/mutation-gate.mjs
 import fs39 from "node:fs";
-import os8 from "node:os";
+import os9 from "node:os";
 import path35 from "node:path";
 import { createHash as createHash15 } from "node:crypto";
 import { execFileSync as execFileSync8, spawnSync as spawnSync9 } from "node:child_process";
@@ -8058,7 +8065,7 @@ function runSelective({ root, command, mutate, regression, base = "HEAD", maxMut
   check2(links.length, "no associated assertion in the selected test");
   const info = { source: "isolated-node", file, test, testDigest: digest2(raw), sourceDigest: digest2(current) };
   const run = (source) => {
-    const temp = fs39.realpathSync.native(os8.tmpdir());
+    const temp = fs39.realpathSync.native(os9.tmpdir());
     check2(!temp.startsWith(root + path35.sep) && temp !== root, "temporary copy must be outside project");
     const dir = fs39.mkdtempSync(path35.join(temp, "craft-selective-"));
     let report2;
@@ -8180,13 +8187,13 @@ import { fileURLToPath as fileURLToPath8 } from "node:url";
 
 // craft-super-code/scripts/lib/security-patterns.mjs
 import fs42 from "node:fs";
-import os10 from "node:os";
+import os11 from "node:os";
 import path38 from "node:path";
 
 // shared/trust.mjs
 import crypto from "node:crypto";
 import fs40 from "node:fs";
-import os9 from "node:os";
+import os10 from "node:os";
 import path36 from "node:path";
 import { parseArgs as parseArgs7 } from "node:util";
 var TRUST_SCHEMA = "craft.trust.v1";
@@ -8217,7 +8224,7 @@ function digestFiles(files2) {
 }
 function resolveDataRoot(options = {}) {
   const root = options.dataDir || process.env.CRAFT_DATA_DIR;
-  return path36.resolve(root || path36.join(options.homeDir || os9.homedir(), ".craft_data"));
+  return path36.resolve(root || path36.join(options.homeDir || os10.homedir(), ".craft_data"));
 }
 function trustStorePath(options = {}) {
   return path36.join(resolveDataRoot(options), "global", "trust.json");
@@ -8825,7 +8832,7 @@ function loadProjectSecurityRules(repoRoot, options = {}) {
   return parsed;
 }
 function loadSecurityGuidance(repoRoot, options = {}) {
-  const home = options.homeDir || process.env.HOME || os10.homedir();
+  const home = options.homeDir || process.env.HOME || os11.homedir();
   const maxBytes = options.maxBytes ?? MAX_GUIDANCE_BYTES;
   const sources2 = [];
   const userCraftDir = path38.join(home, ".craft_data");
@@ -9717,7 +9724,7 @@ function scanDiffSimplicity(repoRoot, baseRef = "HEAD", diffTextOverride = null)
 // craft-super-code/scripts/lib/env-learner.mjs
 import { spawnSync as spawnSync12 } from "node:child_process";
 import fs45 from "node:fs";
-import os11 from "node:os";
+import os12 from "node:os";
 import path41 from "node:path";
 var AETHER_FLAGS = [
   "-Daether.remoteRepositoryFilter.prefixes=false",
@@ -9798,7 +9805,7 @@ function detectMavenRetryAction(cmd, rawLog, repoRoot, options = {}) {
       };
     }
   }
-  const m2Repo = path41.join(options.homeDir || os11.homedir(), ".m2", "repository");
+  const m2Repo = path41.join(options.homeDir || os12.homedir(), ".m2", "repository");
   if (/(?:UnknownHostException|Connect timed out|Network is unreachable|Connection refused|Cannot access .* in offline mode)/iu.test(log2) && fs45.existsSync(m2Repo) && !/\s-o(?:\s|$)/u.test(cmd)) {
     const patched = appendMavenArgs(cmd, ["-o", ...AETHER_FLAGS]);
     if (patched !== cmd) {
@@ -10736,10 +10743,6 @@ import path45 from "node:path";
 // craft-super-code/scripts/lib/rollover.mjs
 import fs48 from "node:fs";
 import path44 from "node:path";
-import os12 from "node:os";
-function rolloverDir(env) {
-  return path44.join(env.XDG_STATE_HOME || path44.join(os12.homedir(), ".local/state"), "craft", "rollover");
-}
 
 // craft-super-code/hooks/context-monitor.mjs
 import { fileURLToPath as fileURLToPath10 } from "node:url";

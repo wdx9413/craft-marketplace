@@ -5087,10 +5087,7 @@ var EXTENDED_RULES2 = [
   { name: "password", pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: "i", group: 1 },
   { name: "provider_key", pattern: String.raw`\b(?:sk-[\w-]{24,}|gh[pousr]_[\w]{30,}|AKIA[A-Z0-9]{16})\b` },
   { name: "jwt", pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}` },
-  // A private key block cannot contain another BEGIN marker. The negative lookahead stops
-  // each attempt at the next BEGIN and the body is capped, so repeated BEGIN markers without
-  // an END stay linear instead of backtracking quadratically over the whole text.
-  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S]){0,131072}?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
+  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
   { name: "chinese_name", pattern: String.raw`姓名["'\s:：]+([\p{Script=Han}]{2,4})`, flags: "u", group: 1, enabled: false },
   { name: "service_400", pattern: String.raw`(?<!\d)400[ -]?\d{3}[ -]?\d{4}(?!\d)`, enabled: false },
   { name: "landline", pattern: String.raw`(?<!\d)0(?:10|2\d|[3-9]\d{2})[ -]?\d{7,8}(?!\d)`, enabled: false },
@@ -5167,13 +5164,8 @@ var Sanitizer2 = class {
     }
     matches.sort((a, b) => a.start - b.start || b.end - a.end);
     let end = 0, result = "";
-    let protectedIndex = 0;
     for (const match2 of matches) {
-      if (match2.start < end)
-        continue;
-      while (protectedIndex < protectedRanges.length && protectedRanges[protectedIndex][1] <= match2.start)
-        protectedIndex += 1;
-      if (protectedIndex < protectedRanges.length && match2.end > protectedRanges[protectedIndex][0])
+      if (match2.start < end || protectedRanges.some(([start, stop]) => match2.start < stop && match2.end > start))
         continue;
       const value = text3.slice(match2.start, match2.end);
       const candidate = subject.slice(match2.start, match2.end);
@@ -8988,6 +8980,7 @@ import path39 from "node:path";
 
 // craft-super-code/scripts/lib/continuity.mjs
 import path40 from "node:path";
+import os11 from "node:os";
 import fs44 from "node:fs";
 import { randomUUID as randomUUID3 } from "node:crypto";
 var text2 = (value) => sensitive(String(value)) ? "[redacted]" : String(value || "").replace(/[\r\n\x00-\x1f]+/gu, " ").trim().slice(0, 320);
@@ -9102,11 +9095,24 @@ function update(task, opts) {
 function ownerFor(input, env = process.env) {
   return env.SC_SESSION_ID || input?.session_id || input?.sessionId || input?.conversationId;
 }
-function checkOwner(root, owner, renew = false) {
+function rolloverDir(env) {
+  return path40.join(env.XDG_STATE_HOME || path40.join(os11.homedir(), ".local/state"), "craft", "rollover");
+}
+function observationFile(env, owner, root, fingerprint2) {
+  const key2 = digest(JSON.stringify([owner, canon(root), fingerprint2]));
+  return path40.join(rolloverDir(env), key2 + ".readonly");
+}
+function checkObservation(env, owner, root, task) {
+  if (!owner || !task?.lease || task.lease.key === ownerKey(owner)) return;
+  const file = observationFile(env, owner, root, digest(JSON.stringify([task.taskId, task.lease])));
+  if (fs44.lstatSync(file, { throwIfNoEntry: false })) throw Error("Handoff is read-only for this repository. Review the original task before claiming it.");
+}
+function checkOwner(root, owner, renew = false, env = process.env) {
   if (!fs44.existsSync(path40.join(root, ".git"))) return;
   const tasks = registry(root);
   if (!tasks.length) return;
   const task = active(tasks, branchOf(root));
+  if (renew) checkObservation(env, owner, root, task);
   if (occupied(task, owner)) throw Error(`Worktree occupied by another session until ${task.lease.until}`);
   if (renew && owner && task && (!task.lease || Date.parse(task.lease.until) - Date.now() < 15 * 60 * 1e3)) {
     transaction(root, (rows2) => update(active(rows2, task.branch), { owner }));
@@ -9145,10 +9151,6 @@ import path45 from "node:path";
 // craft-super-code/scripts/lib/rollover.mjs
 import fs45 from "node:fs";
 import path41 from "node:path";
-import os11 from "node:os";
-function rolloverDir(env) {
-  return path41.join(env.XDG_STATE_HOME || path41.join(os11.homedir(), ".local/state"), "craft", "rollover");
-}
 
 // craft-super-code/hooks/context-monitor.mjs
 import { fileURLToPath as fileURLToPath10 } from "node:url";

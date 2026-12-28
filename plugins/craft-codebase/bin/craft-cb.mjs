@@ -1736,6 +1736,7 @@ function boundary(root, from, to, limit = 50) {
 
 // craft-codebase/cli.ts
 import path9 from "node:path";
+import fs8 from "node:fs";
 import { fileURLToPath as fileURLToPath6 } from "node:url";
 
 // ../craft-common/craft-common-base/dist/craft-config.js
@@ -17357,7 +17358,7 @@ async function runCraftCbAsync(argv, defaultRoot = process.cwd(), broker = new L
   }
   return { exitCode: 0, output: wrapUntrustedDocument([wrapUntrustedBlock("impact", base.output), wrapUntrustedBlock("lsp", lspNote)]) };
 }
-var invokedDirectly = Boolean(process.argv[1]) && path9.resolve(process.argv[1]) === fileURLToPath6(import.meta.url);
+var invokedDirectly = Boolean(process.argv[1]) && fs8.existsSync(process.argv[1]) && fs8.realpathSync(process.argv[1]) === fileURLToPath6(import.meta.url);
 if (invokedDirectly) {
   const result = await runCraftCbAsync(process.argv.slice(2));
   process.stdout.write(`${result.output}

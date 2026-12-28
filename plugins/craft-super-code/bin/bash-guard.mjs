@@ -33,6 +33,7 @@ function confirmCommand({ cwd, command, reason }, platform = process.platform, r
 
 // craft-super-code/scripts/lib/continuity.mjs
 import path4 from "node:path";
+import os2 from "node:os";
 import fs4 from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 
@@ -67,7 +68,7 @@ var SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 // craft-super-code/scripts/lib/git-topology.mjs
 import { spawnSync as spawnSync3 } from "node:child_process";
 import fs5 from "node:fs";
-import os2 from "node:os";
+import os3 from "node:os";
 import path5 from "node:path";
 
 // ../craft-common/craft-common-base/dist/craft-config.js
@@ -263,7 +264,7 @@ function mergeWorkflows(baseFlows, overrideFlows, mainBranch, roles) {
 }
 function loadTopologyFromCraftContext(repoRoot, options = {}) {
   const repoScope = `repo/${path5.basename(path5.resolve(repoRoot)).toLowerCase()}`;
-  const homeDir = options.homeDir ?? os2.homedir();
+  const homeDir = options.homeDir ?? os3.homedir();
   const roots = [
     path5.join(homeDir, ".craft-context"),
     path5.join(repoRoot, ".craft", "context", "team"),
@@ -457,7 +458,7 @@ function taskHash(root, taskId, group) {
 // ../craft-common/craft-common-base/dist/trace.js
 import { createHash as createHash4, randomUUID as randomUUID3 } from "node:crypto";
 import fs7 from "node:fs";
-import os3 from "node:os";
+import os4 from "node:os";
 import path7 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
@@ -476,13 +477,13 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path7.join(env.CRAFT_DATA_DIR?.trim() || path7.join(os3.homedir(), ".craft_data"), "runtime", "trace");
-  const primaryDir = path7.resolve(/^~[\\/]/u.test(rawPrimary) ? path7.join(os3.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path7.join(env.CRAFT_DATA_DIR?.trim() || path7.join(os4.homedir(), ".craft_data"), "runtime", "trace");
+  const primaryDir = path7.resolve(/^~[\\/]/u.test(rawPrimary) ? path7.join(os4.homedir(), rawPrimary.slice(2)) : rawPrimary);
   if (!options.repoRoot)
     return { primaryDir, fallbackDir: null };
   const repo = path7.resolve(options.repoRoot);
   const scope = createHash4("sha256").update(repo).digest("hex").slice(0, 12);
-  const fallbackDir = path7.resolve(os3.tmpdir(), "craft-data", "runtime", "trace", scope);
+  const fallbackDir = path7.resolve(os4.tmpdir(), "craft-data", "runtime", "trace", scope);
   const relative = path7.relative(repo, fallbackDir);
   const outside = path7.isAbsolute(relative) || relative.split(path7.sep)[0] === "..";
   return { primaryDir, fallbackDir: outside ? fallbackDir : null };
