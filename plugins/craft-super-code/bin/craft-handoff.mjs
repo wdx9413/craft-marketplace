@@ -4353,7 +4353,15 @@ if (invokedDirectly3) {
 
 // craft-super-code/scripts/craft-handoff.mjs
 var PASSTHROUGH_COMMANDS = /* @__PURE__ */ new Set(["generate", "validate", "resume", "clear"]);
-var VALID_HOSTS = /* @__PURE__ */ new Set(["auto", "antigravity", "claude", "codex"]);
+var VALID_HOSTS = /* @__PURE__ */ new Set(["auto", "antigravity", "claude", "codex", "human"]);
+var HUMAN_HOST = "human";
+var HUMAN_MANUAL_STEPS = Object.freeze([
+  "\u5148\u53EA\u8BFB\u6838\u5BF9\uFF1Agit status / git diff / \u5F53\u524D\u5206\u652F\u4E0E HEAD\uFF0C\u786E\u8BA4\u4E0E\u6E05\u5355\u4E00\u81F4\uFF0C\u65E7\u9A8C\u8BC1\u7ED3\u679C\u4E0D\u4EE3\u8868\u5F53\u524D\u5DEE\u5F02\u3002",
+  "\u6838\u5BF9\u6388\u6743\u8FB9\u754C\uFF1A\u786E\u8BA4\u6E05\u5355\u91CC\u5199\u660E\u7684\u5DF2\u6388\u6743\u4E0E\u672A\u6388\u6743\u52A8\u4F5C\uFF08\u5982\u4EC5\u672C\u5730\u4FEE\u6539\u3001\u672A\u6388\u6743\u63D0\u4EA4\u4E0E\u63A8\u9001\uFF09\u3002\u9700\u8981\u65B0\u589E\u6388\u6743\u65F6\u7531\u672C\u4EBA\u663E\u5F0F\u7ED9\u51FA\uFF0C\u4E0D\u4ECE\u4EA4\u63A5\u6587\u672C\u63A8\u5B9A\u3002",
+  "\u5982\u963B\u65AD\u539F\u56E0\u662F\u51ED\u636E\u6216\u6743\u9650\u7C7B\uFF08\u51ED\u636E\u4F7F\u7528\u3001\u8EAB\u4EFD\u3001\u63A8\u9001\u53D1\u5E03\u7B49\uFF09\uFF1A\u7531\u672C\u4EBA\u786E\u8BA4\u8BE5\u51ED\u636E\u786E\u5DF2\u6388\u6743\u672C\u9879\u76EE\u4F7F\u7528\uFF0C\u518D\u6267\u884C\u5BF9\u5E94\u6B65\u9AA4\uFF1Bagent \u4E0D\u5F97\u4EE3\u4E3A\u653E\u884C\u3002",
+  "\u5B8C\u6210\u5199\u5165\u540E\u8FD0\u884C\u6E05\u5355\u91CC\u7684\u9A8C\u8BC1\u547D\u4EE4\uFF0C\u8BB0\u5F55\u5B9E\u9645\u7ED3\u679C\uFF1B\u672A\u8FD0\u884C\u7684\u68C0\u67E5\u5982\u5B9E\u6807\u6CE8\u672A\u9A8C\u8BC1\u3002",
+  "\u5199 handoffs/<task-id>.md\uFF08Done / Changed / Checks / Open / Pointers\uFF09\uFF0C\u6309 recordDoneArgv \u56DE\u586B\u72B6\u6001\u3002"
+]);
 function collectMultiRepoSummary(root, repoNames) {
   return repoNames.map((name) => {
     const dir = path27.isAbsolute(name) ? name : path27.resolve(root, name);
@@ -4483,6 +4491,10 @@ async function runRollover(options, deps = {}) {
   }
   const sourceSession = options.fromSession || env.SC_SESSION_ID || { codex: env.CODEX_THREAD_ID, claude: env.CLAUDE_SESSION_ID, antigravity: env.ANTIGRAVITY_CONVERSATION_ID }[targetHost] || "";
   if (!/^[a-zA-Z0-9_.:-]{0,128}$/u.test(sourceSession)) throw Error("Invalid session ID");
+  if (targetHost === HUMAN_HOST) {
+    if (options.launch) throw Error("--launch cannot start a human takeover; the person runs the checklist themselves");
+    if (options.model) throw Error("--model is not applicable to a human takeover");
+  }
   if (options.status) return ticketStatus(env, options.status);
   if (options.accept) {
     if (options.dryRun || options.brief) throw Error("Invalid accept mode");
@@ -4562,9 +4574,21 @@ ${repoLine}
     promptText += notice;
     content += notice + "\n";
   }
-  const resumeCommands = buildResumeCommands(promptText, options.model);
+  const forHuman = targetHost === HUMAN_HOST;
+  const resumeCommands = forHuman ? {} : buildResumeCommands(promptText, options.model);
   const prefix = "cd " + shellQuoteSingle(workspaceRoot) + " && SC_HANDOFF_FILE=" + shellQuoteSingle(relPath) + " ";
   for (const key of Object.keys(resumeCommands)) resumeCommands[key] = prefix + resumeCommands[key];
+  const manualSteps = forHuman ? [...HUMAN_MANUAL_STEPS] : void 0;
+  if (forHuman) {
+    content += `
+## \u4EBA\u5DE5\u63A5\u7BA1
+
+\u672C\u4EFB\u52A1\u7531\u7528\u6237\u672C\u4EBA\u63A5\u624B\uFF0C\u4E0D\u8F6C\u4EA4\u4EFB\u4F55 agent\u3002\u963B\u65AD\u539F\u56E0\u5C5E\u4E8E\u51ED\u636E\u6216\u6743\u9650\u7C7B\u65F6\uFF0C\u53EA\u80FD\u7531\u672C\u4EBA\u786E\u8BA4\u540E\u7EE7\u7EED\u3002
+
+${HUMAN_MANUAL_STEPS.map((step, i) => `${i + 1}. ${step}`).join("\n")}
+`;
+    promptText = `\u8BF7\u5148\u8BFB\u53D6 ${relPath} \u4EA4\u63A5\u6E05\u5355\uFF0C\u6309\u300C\u4EBA\u5DE5\u63A5\u7BA1\u300D\u4E00\u8282\u9010\u6761\u6267\u884C\u3002\u672C\u4EFB\u52A1\u7531\u7528\u6237\u672C\u4EBA\u63A5\u624B\uFF0C\u4E0D\u8F6C\u4EA4\u4EFB\u4F55 agent\u3002`;
+  }
   const title = options.title || `Handoff rollover (${path27.basename(root)})`;
   const lsAddress = env.ANTIGRAVITY_LS_ADDRESS || "";
   const csrfToken = env.ANTIGRAVITY_CSRF_TOKEN || "";
@@ -4572,7 +4596,7 @@ ${repoLine}
   const antigravityReady = Boolean(lsAddress && csrfToken);
   if (options.dryRun) {
     recordTrace({ plugin: "craft-super-code", cmd: "handoff-rollover", outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { mode: "dry_run", antigravity_ready: antigravityReady, repos: multiRepo.length } }, { env });
-    return { exitCode: 0, ok: true, mode: "dry_run", handoffPath: relPath, sourceSession, title, prompt: promptText, antigravityReady, resumeCommands, ...multiRepo.length > 0 ? { multiRepo } : {} };
+    return { exitCode: 0, ok: true, mode: "dry_run", handoffPath: relPath, sourceSession, title, prompt: promptText, antigravityReady, resumeCommands, ...manualSteps ? { targetHost, manualSteps } : {}, ...multiRepo.length > 0 ? { multiRepo } : {} };
   }
   fs30.mkdirSync(handoffDir, { recursive: true, mode: 448 });
   const file = relPath;
@@ -4629,24 +4653,27 @@ ${repoLine}
       return { exitCode: 0, ok: true, mode: "manual_resume", ...context, targetHost, command: resumeCommands[targetHost], handoffPath: relPath, sourceSession, fallbackReason, prompt: promptText, resumeCommands };
     }
   }
-  recordTrace({ plugin: "craft-super-code", cmd: "handoff-rollover", host: targetHost, outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { mode: "manual_resume", target_host: targetHost } }, { env });
+  recordTrace({ plugin: "craft-super-code", cmd: "handoff-rollover", host: targetHost, outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { mode: forHuman ? "human_takeover" : "manual_resume", target_host: targetHost } }, { env });
   return {
     exitCode: 0,
     ok: true,
-    mode: "manual_resume",
+    mode: forHuman ? "human_takeover" : "manual_resume",
     ...context,
     targetHost,
     command: resumeCommands[targetHost],
     handoffPath: relPath,
     sourceSession,
     prompt: promptText,
-    resumeCommands
+    resumeCommands,
+    ...manualSteps ? { manualSteps } : {}
   };
 }
+var HOST_USAGE = "[--host auto|antigravity|claude|codex|human]";
 async function main5(argv = process.argv.slice(2), deps = {}) {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === "--help" || cmd === "-h") {
-    process.stdout.write("Usage: craft-handoff <generate|validate|resume|clear|brief|rollover> [--root DIR] [--workspace DIR] [--accept TICKET|--status TICKET] [--reason REASON] [--host auto|antigravity|claude|codex] [--from-session ID] [--title TEXT] [--model MODEL] [--data JSON] [--launch] [--dry-run] [--json]\n");
+    process.stdout.write(`Usage: craft-handoff <generate|validate|resume|clear|brief|rollover> [--root DIR] [--workspace DIR] [--accept TICKET|--status TICKET] [--reason REASON] ${HOST_USAGE} [--from-session ID] [--title TEXT] [--model MODEL] [--data JSON] [--launch] [--dry-run] [--json]
+`);
     return 0;
   }
   if (PASSTHROUGH_COMMANDS.has(cmd)) {
@@ -4667,7 +4694,8 @@ async function main5(argv = process.argv.slice(2), deps = {}) {
     return 2;
   }
   if (options.help) {
-    process.stdout.write("Usage: craft-handoff rollover [--root DIR] [--workspace DIR] [--accept TICKET|--status TICKET] [--reason manual] [--host auto|antigravity|claude|codex] [--from-session ID] [--title TEXT] [--model MODEL] [--data JSON] [--launch] [--dry-run] [--json]\n");
+    process.stdout.write(`Usage: craft-handoff rollover [--root DIR] [--workspace DIR] [--accept TICKET|--status TICKET] [--reason manual] ${HOST_USAGE} [--from-session ID] [--title TEXT] [--model MODEL] [--data JSON] [--launch] [--dry-run] [--json]
+`);
     return 0;
   }
   let result;
@@ -4687,6 +4715,12 @@ async function main5(argv = process.argv.slice(2), deps = {}) {
     process.stdout.write(result.content);
   } else if (result.mode === "antigravity_created") {
     process.stdout.write(`ROLLOVER_STARTED | conversation=${result.conversationId} | handoff=${result.handoffPath}
+`);
+  } else if (result.mode === "human_takeover") {
+    process.stdout.write(`ROLLOVER_READY | mode=human_takeover | handoff=${result.handoffPath}
+\u672C\u4EFB\u52A1\u7531\u7528\u6237\u672C\u4EBA\u63A5\u624B\uFF0C\u672A\u751F\u6210\u4EFB\u4F55 agent \u542F\u52A8\u547D\u4EE4\u3002
+\u4EBA\u5DE5\u6B65\u9AA4\uFF1A
+${result.manualSteps.map((step, i) => `${i + 1}. ${step}`).join("\n")}
 `);
   } else {
     const cmdLine = result.command ? `

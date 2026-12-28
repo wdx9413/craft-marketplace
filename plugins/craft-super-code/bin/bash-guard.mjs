@@ -1174,8 +1174,8 @@ function inspectSegment(segment, ctx) {
       if (nested) verdicts.push(nested);
     }
   }
-  if (/^(?:craft-trust(?:\.mjs)?|trust-cli\.mjs)$/u.test(base) && ["trust", "approve-policy"].includes(tokens[index + 1])) {
-    return makeVerdict("deny", "\u4FE1\u4EFB\u4ED3\u5E93\u548C\u6279\u51C6\u7B56\u7565\u7F16\u8F91\u9700\u8981\u7528\u6237\u5728\u7EC8\u7AEF\u4EB2\u81EA\u6388\u6743");
+  if (/^(?:craft-trust(?:\.mjs)?|trust-cli\.mjs)$/u.test(base) && ["trust", "approve-policy", "approve-credential"].includes(tokens[index + 1])) {
+    return makeVerdict("deny", "\u4FE1\u4EFB\u4ED3\u5E93\u3001\u6279\u51C6\u7B56\u7565\u7F16\u8F91\u548C\u653E\u884C\u660E\u6587\u51ED\u636E\u5199\u5165\u9700\u8981\u7528\u6237\u5728\u7EC8\u7AEF\u4EB2\u81EA\u6388\u6743");
   }
   if (/^(?:craft-ctx(?:\.mjs)?|cli\.[jt]s)$/u.test(base)) {
     const op = tokens[index + 1];

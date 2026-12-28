@@ -764,6 +764,20 @@ function hasPolicyEditGrant(root, options = {}) {
   const now = Date.now();
   return start <= now && now < end && end - start <= 60 * 6e4;
 }
+var CREDENTIAL_WRITE_GRANT_SCHEMA = "craft.credential-write-grant.v1";
+var MAX_CREDENTIAL_GRANT_MINUTES = 240;
+function readGrant(root, keyPrefix, schema, options, maxMinutes) {
+  const project = canonicalRoot(root);
+  const grant = readTrustStore(options).grants[`${keyPrefix}|${project}`];
+  if (grant?.schema !== schema || grant.root !== project) return false;
+  const start = Date.parse(grant.grantedAt);
+  const end = Date.parse(grant.expiresAt);
+  const now = Date.now();
+  return start <= now && now < end && end - start <= maxMinutes * 6e4;
+}
+function hasCredentialWriteGrant(root, options = {}) {
+  return readGrant(root, "credential-write", CREDENTIAL_WRITE_GRANT_SCHEMA, options, MAX_CREDENTIAL_GRANT_MINUTES);
+}
 var TRUST_KINDS = Object.freeze([
   "lsp",
   "craft-config",
@@ -2563,6 +2577,11 @@ function findSecretInText(text3) {
     if (re.test(text3)) return name;
   }
   return null;
+}
+function credentialWriteDenial(root, text3, options = {}) {
+  const hit = findSecretInText(text3);
+  if (!hit || hasCredentialWriteGrant(path12.resolve(root), options)) return null;
+  return "Super Code write-guard: \u5199\u5165\u5185\u5BB9\u7591\u4F3C\u5305\u542B\u654F\u611F\u51ED\u636E\uFF08" + hit + "\uFF09\uFF0C\u8BF7\u6539\u7528\u51ED\u636E\u5F15\u7528\u6216\u8131\u654F\u5360\u4F4D\u7B26\u3002\u786E\u9700\u5199\u5165\u65F6\uFF0C\u7531\u7528\u6237\u672C\u4EBA\u5728\u8BE5\u9879\u76EE\u6839\u76EE\u5F55\u6267\u884C craft-trust approve-credential --root . \u540E\u91CD\u8BD5\u3002";
 }
 function collectWriteText(toolInput) {
   if (!toolInput || typeof toolInput !== "object") return "";
@@ -4986,9 +5005,9 @@ function decideWriteGuard(input, options = {}) {
     recordTrace({ plugin: "craft-super-code", cmd: "write-guard", host, outcome: "denied", durationMs: performance.now() - started, repoRoot: root, metrics: { rule: "policy_file_protected", path: rel } }, { env });
     return deny(policyDeny);
   }
-  const secretHit = findSecretInText(collectWriteText(toolInput));
-  if (secretHit) {
-    return deny(`Super Code write-guard: \u5199\u5165\u5185\u5BB9\u7591\u4F3C\u5305\u542B\u654F\u611F\u51ED\u636E\uFF08${secretHit}\uFF09\uFF0C\u8BF7\u6539\u7528\u51ED\u636E\u5F15\u7528\u6216\u8131\u654F\u5360\u4F4D\u7B26\u3002`);
+  const credentialDenial = credentialWriteDenial(root, collectWriteText(toolInput), { dataDir: env.CRAFT_DATA_DIR });
+  if (credentialDenial) {
+    return deny(credentialDenial);
   }
   const protectedDeny = policyProtectedPathDenial(rel, root, env);
   if (protectedDeny) return deny(protectedDeny);

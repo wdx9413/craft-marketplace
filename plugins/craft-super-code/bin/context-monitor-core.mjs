@@ -10234,6 +10234,45 @@ if (invokedDirectly6) {
 var inject = (message) => ({ injectSteps: [{ systemMessage: { systemMessage: "\u4EC5\u5728\u672C\u8F6E\u6700\u7EC8\u56DE\u590D\u672B\u5C3E\u63D0\u793A\uFF0C\u4E0D\u8981\u542F\u52A8\u4F1A\u8BDD\u3002" + message } }] });
 var COMPACTIONS = 3;
 var FALLBACK_TURNS = 40;
+function lastUsageTokens(transcriptPath) {
+  const fd = fs49.openSync(transcriptPath, "r");
+  try {
+    const size = fs49.fstatSync(fd).size;
+    const start = Math.max(0, size - 65536);
+    const buf = Buffer.alloc(size - start);
+    fs49.readSync(fd, buf, 0, buf.length, start);
+    const lines2 = buf.toString("utf8").split("\n");
+    for (let i = lines2.length - 1; i >= 0; i -= 1) {
+      const line = lines2[i].trim();
+      if (!line) continue;
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const u = entry?.message?.usage;
+      if (u && typeof u.input_tokens === "number") {
+        return (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+      }
+    }
+    return null;
+  } finally {
+    fs49.closeSync(fd);
+  }
+}
+function contextUsagePct(input, options) {
+  if (typeof input.context_usage_pct === "number") return input.context_usage_pct;
+  if (!(options.stop || input.hook_event_name === "PostCompact")) return null;
+  const capacity = input.context_window?.context_window_size;
+  if (!input.transcript_path || typeof capacity !== "number" || capacity <= 0) return null;
+  try {
+    const tokens = lastUsageTokens(input.transcript_path);
+    return tokens === null ? null : tokens / capacity * 100;
+  } catch {
+    return null;
+  }
+}
 function handleContextMonitor(input, options = {}) {
   const env = options.env || process.env;
   const session = ownerFor(input, env);
@@ -10323,12 +10362,13 @@ function handleContextMonitor(input, options = {}) {
     if (compact) {
       delete counts.lastHint;
       counts.compact++;
-      if (input.context_usage_pct >= 75 && input.context_usage_pct <= 100) counts.high = true;
     } else if (options.stop) {
       if (input.turn_id && input.turn_id === counts.lastTurn) return {};
       counts.lastTurn = input.turn_id;
       counts.turns++;
     }
+    const usagePct = contextUsagePct(input, options);
+    if (usagePct !== null && usagePct >= 75) counts.high = true;
     if (options.signal) counts.signal = options.signal;
     const threshold = /^[1-9]\d{0,2}$/u.test(env.SC_ROLLOVER_AFTER) ? Number(env.SC_ROLLOVER_AFTER) : COMPACTIONS;
     const due = counts.next != null ? counts.compact >= counts.next : counts.signal || counts.high || counts.compact >= threshold || counts.compact === 0 && counts.turns + Number(preview) >= FALLBACK_TURNS;
@@ -10340,7 +10380,7 @@ function handleContextMonitor(input, options = {}) {
     atomic(file, JSON.stringify(counts));
     if (!counts.shown) return {};
     let reason = counts.compact ? `\u5DF2\u538B\u7F29 ${counts.compact} \u6B21` : `\u5DF2\u5B8C\u6210 ${counts.turns} \u8F6E\u5BF9\u8BDD`;
-    if (counts.high) reason = "\u538B\u7F29\u540E\u4E0A\u4E0B\u6587\u5360\u7528\u4ECD\u8F83\u9AD8";
+    if (counts.high) reason = "\u4E0A\u4E0B\u6587\u5360\u7528\u8F83\u9AD8";
     if (counts.signal) reason = counts.signal;
     const advice = reason + "\u3002\u540C\u4E00\u4EFB\u52A1\u4ECD\u6709\u5F85\u529E\u65F6\uFF0C\u5728\u672C\u8F6E\u5B89\u5168\u505C\u987F\u70B9\u81EA\u52A8\u8C03\u7528 craft-rollover \u51C6\u5907\u4EA4\u63A5\uFF0C\u4F7F\u7528\u5BBF\u4E3B\u4EA4\u4E92\u9009\u9879\u63D0\u4F9B\u300C\u6362\u4E2A\u4F1A\u8BDD\u7EE7\u7EED\u300D\u300C\u7EE7\u7EED\u5F53\u524D\u4F1A\u8BDD\u300D\u300C\u67E5\u770B\u4EA4\u63A5\u8BE6\u60C5\u300D\u3002\u53EA\u6709\u7528\u6237\u9009\u62E9\u6362\u4F1A\u8BDD\u624D\u542F\u52A8\u3002\u5DF2\u5B8C\u6210\u3001\u72EC\u7ACB\u65B0\u9700\u6C42\u6216\u6B63\u5728\u4EA4\u63A5\u65F6\u8DF3\u8FC7\u3002";
     if (preview) return inject(advice);

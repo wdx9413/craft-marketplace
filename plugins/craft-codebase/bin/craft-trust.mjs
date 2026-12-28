@@ -177,6 +177,24 @@ function approvePolicyEdit(root, options = {}) {
     return store.grants[key];
   }, options);
 }
+var CREDENTIAL_WRITE_GRANT_SCHEMA = "craft.credential-write-grant.v1";
+var MAX_CREDENTIAL_GRANT_MINUTES = 240;
+var DEFAULT_CREDENTIAL_GRANT_MINUTES = 60;
+function approveCredentialWrite(root, options = {}) {
+  const minutes = Number(options.minutes ?? DEFAULT_CREDENTIAL_GRANT_MINUTES);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_CREDENTIAL_GRANT_MINUTES) {
+    throw new Error(`--minutes must be an integer between 1 and ${MAX_CREDENTIAL_GRANT_MINUTES}`);
+  }
+  const canonRoot = canonicalRoot(root);
+  return withTrustLock(() => {
+    const store = readTrustStore(options);
+    const key = `credential-write|${canonRoot}`;
+    const now = Date.now();
+    store.grants[key] = { schema: CREDENTIAL_WRITE_GRANT_SCHEMA, root: canonRoot, grantedAt: new Date(now).toISOString(), expiresAt: new Date(now + minutes * 6e4).toISOString() };
+    writePrivateAtomic(options.file || trustStorePath(options), JSON.stringify(store, null, 2) + "\n");
+    return store.grants[key];
+  }, options);
+}
 var TRUST_KINDS = Object.freeze([
   "lsp",
   "craft-config",
@@ -207,6 +225,7 @@ function cliMain(argv, inspectDigest2) {
   const root = path.resolve(opt.root || process.cwd());
   if (cmd === "list") return readTrustStore();
   if (cmd === "approve-policy") return approvePolicyEdit(root, { minutes: opt.minutes });
+  if (cmd === "approve-credential") return approveCredentialWrite(root, { minutes: opt.minutes });
   if (cmd === "trust") return recordTrust(opt.kind, root, opt.digest);
   if (cmd === "revoke") return revokeTrust(opt.kind, root, opt.digest);
   if (cmd === "digest") {
@@ -215,7 +234,7 @@ function cliMain(argv, inspectDigest2) {
     if (!digest) throw new Error(`No ${kind} configuration found for this project and mode`);
     return { root: canonicalRoot(root), kind, digest, trusted: isTrusted(kind, root, digest).trusted };
   }
-  throw new Error("Usage: craft-trust list | digest --kind KIND [--mode MODE] [--check-all-scripts] | trust --kind KIND --digest sha256:... | revoke --kind KIND [--digest sha256:...] | approve-policy [--minutes 1..60] [--root DIR]");
+  throw new Error("Usage: craft-trust list | digest --kind KIND [--mode MODE] [--check-all-scripts] | trust --kind KIND --digest sha256:... | revoke --kind KIND [--digest sha256:...] | approve-policy [--minutes 1..60] [--root DIR] | approve-credential [--minutes 1..240] [--root DIR]");
 }
 
 // craft-super-code/scripts/lib/verify-plan.mjs

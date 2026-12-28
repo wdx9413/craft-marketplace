@@ -318,6 +318,11 @@ import { fileURLToPath } from "node:url";
 var STATE_SCHEMA = 2;
 var PLAN_SCHEMA = 2;
 var TASK_TYPES = /* @__PURE__ */ new Set(["worker", "verifier", "planner", "merger"]);
+var TASK_HOSTS = /* @__PURE__ */ new Set(["codex", "claude", "antigravity", "human", "auto"]);
+var CLI_HOSTS = /* @__PURE__ */ new Set(["claude", "codex", "antigravity", "auto"]);
+var BLOCK_REASONS = /* @__PURE__ */ new Set(["capability", "quota", "credential", "authorization", "environment", "other"]);
+var HUMAN_HELD_REASONS = /* @__PURE__ */ new Set(["credential", "authorization"]);
+var HUMAN_OWNER = "human";
 var DEFAULT_LEASE_SECONDS = 900;
 var LOCK_STALE_MS = 3e4;
 var LOCK_WAIT_MS = 5e3;
@@ -338,6 +343,8 @@ Usage:
   node scripts/orchestrate.mjs record --workspace DIR --task ID --status running|done|failed
        [--owner NAME] [--handoff PATH] [--changed-files a,b,c] [--note TEXT]
        [--expected-version N] [--force]
+       [--blocked-by capability|quota|credential|authorization|environment|other]
+       [--resolve-block]   (with --status failed --owner human; releases a held task)
   node scripts/orchestrate.mjs status --workspace DIR
   node scripts/orchestrate.mjs render --workspace DIR
 
@@ -459,6 +466,16 @@ function validatePlan(plan) {
         errors.push(`${label}.pathsAllowed must be an array of non-empty strings`);
       }
     }
+    if (task.host !== void 0) {
+      if (!TASK_HOSTS.has(task.host)) errors.push(`${label}.host must be ${[...TASK_HOSTS].join("|")}`);
+    }
+    if (task.model !== void 0) {
+      if (typeof task.model !== "string" || !task.model.trim() || task.model.trim() !== task.model || task.model.length > 128) {
+        errors.push(`${label}.model must be a trimmed non-empty string of at most 128 characters`);
+      } else if (task.host === "human" || task.host === void 0 || task.host === "auto") {
+        errors.push(`${label}.model requires an explicit agent host (codex|claude|antigravity)`);
+      }
+    }
     if (task.type === "verifier" && typeof task.verifies !== "string") {
       errors.push(`${label}.verifies is required for a verifier`);
     }
@@ -539,8 +556,16 @@ function normalizeTaskState(raw) {
     lease: raw?.lease && typeof raw.lease === "object" && !Array.isArray(raw.lease) ? raw.lease : null,
     attempts: Number.isInteger(raw?.attempts) ? raw.attempts : 0,
     note: typeof raw?.note === "string" ? raw.note : null,
+    blockedBy: normalizeBlock(raw?.blockedBy),
     updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : null
   };
+}
+function normalizeBlock(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !BLOCK_REASONS.has(raw.reason)) return null;
+  return { reason: raw.reason, human: HUMAN_HELD_REASONS.has(raw.reason), ...Number.isInteger(raw.attempts) ? { attempts: raw.attempts } : {} };
+}
+function heldForHuman(taskState) {
+  return taskState.blockedBy?.human === true;
 }
 function loadWorkspace(workspace) {
   const planPath = path4.join(workspace, "plan.json");
@@ -595,6 +620,7 @@ function runnable(plan, state, now, limit) {
   return plan.tasks.filter((task) => {
     const taskState = state.tasks[task.id];
     if (taskState.status === "done") return false;
+    if (heldForHuman(taskState)) return false;
     if (taskState.status === "running") return !activeLease(taskState, now);
     if (taskState.status === "failed") return false;
     return dependenciesSatisfied(plan, state, task, now);
@@ -611,6 +637,8 @@ function runnable(plan, state, now, limit) {
       pathsAllowed: task.pathsAllowed || [],
       verifies: task.verifies || null,
       merges: task.merges || [],
+      host: task.host || "auto",
+      ...task.model ? { model: task.model } : {},
       staleLease: taskState.status === "running"
     };
   });
@@ -619,6 +647,7 @@ function globToRegExp(glob) {
   const escaped = String(glob).replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, "\0").replace(/\*/g, "[^/]*").replace(/\u0000/g, ".*");
   return new RegExp(`^${escaped}$`);
 }
+var shellQuote = (part) => `'${String(part).replace(/'/gu, `'"'"'`)}'`;
 function filesOutsideAllowed(changedFiles, globs) {
   return changedFiles.filter((file) => {
     const normalized = file.split(path4.sep).join("/");
@@ -639,8 +668,10 @@ function parseArgs(argv) {
     ttlSeconds: DEFAULT_LEASE_SECONDS,
     changedFiles: null,
     note: null,
+    blockedBy: null,
     expectedVersion: null,
     force: false,
+    resolveBlock: false,
     limit: null
   };
   for (let i = 0; i < rest.length; i += 1) {
@@ -660,7 +691,7 @@ function parseArgs(argv) {
         break;
       case "--host":
         args.host = rest[++i];
-        if (!["claude", "codex", "antigravity", "auto"].includes(args.host)) throw new UsageError("Unknown host");
+        if (!CLI_HOSTS.has(args.host)) throw new UsageError("Unknown host");
         break;
       case "--root":
         args.root = rest[++i];
@@ -697,6 +728,13 @@ function parseArgs(argv) {
         args.note = rest[++i];
         if (!args.note) throw new UsageError("--note requires a value");
         break;
+      case "--blocked-by":
+        args.blockedBy = rest[++i];
+        if (!BLOCK_REASONS.has(args.blockedBy)) throw new UsageError(`--blocked-by must be ${[...BLOCK_REASONS].join("|")}`);
+        break;
+      case "--resolve-block":
+        args.resolveBlock = true;
+        break;
       case "--expected-version": {
         const value = Number(rest[++i]);
         if (!Number.isInteger(value) || value < 1) throw new UsageError("--expected-version must be an integer >= 1");
@@ -730,6 +768,7 @@ function parseArgs(argv) {
 }
 function gitAt(root, ...args) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  env.LC_ALL = "C";
   return execFileSync("git", ["-C", root, ...args], {
     encoding: "utf8",
     timeout: 1e4,
@@ -867,6 +906,9 @@ function main(argv = process.argv.slice(2)) {
           throw new RefusedError(`state version is ${state.version}, expected ${args.expectedVersion}`);
         }
         if (taskState.status === "done") throw new RefusedError(`task ${task.id} is already done`);
+        if (heldForHuman(taskState)) {
+          throw new RefusedError(`task ${task.id} is held for a person (${taskState.blockedBy.reason}: ${taskState.note || "no explanation"}). Record --resolve-block as owner "human" before it can run again.`);
+        }
         if (taskState.status === "running" && activeLease(taskState, now)) {
           if (taskState.lease.owner === args.owner) {
             console.log(JSON.stringify({ ok: true, task: task.id, lease: taskState.lease, baseline: taskState.baseline, idempotent: true }, null, 2));
@@ -956,8 +998,26 @@ function main(argv = process.argv.slice(2)) {
         if (args.expectedVersion !== null && state.version !== args.expectedVersion) {
           throw new RefusedError(`state version is ${state.version}, expected ${args.expectedVersion}`);
         }
+        if (args.resolveBlock && args.status !== "failed") throw new UsageError("--resolve-block is used with --status failed");
+        if (args.resolveBlock && args.blockedBy) throw new UsageError("Choose either --resolve-block or --blocked-by");
+        if (args.blockedBy && !(args.note || "").trim()) {
+          throw new RefusedError("--blocked-by requires --note explaining what stopped the task");
+        }
         if (taskState.lease && (taskState.lease.owner !== args.owner || !activeLease(taskState, now))) {
           throw new RefusedError(`task ${task.id} requires the current lease owner; claim again if expired`);
+        }
+        if (args.resolveBlock) {
+          if (args.owner !== HUMAN_OWNER) throw new RefusedError(`only owner "${HUMAN_OWNER}" can release a held task`);
+          if (!heldForHuman(taskState)) throw new RefusedError(`task ${task.id} is not held`);
+          if (taskState.status === "done") throw new RefusedError(`task ${task.id} is already done`);
+          taskState.blockedBy = null;
+          taskState.lease = null;
+          taskState.status = "pending";
+          taskState.note = args.note || null;
+          taskState.updatedAt = new Date(now).toISOString();
+          saveState(statePath, state);
+          console.log(JSON.stringify({ ok: true, task: task.id, status: "pending", releasedBy: HUMAN_OWNER, version: state.version }, null, 2));
+          return 0;
         }
         if (args.status === "done") {
           if (taskState.status !== "running" || !args.owner || !activeLease(taskState, now)) {
@@ -995,6 +1055,8 @@ function main(argv = process.argv.slice(2)) {
           if (taskState.status !== "running" && taskState.status !== "pending" && !args.force) {
             throw new RefusedError(`task ${task.id} must be running (or pending with --force) before it can fail`);
           }
+          const previous = taskState.blockedBy?.reason === args.blockedBy ? taskState.blockedBy.attempts ?? 1 : 0;
+          taskState.blockedBy = args.blockedBy ? { reason: args.blockedBy, human: HUMAN_HELD_REASONS.has(args.blockedBy), attempts: previous + 1 } : taskState.blockedBy;
           taskState.status = "failed";
           taskState.lease = null;
           taskState.note = args.note || null;
@@ -1009,13 +1071,33 @@ function main(argv = process.argv.slice(2)) {
       const workspace = path4.resolve(args.workspace);
       const { plan, state } = loadWorkspace(workspace);
       const ready = runnable(plan, state, Date.now(), args.limit);
-      const host = args.host || "auto";
-      const instructions = ready.map((task) => {
+      const defaultHost = args.host || "auto";
+      const dispatched = ready.filter((task) => (task.host === "auto" ? defaultHost : task.host) !== "human");
+      const handoffScript = path4.join(path4.dirname(fileURLToPath(import.meta.url)), "craft-handoff.mjs");
+      const humanSteps = ["\u6838\u5BF9\u5DE5\u4F5C\u6811\u4E0E\u6388\u6743\u8303\u56F4", "\u6309 acceptance \u9010\u6761\u6267\u884C\u5E76\u7559\u4E0B\u8BC1\u636E", "\u5199 handoffs/<task-id>.md \u540E\u6309 recordDoneArgv \u56DE\u586B"];
+      const instructions = dispatched.map((task) => {
         const root = taskRoot(state, task, args.root);
+        const host = task.host === "auto" ? defaultHost : task.host;
         const common = ["--root", root, "--workspace", workspace, "--task", task.id, "--owner", `subagent-${task.id}`];
+        const handoffArgv = [
+          process.execPath,
+          handoffScript,
+          "rollover",
+          "--root",
+          root,
+          "--host",
+          host,
+          "--from-session",
+          "<session-id>",
+          "--focus",
+          task.scopedGoal
+        ];
+        if (task.model) handoffArgv.push("--model", task.model);
         return {
           taskId: task.id,
           role: task.type,
+          host,
+          ...task.model ? { model: task.model } : {},
           scopedGoal: task.scopedGoal,
           worktreePath: root,
           pathsAllowed: task.pathsAllowed,
@@ -1026,15 +1108,45 @@ function main(argv = process.argv.slice(2)) {
           merges: task.merges,
           prompt: wrapUntrustedDocument([wrapUntrustedBlock("task description", JSON.stringify(task), { source: "orchestration-plan" })]),
           claimArgv: [process.execPath, process.argv[1], "claim", ...common],
-          recordDoneArgv: [process.execPath, process.argv[1], "record", ...common, "--status", "done", "--handoff", "<handoff-file>", "--changed-files", "<files>"]
+          recordDoneArgv: [process.execPath, process.argv[1], "record", ...common, "--status", "done", "--handoff", "<handoff-file>", "--changed-files", "<files>"],
+          handoffArgv,
+          handoffCommand: handoffArgv.map(shellQuote).join(" "),
+          humanSteps
         };
       });
+      const humanTasks = ready.filter((task) => !dispatched.includes(task)).map((task) => ({
+        taskId: task.id,
+        role: task.type,
+        scopedGoal: task.scopedGoal,
+        acceptance: task.acceptance,
+        worktreePath: taskRoot(state, task, args.root),
+        claimArgv: [process.execPath, process.argv[1], "claim", "--workspace", workspace, "--task", task.id, "--owner", "human"],
+        recordDoneArgv: [
+          process.execPath,
+          process.argv[1],
+          "record",
+          "--workspace",
+          workspace,
+          "--task",
+          task.id,
+          "--owner",
+          "human",
+          "--status",
+          "done",
+          "--handoff",
+          "<handoff-file>",
+          "--changed-files",
+          "<files>"
+        ],
+        steps: humanSteps
+      }));
       console.log(JSON.stringify({
         goal: plan.goal,
-        host,
+        host: defaultHost,
         orchestrationMode: "host-native-subagents",
         note: "Craft does not spawn agents itself. Dispatch the items below through the host's native subagent/Task tool (or run serially when subagents are unavailable).",
         items: instructions,
+        humanTasks,
         count: instructions.length,
         version: state.version
       }, null, 2));
@@ -1044,10 +1156,12 @@ function main(argv = process.argv.slice(2)) {
       const workspace = path4.resolve(args.workspace);
       const { plan, state } = loadWorkspace(workspace);
       const now = Date.now();
+      const stale = plan.tasks.filter((task) => state.tasks[task.id].status === "running" && !activeLease(state.tasks[task.id], now)).map((task) => task.id);
+      const needsHuman = plan.tasks.filter((task) => heldForHuman(state.tasks[task.id])).map((task) => ({ id: task.id, reason: state.tasks[task.id].blockedBy.reason, note: state.tasks[task.id].note }));
       const counts = { pending: 0, running: 0, done: 0, failed: 0, blocked: 0 };
       for (const task of plan.tasks) {
         const taskState = state.tasks[task.id];
-        counts[taskState.status] += 1;
+        counts[heldForHuman(taskState) ? "blocked" : taskState.status] += 1;
         if (taskState.status === "pending" && !dependenciesSatisfied(plan, state, task, now)) {
           counts.blocked += 1;
         }
@@ -1057,7 +1171,6 @@ function main(argv = process.argv.slice(2)) {
         id: task.id,
         waitingFor: verifiersFor(plan, task.id).filter((v) => state.tasks[v.id].status !== "done").map((v) => v.id)
       }));
-      const stale = plan.tasks.filter((task) => state.tasks[task.id].status === "running" && !activeLease(state.tasks[task.id], now)).map((task) => task.id);
       console.log(JSON.stringify({
         goal: plan.goal,
         baseBranch: plan.baseBranch ?? null,
@@ -1068,7 +1181,8 @@ function main(argv = process.argv.slice(2)) {
         runnable: runnable(plan, state, now, args.limit).map((t) => t.id),
         leases,
         verificationPending,
-        staleLeases: stale
+        staleLeases: stale,
+        needsHuman
       }, null, 2));
       return 0;
     }
