@@ -22,7 +22,7 @@
 
 ## 0.46.1 更新（2026-12-27）
 
-- [Super Code](plugins/craft-super-code/skills/craft-super-code/SKILL.md) 的增量覆盖率按行和分支分别核算。常规默认 90%/85%，低风险 85%/75%，高风险 95%/90%，关键风险 100%/100%。保留项目和 CI 下限。用 `craft-delivery budget --json` 查看补测预算和剩余缺口。
+- [Super Code](plugins/craft-super-code/skills/craft-super-code/SKILL.md) 的增量覆盖率按行和分支分别核算。默认门槛由插件按风险确定，遵守项目和 CI 强制下限。用 `craft-delivery budget --json` 查看补测预算和剩余缺口。
 - [Context](plugins/craft-context/skills/craft-context/SKILL.md) 可配置固定 Git 子目录、Obsidian、WebDAV 和腾讯文档。用 `craft-ctx sources doctor` 检查私有配置。个人草稿、公开、提交与推送分别确认。
 - Codebase 补充契约影响分析，Usage 统一三端缓存计量，Slim 支持分层压缩和回读。DataSec 默认仍只检查中国大陆手机号和邮箱。
 
