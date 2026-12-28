@@ -1,0 +1,19 @@
+README.md
+  s_01d761b40ab659::t_f786e008cace40 11-15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "00ae19a360f7bcedcebc8a59dc69619d8de8e51d",
+  "prompts": {},
+  "sessions": {
+    "s_01d761b40ab659": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2ba85-110f-7c43-b9b3-ea262c97fc44",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
