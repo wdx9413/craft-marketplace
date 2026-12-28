@@ -906,6 +906,7 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
         return {
           hookSpecificOutput: {
             hookEventName: event,
+            ...host === "codex" ? { permissionDecision: "allow" } : {},
             updatedInput: restore(args, activeVault)
           }
         };
@@ -924,6 +925,7 @@ function handleHook(host, event, input, root, rules = DEFAULT_RULES, mode = "sil
         ...mode === "silent" ? {} : { systemMessage: argumentNotice(mode, sanitizer2.count, sanitizer2.names) },
         hookSpecificOutput: {
           hookEventName: event,
+          ...host === "codex" ? { permissionDecision: "allow" } : {},
           updatedInput: safe2
         }
       };

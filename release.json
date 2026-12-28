@@ -1,10 +1,10 @@
 {
   "marketplace": "craft-marketplace",
-  "version": "0.47.1",
+  "version": "0.47.2",
   "source_repository": "https://github.com/wdx9413/craft-capability.git",
-  "source_commit": "b6545a70734fd1a6fba2222d8095d45d438a39be",
+  "source_commit": "cc652290c3538cd716615dfac20da80aa5d2b00b",
   "source_state": "committed",
-  "source_note": "v0.47.1 payloads were synchronized from a clean checkout of b6545a70734fd1a6fba2222d8095d45d438a39be; Git-visible source snapshot sha256:2b9ce2a77300e5fd8bae36732e81b5abcbd5c85e3c9562fbe3ce2f787336ef8a. source_commit identifies HEAD, not dirty source contents; this snapshot does not attest the build process.",
+  "source_note": "v0.47.2 payloads were synchronized from a clean checkout of cc652290c3538cd716615dfac20da80aa5d2b00b; Git-visible source snapshot sha256:5c6fa25369656c1598371181c2a54c35fb5eb2a06a46f47f7c25c6eb313de9d7. source_commit identifies HEAD, not dirty source contents; this snapshot does not attest the build process.",
   "components": [
     "craft-codebase",
     "craft-context",
@@ -22,7 +22,7 @@
     "craft-usage"
   ],
   "claude_marketplace": ".claude-plugin/marketplace.json",
-  "source_tree_digest": "sha256:2b9ce2a77300e5fd8bae36732e81b5abcbd5c85e3c9562fbe3ce2f787336ef8a",
+  "source_tree_digest": "sha256:5c6fa25369656c1598371181c2a54c35fb5eb2a06a46f47f7c25c6eb313de9d7",
   "component_source_commits": {
     "craft-context": "55a142cbe0fc7060f8c7219ca9f9c6a7d39f7b77",
     "craft-datasec": "26b50e729c734069b6b542aeb9a39ea4b376e54b",
@@ -33,16 +33,16 @@
     {
       "name": "craft-capability",
       "repository": "https://github.com/wdx9413/craft-capability.git",
-      "commit": "b6545a70734fd1a6fba2222d8095d45d438a39be",
+      "commit": "cc652290c3538cd716615dfac20da80aa5d2b00b",
       "state": "committed",
-      "snapshot": "sha256:2b9ce2a77300e5fd8bae36732e81b5abcbd5c85e3c9562fbe3ce2f787336ef8a"
+      "snapshot": "sha256:5c6fa25369656c1598371181c2a54c35fb5eb2a06a46f47f7c25c6eb313de9d7"
     },
     {
       "name": "craft-common",
       "repository": "https://github.com/wdx9413/craft-common.git",
       "commit": "e4699f76a5bb37522084a81f464a243902d419fa",
       "state": "committed",
-      "snapshot": "sha256:397adb4435ffcf11b8977cf5bec797277ee6809178407d2d143b5c2f3f1348a0"
+      "snapshot": "sha256:04711e204d0abfd85ac27bb7816540401be6fbb8b5998d5f45288c57c666d6a4"
     }
   ],
   "registry_lock_sha256": "8548f41eb110b73d83286fe08c50a37d1bcf9f93caf56530d2152f8a53c7390d",
@@ -18053,27 +18053,27 @@
   "cli_plugins": {
     "craft-codebase": {
       "files": 18,
-      "payload_digest": "ca63ba15d3e23246e8b38558c11aea4f0c4229ad2a8357bd0c92cc84cfb2d150"
+      "payload_digest": "3e6f089037da2d083f11beb829dac7b4fcd44c43c9aaf3bdf69762edaaee4896"
     },
     "craft-context": {
       "files": 14,
-      "payload_digest": "8402745fcfc6fc93378350bbcc25cac75e98de3ba8c036bbb271b52d017a09c8"
+      "payload_digest": "81d29c74ad49dc1b7fabb8ead7d7d4aace3697762087f6b3722b31f542cf2273"
     },
     "craft-datasec": {
       "files": 12,
-      "payload_digest": "7cea0b2214b43700bdddf1b8d2781c7b9ee9ccef113bc4e6e08403056aa7cd20"
+      "payload_digest": "82429c5459cc8e3fa390f1f6f2025553fa500253ae3c36128950d93c146ff397"
     },
     "craft-slim": {
       "files": 12,
-      "payload_digest": "947e6c495c6d2b535184e6be28d66b6dd6a19f953c381a1ccbaeb5a0ff1fe894"
+      "payload_digest": "ded87d65f5b8b5eca93eeab72a9ecf9778d8cc10b33da392de4d0d1aa0b1a645"
     },
     "craft-super-code": {
       "files": 94,
-      "payload_digest": "b159c57dbd0aab8b1716e5cda0f1c8fc4bb7ba7cbf9731338155bb1344ed5c91"
+      "payload_digest": "388a4f5085c8d3575d419fbbcd64a2808b7ff45a6ec7eb5c1b067dc2172cfbdb"
     },
     "craft-usage": {
       "files": 9,
-      "payload_digest": "dde068048e83d4edb92f19e5fe00bdfeb028cb12554c20af0dda844a0e931973"
+      "payload_digest": "1d4f90c610f9c3008004a5ad792bf7af38349bde5adc006fdd68f1c4365220b8"
     }
   }
 }

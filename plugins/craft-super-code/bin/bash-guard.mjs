@@ -1,5 +1,36 @@
 #!/usr/bin/env node
 
+// craft-super-code/hooks/confirm-command.mjs
+import { spawnSync } from "node:child_process";
+var dialogScript = `
+ObjC.import("Foundation");
+const app = Application.currentApplication();
+app.includeStandardAdditions = true;
+const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+const message = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding));
+const answer = app.displayDialog(message, {
+  withTitle: "Craft \xB7 \u4EC5\u786E\u8BA4\u5F53\u524D\u547D\u4EE4", buttons: ["\u53D6\u6D88", "\u4EC5\u5141\u8BB8\u672C\u6B21"],
+  defaultButton: "\u53D6\u6D88", cancelButton: "\u53D6\u6D88", givingUpAfter: 45
+});
+(!answer.gaveUp && answer.buttonReturned === "\u4EC5\u5141\u8BB8\u672C\u6B21") ? "approved" : "cancelled";
+`;
+function confirmCommand({ cwd, command, reason }, platform = process.platform, run = spawnSync) {
+  if (platform !== "darwin") return false;
+  try {
+    const message = [reason, "\u5DE5\u4F5C\u76EE\u5F55 " + cwd, "\u547D\u4EE4 " + command].join("\n\n");
+    if (message.length > 800 || /[\p{Cc}\p{Cf}]/u.test(command + cwd)) return false;
+    const result = run("/usr/bin/osascript", ["-l", "JavaScript", "-e", dialogScript], {
+      input: message,
+      encoding: "utf8",
+      timeout: 48e3,
+      killSignal: "SIGKILL"
+    });
+    return result.status === 0 && result.stdout.trim() === "approved";
+  } catch {
+    return false;
+  }
+}
+
 // craft-super-code/scripts/lib/continuity.mjs
 import path4 from "node:path";
 import fs4 from "node:fs";
@@ -16,7 +47,7 @@ import fs3 from "node:fs";
 import path3 from "node:path";
 
 // shared/project-anchor.mjs
-import { spawnSync } from "node:child_process";
+import { spawnSync as spawnSync2 } from "node:child_process";
 import { createHash as createHash2 } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
@@ -34,7 +65,7 @@ var canon = (p) => {
 var SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 
 // craft-super-code/scripts/lib/git-topology.mjs
-import { spawnSync as spawnSync2 } from "node:child_process";
+import { spawnSync as spawnSync3 } from "node:child_process";
 import fs5 from "node:fs";
 import os2 from "node:os";
 import path5 from "node:path";
@@ -166,7 +197,7 @@ var DEFAULT_WORKFLOWS = {
 };
 var VALID_CLEANUP_MODES = /* @__PURE__ */ new Set(["ask", "auto", "keep"]);
 function runGit(repoRoot, args, timeout = 5e3) {
-  const res = spawnSync2("git", args, {
+  const res = spawnSync3("git", args, {
     cwd: repoRoot,
     encoding: "utf8",
     timeout,
@@ -409,8 +440,8 @@ function protectedBranch(config, branch) {
 }
 
 // craft-super-code/hooks/bash-guard.mjs
-import { existsSync as existsSync2, readFileSync as readFileSync2, writeSync } from "node:fs";
-import { spawnSync as spawnSync3 } from "node:child_process";
+import { existsSync as existsSync2, lstatSync, readFileSync as readFileSync2, writeSync } from "node:fs";
+import { spawnSync as spawnSync4 } from "node:child_process";
 import path8 from "node:path";
 import process2 from "node:process";
 
@@ -701,10 +732,6 @@ function pickWorst(verdicts) {
   if (!verdicts.length) return null;
   return verdicts.reduce((worst, item) => rank(item.level) > rank(worst.level) ? item : worst);
 }
-function truncate(text, max) {
-  const value = String(text || "");
-  return value.length > max ? `${value.slice(0, max)}\u2026` : value;
-}
 function deobfuscate(command) {
   return String(command).replace(/\$\{IFS\}/g, " ").replace(/\$IFS\b/g, " ");
 }
@@ -851,7 +878,7 @@ function baseName(token) {
 function currentBranch(cwd) {
   const run = (args) => {
     try {
-      const result = spawnSync3("git", args, {
+      const result = spawnSync4("git", args, {
         cwd: cwd || process2.cwd(),
         encoding: "utf8",
         timeout: 3e3,
@@ -876,7 +903,7 @@ function targetDanger(target) {
   if (value === "") {
     return original.startsWith("/") ? "root" : null;
   }
-  if (value === "~" || /^\$(?:\{)?HOME(?:\})?$/i.test(value) || /^%USERPROFILE%$/i.test(value) || /^\$env:USERPROFILE$/i.test(value)) {
+  if (value === "~" || value === process2.env.HOME || /^\$(?:\{)?HOME(?:\})?$/i.test(value) || /^%USERPROFILE%$/i.test(value) || /^\$env:USERPROFILE$/i.test(value)) {
     return "home";
   }
   if (/^[a-zA-Z]:$/.test(value)) return "drive-root";
@@ -888,26 +915,24 @@ function targetDanger(target) {
   }
   return null;
 }
-function underHome(target) {
-  const value = String(target || "").trim().replace(/^["']+|["']+$/g, "");
-  return /^(~|\$(?:\{)?HOME|\$env:USERPROFILE|%USERPROFILE%)/i.test(value);
+function routineRemoval(targets) {
+  if (targets.length !== 1) return false;
+  const target = targets[0].replaceAll("\\", "/").replace(/^\.\//, "");
+  return /^(?:(?:~|\$HOME)\/\.cache\/[\w-]+|tmp|build|dist|node_modules|\.cache|__pycache__)\/?$/u.test(target);
+}
+function singleFile(paths, cwd) {
+  if (paths.length !== 1 || /[:*?\[\]{}$~`]/u.test(paths[0])) return false;
+  try {
+    return lstatSync(path8.resolve(cwd, paths[0])).isFile();
+  } catch {
+    return false;
+  }
 }
 function isForkBomb(command) {
   if (/([A-Za-z_:][\w:]*)\s*\(\s*\)\s*\{[^}]*\1\s*\|\s*\1[^}]*&[^}]*\}\s*;\s*\1/.test(command)) {
     return true;
   }
   return /:\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/.test(command);
-}
-function checkPipeToShell(command) {
-  if (/(?:curl|wget)\b[^\n]*?\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|fish|python\d?|perl|ruby|node)\b/i.test(
-    command
-  )) {
-    return makeVerdict("ask", "\u628A\u4E0B\u8F7D\u5185\u5BB9\u76F4\u63A5\u7BA1\u9053\u7ED9\u89E3\u91CA\u5668\u6267\u884C\uFF08\u8FDC\u7A0B\u6267\u884C\uFF09");
-  }
-  if (/base64\s+(?:-d|--decode|-D)\b[^\n]*?\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh)\b/.test(command)) {
-    return makeVerdict("ask", "base64 \u89E3\u7801\u540E\u7BA1\u9053\u7ED9 shell \u6267\u884C");
-  }
-  return null;
 }
 function checkRm(tokens, start) {
   const verdicts = [];
@@ -942,11 +967,11 @@ function checkRm(tokens, start) {
   }
   for (const target of targets) {
     const danger = targetDanger(target);
-    if (underHome(target) || danger === "root" || danger === "home" || danger === "drive-root" || danger === "system") {
+    if (danger === "root" || danger === "home" || danger === "drive-root" || danger === "system") {
       verdicts.push(makeVerdict("deny", `rm \u9012\u5F52\u5220\u9664\u5173\u952E\u76EE\u5F55\uFF08${target}\uFF09`));
     }
   }
-  if (!verdicts.length) {
+  if (!verdicts.length && !routineRemoval(targets)) {
     const label = force ? "rm -rf" : "rm -r";
     verdicts.push(
       makeVerdict("ask", `${label} \u9012\u5F52\u5220\u9664 ${targets.join(" ") || "\uFF08\u76EE\u6807\u7531\u7BA1\u9053/xargs \u63D0\u4F9B\uFF0C\u65E0\u6CD5\u9759\u6001\u5224\u5B9A\uFF09"}`)
@@ -965,7 +990,7 @@ function protectedRef(ctx, ref) {
   const dest = ref.trim().replace(/^refs\/heads\//iu, "");
   if (/^(main|master)$/iu.test(dest)) return true;
   try {
-    const result = spawnSync3("git", ["rev-parse", "--show-toplevel"], {
+    const result = spawnSync4("git", ["rev-parse", "--show-toplevel"], {
       cwd: ctx.cwd,
       encoding: "utf8",
       timeout: 3e3
@@ -1036,14 +1061,14 @@ function checkGit(tokens, start, context) {
     }
   } else if (sub === "checkout") {
     const dash = args.indexOf("--");
-    if (dash >= 0 && args.slice(dash + 1).length > 0) {
+    if (dash >= 0 && !singleFile(args.slice(dash + 1), ctx.cwd)) {
       verdicts.push(makeVerdict("ask", "git checkout -- <path> \u4F1A\u4E22\u5F03\u672C\u5730\u6539\u52A8"));
     } else if (args.length === 1 && args[0] === ".") {
       verdicts.push(makeVerdict("ask", "git checkout . \u4F1A\u4E22\u5F03\u672C\u5730\u6539\u52A8"));
     }
   } else if (sub === "restore") {
     const paths = args.filter((arg) => !arg.startsWith("-"));
-    if (paths.length > 0 && !args.includes("--staged")) {
+    if ((!args.includes("--staged") || args.includes("--worktree")) && !singleFile(paths, ctx.cwd)) {
       verdicts.push(makeVerdict("ask", "git restore \u4F1A\u4E22\u5F03\u5DE5\u4F5C\u533A\u6539\u52A8"));
     }
   }
@@ -1052,7 +1077,7 @@ function checkGit(tokens, start, context) {
 function checkDocker(tokens, start) {
   const verdicts = [];
   const args = tokens.slice(start).map((token) => token.toLowerCase());
-  if (args.includes("system") && args.includes("prune")) {
+  if (args.includes("system") && args.includes("prune") && args.includes("--volumes")) {
     verdicts.push(makeVerdict("ask", "docker system prune \u4F1A\u6E05\u7406\u955C\u50CF/\u5BB9\u5668/\u7F51\u7EDC"));
   }
   if (args.includes("volume") && args.includes("rm")) {
@@ -1091,11 +1116,12 @@ function checkRemoveItem(tokens, start) {
   const force = args.some((arg) => /^-(force|fo|f)$/i.test(arg));
   const targets = args.filter((arg) => !arg.startsWith("-"));
   const dangerous = targets.some(
-    (target) => underHome(target) || ["root", "home", "drive-root", "system"].includes(targetDanger(target))
+    (target) => ["root", "home", "drive-root", "system"].includes(targetDanger(target))
   );
   if (dangerous) {
     return [makeVerdict("deny", `Remove-Item -Recurse \u6307\u5411\u5173\u952E\u76EE\u5F55\uFF08${targets.join(" ")}\uFF09`)];
   }
+  if (routineRemoval(targets)) return [];
   return [makeVerdict("ask", `Remove-Item -Recurse${force ? " -Force" : ""} \u9012\u5F52\u5220\u9664`)];
 }
 function checkSql(segment, base, ctx) {
@@ -1187,9 +1213,6 @@ function inspectSegment(segment, ctx) {
   else if (base === "chmod") verdicts.push(...checkChmod(tokens, index + 1));
   else if (base === "chown") verdicts.push(...checkChown(tokens, index + 1));
   else if (base === "remove-item" || base === "ri") verdicts.push(...checkRemoveItem(tokens, index + 1));
-  else if (base === "eval" || base === "invoke-expression" || base === "iex") {
-    verdicts.push(makeVerdict("ask", "eval / Invoke-Expression \u6267\u884C\u4EFB\u610F\u5B57\u7B26\u4E32"));
-  }
   if (!verdicts.some((item) => item.level === "deny") && REDIRECT_BLOCK_DEVICE.test(segment)) {
     verdicts.push(makeVerdict("deny", "\u91CD\u5B9A\u5411\u5230\u5757\u8BBE\u5907"));
   }
@@ -1199,8 +1222,6 @@ function inspect(rawCommand, cwd) {
   const command = deobfuscate(rawCommand);
   const verdicts = [];
   if (isForkBomb(command)) verdicts.push(makeVerdict("deny", "\u7591\u4F3C fork bomb"));
-  const pipe = checkPipeToShell(command);
-  if (pipe) verdicts.push(pipe);
   const ctx = {
     cwd,
     branch: void 0,
@@ -1257,7 +1278,8 @@ function decide(input, options = {}) {
     return allowPayload();
   }
   const started = performance.now();
-  const cwd = input?.cwd || options.root || process2.cwd();
+  const root = typeof input.cwd === "string" ? input.cwd : options.root || process2.cwd();
+  const cwd = path8.resolve(root, typeof toolInput.workdir === "string" ? toolInput.workdir : ".");
   const verdict = inspect(command, cwd);
   const host = isAntigravity ? "antigravity" : isCodex ? "codex" : void 0;
   if (!verdict) {
@@ -1270,15 +1292,26 @@ function decide(input, options = {}) {
     recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", host, outcome: "ok", durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "allow_deny_only", tool: toolName.toLowerCase() } }, { env });
     return allowPayload();
   }
-  const snippet = truncate(command.replace(/\s+/g, " ").trim(), 200);
-  const label = verdict.level === "deny" ? "\u5DF2\u62D2\u7EDD\u9AD8\u5371\u547D\u4EE4" : "\u7834\u574F\u6027\u547D\u4EE4\u9700\u8981\u786E\u8BA4";
-  const reason = `Super Code bash-guard: ${label}\uFF08${verdict.reason}\uFF09\u3002\u547D\u4EE4\uFF1A${snippet}` + (verdict.level === "deny" ? " \u5DF2\u963B\u65AD\uFF1B\u5982\u786E\u5C5E\u9700\u8981\uFF0C\u8BF7\u7F29\u5C0F\u5230\u5177\u4F53\u5B50\u76EE\u5F55\u5E76\u8BF4\u660E\u7406\u7531\u3002" : isCodex ? " Codex \u4E0D\u652F\u6301 PreToolUse ask \u5F39\u7A97\uFF0C\u5DF2\u6682\u7F13\u6267\u884C\uFF1B\u8BF7\u5148\u5411\u7528\u6237\u786E\u8BA4\u540E\u518D\u6267\u884C\u6216\u7F29\u5C0F\u8303\u56F4\u3002" : " \u8BF7\u786E\u8BA4\u662F\u5426\u771F\u7684\u6267\u884C\u3002");
-  log(`${verdict.level.toUpperCase()} ${label}: ${verdict.reason} :: ${snippet}`);
+  if (isCodex && verdict.level === "ask" && input.session_id && confirmCommand({ cwd, command, reason: verdict.reason })) {
+    recordTrace({
+      plugin: "craft-super-code",
+      cmd: "bash-guard",
+      host,
+      outcome: "ok",
+      durationMs: performance.now() - started,
+      repoRoot: cwd,
+      metrics: { decision: "confirmed_once" }
+    }, { env });
+    return allowPayload();
+  }
+  const label = verdict.level === "deny" ? "\u5DF2\u62D2\u7EDD\u9AD8\u5371\u547D\u4EE4" : isCodex ? "\u672A\u83B7\u5F97\u672C\u6B21\u786E\u8BA4\uFF0C\u5DF2\u53D6\u6D88\u6267\u884C" : "\u8BF7\u786E\u8BA4\u662F\u5426\u6267\u884C";
+  const reason = `Super Code bash-guard: ${label}\uFF08${verdict.reason}\uFF09\u3002`;
+  log(label);
   recordTrace({
     plugin: "craft-super-code",
     cmd: "bash-guard",
     host,
-    outcome: verdict.level === "deny" ? "denied" : "asked",
+    outcome: isCodex || verdict.level === "deny" ? "denied" : "asked",
     durationMs: performance.now() - started,
     repoRoot: cwd,
     metrics: { decision: isCodex && verdict.level === "ask" ? "deny" : verdict.level, tool: toolName.toLowerCase() }

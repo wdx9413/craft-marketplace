@@ -8,6 +8,12 @@
 
 以下 `craft-ctx`、`craft-verify` 等是命令简称。若终端没有短命令，在目标项目用 `node "<对应插件根目录>/bin/命令名.mjs"` 追加参数，例如 `node "<Super Code 插件根目录>/bin/craft-verify.mjs" --help`。查实际启用目录和版本，不能将本地构建当成宿主已更新。
 
+## 命令确认与参数改写
+
+- 下载、管道解析、常规缓存清理和恢复单个现有普通文件不再触发 Super Code 的额外确认。执行下载内容前请核对来源。复合命令中的其他操作仍会单独检查。
+- 对需要确认的命令，macOS 上的 Codex 通过系统对话框提供「仅允许本次」和「取消」。45 秒未响应、缺少会话或无法展示时会拒绝执行。保护分支强推、擦盘等操作仍直接拒绝。
+- 仅在项目启用保护路径、必需材料或简报要求后检查 `CONSTRAINTS.md`。损坏的策略文件保留原有保护。代码安全、通用 SQL 规范和交付检查继续生效。
+
 ## 0.47.1 本地验证要点
 
 - 先复现再重跑失败的用例。另一个测试通过、换任务编号重复同一改动，都不能证明经验已经独立复验。用 `history` 和 `quality` 读回修订和验证结果。
@@ -70,7 +76,7 @@ Super Code 支持带交接的「换个会话继续」。默认压缩三次后提
 
 ### 启用数据保护前的检查
 
-DataSec 默认只自动脱敏中国大陆手机号与邮箱，不阻断用户提示。Claude Code、Codex 在 PreToolUse 使用 `updatedInput`，Antigravity 使用 `overwrite`，均不授予执行权限。Claude Code 和 Codex 支持替换工具结果；Antigravity 仅改写参数。输入和失败事件不保证改写，`CRAFT_DATASEC_SCAN_FAILURES=on` 只在支持的事件上发不含原文的提醒。`CRAFT_DATASEC_ATTACHMENTS=on` 仅影响显式检查入口，不能代替宿主的附件拦截。
+DataSec 默认只自动脱敏中国大陆手机号与邮箱，不阻断用户提示。Claude Code、Codex 在 PreToolUse 使用 `updatedInput`，Antigravity 使用 `overwrite`。DataSec 和 Slim 在 Codex 上实际改写参数时按协议同时返回 `permissionDecision: "allow"`。Claude Code 和 Codex 支持替换工具结果；Antigravity 仅改写参数。输入和失败事件不保证改写，`CRAFT_DATASEC_SCAN_FAILURES=on` 只在支持的事件上发不含原文的提醒。`CRAFT_DATASEC_ATTACHMENTS=on` 仅影响显式检查入口，不能代替宿主的附件拦截。
 
 用 `node plugins/craft-datasec/bin/hook.mjs rules` 查看生效规则。`CRAFT_DATASEC_RULES` 可追加指定规则，`CRAFT_DATASEC_PROFILE=strict` 可开启扩展规则。项目自定义规则需要按 `datasec-custom-rules` 内容摘要授权。Context、Slim 和 Super Code 写入记忆、缓存或报告时另有独立保护。
 

@@ -844,6 +844,7 @@ function decideSlimHook(payload, options = {}) {
   return {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
+      ...options.host === "codex" ? { permissionDecision: "allow" } : {},
       updatedInput: {
         ...toolInput,
         [cmdField]: wrapped

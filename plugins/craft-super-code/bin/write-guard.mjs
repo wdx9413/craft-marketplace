@@ -2582,13 +2582,15 @@ function protectedPathStatus(relPath, root, env = process.env) {
       policy = null;
     }
   }
+  const requireBrief = env.SC_REQUIRE_BRIEF?.trim().toLowerCase() === "true" || policy?.gates?.requireBrief === true;
+  if (policy !== null && !strings(policy?.protectedPaths).length && !strings(policy?.requiredArtifacts).length && !requireBrief && !env.SC_REQUIRED_ARTIFACTS) return null;
   const lower = relPath.toLowerCase();
   if (!DEFAULT_PROTECTED.test(lower) && !strings(policy?.protectedPaths).some((glob) => path12.posix.matchesGlob(lower, glob.toLowerCase().replace(/\\/gu, "/")))) return null;
   const required = /* @__PURE__ */ new Set(["CONSTRAINTS.md", ...strings(policy?.requiredArtifacts), ...strings(env.SC_REQUIRED_ARTIFACTS?.split(","))]);
   const missing = [...required].filter((file) => !fs12.existsSync(path12.resolve(root, file)));
   return {
     denial: missing.length ? "Super Code policy: protected path requires artifact(s)\n" + wrapUntrustedDocument([wrapUntrustedBlock("missing-artifacts", missing.join(", "), { source: "policy.requiredArtifacts" })]) : null,
-    requireBrief: env.SC_REQUIRE_BRIEF?.trim().toLowerCase() === "true" || policy?.gates?.requireBrief === true
+    requireBrief
   };
 }
 function policyProtectedPathDenial(relPath, root, env) {
