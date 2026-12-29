@@ -329,6 +329,16 @@ function isWritableDir(dir) {
 }
 function resolveCraftDataRoot(options = {}) {
   const preferred = options.dataDir || process.env.CRAFT_DATA_DIR || path3.join(options.homeDir || os2.homedir(), ".craft_data");
+  if (options.deferCreate) {
+    try {
+      if (!fs3.lstatSync(preferred, { throwIfNoEntry: false })) {
+        const parent = path3.dirname(preferred);
+        fs3.accessSync(parent, fs3.constants.W_OK | fs3.constants.X_OK);
+        return path3.join(fs3.realpathSync(parent), path3.basename(preferred));
+      }
+    } catch {
+    }
+  }
   if (isWritableDir(preferred)) return fs3.realpathSync(preferred);
   const fallback = path3.join(os2.tmpdir(), "craft-data");
   try {
@@ -553,7 +563,7 @@ function resolveRuntimeTmpDir(root = process.cwd(), options = {}) {
   return worktreeTmpDir;
 }
 function findRuntimeFile(root, ...parts) {
-  const primary = path4.join(resolveRuntimeTmpDir(root), ...parts);
+  const primary = path4.join(resolveRuntimeTmpDir(root, { deferCreate: true }), ...parts);
   if (fs4.existsSync(primary)) return primary;
   const legacy = path4.join(path4.resolve(root || process.cwd()), ".craft", "tmp", ...parts);
   return fs4.existsSync(legacy) ? legacy : primary;
@@ -1343,7 +1353,7 @@ function formatFullLogPointer(logPath, totalLines) {
 }
 
 // craft-super-code/scripts/craft-verify.mjs
-import { createHash as createHash15 } from "node:crypto";
+import { createHash as createHash16 } from "node:crypto";
 
 // craft-super-code/scripts/lib/log-dehydrate.mjs
 import { createHash as createHash4 } from "node:crypto";
@@ -2530,6 +2540,7 @@ import path14 from "node:path";
 import fs14 from "node:fs";
 
 // craft-usage/transcripts.ts
+import { existsSync as existsSync2 } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 
@@ -2563,7 +2574,7 @@ function normalizeTokens(record) {
     cache_write_tokens: write,
     reasoning_tokens: reasoning
   } = rawTokens(record.usage);
-  const separateCache = record.host === "claude";
+  const separateCache = record.host === "claude" || record.inputKind === "separate";
   const totalInput = separateCache ? sum(input, read3, write) : input;
   const cached = write === null ? read3 : sum(read3, write);
   const uncached = separateCache ? input : input === null || cached === null ? null : count(input - cached);
@@ -2583,6 +2594,9 @@ function normalizeTokens(record) {
 }
 var dimensions = Object.keys(normalizeTokens({ host: "codex", usage: {} }));
 
+// craft-usage/request-metadata.ts
+import { createHash as createHash9 } from "node:crypto";
+
 // craft-usage/transcripts.ts
 import { join as join2 } from "node:path";
 
@@ -2592,10 +2606,10 @@ import { homedir as homedir2 } from "node:os";
 import { join as join3 } from "node:path";
 
 // craft-usage/task.ts
-import { createHash as createHash10 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 
 // craft-usage/pricing.ts
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 import fs16 from "node:fs";
 import os4 from "node:os";
 import path15 from "node:path";
@@ -2706,7 +2720,7 @@ import path19 from "node:path";
 
 // craft-super-code/scripts/lib/task-state.mjs
 import { spawnSync as spawnSync4 } from "node:child_process";
-import { createHash as createHash11 } from "node:crypto";
+import { createHash as createHash12 } from "node:crypto";
 import fs23 from "node:fs";
 import path20 from "node:path";
 function meetsThreshold(covered, total, threshold) {
@@ -2745,8 +2759,8 @@ function getCurrentBranch(root) {
   if (res.error || res.status !== 0) return null;
   return res.stdout.trim() || null;
 }
-function getTaskDir(root, taskId) {
-  const base = resolveRuntimeTmpDir(root);
+function getTaskDir(root, taskId, { deferCreate = false } = {}) {
+  const base = resolveRuntimeTmpDir(root, { deferCreate });
   let cursor = base;
   for (const part of ["tasks", sanitizeTaskId(taskId)]) {
     cursor = path20.join(cursor, part);
@@ -2782,13 +2796,13 @@ function readTaskState(root, options = {}) {
   let source = "none";
   let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
   if (taskId) {
-    task = readJsonSafe(path20.join(getTaskDir(resolvedRoot, taskId), "state.json")) || readJsonSafe(path20.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+    task = readJsonSafe(path20.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path20.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
     if (task) source = "task";
   } else {
     const active = readJsonSafe(findRuntimeFile(resolvedRoot, "active-task.json"));
     if (active && typeof active.taskId === "string" && active.taskId.trim()) {
       taskId = sanitizeTaskId(active.taskId);
-      task = readJsonSafe(path20.join(getTaskDir(resolvedRoot, taskId), "state.json")) || readJsonSafe(path20.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+      task = readJsonSafe(path20.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path20.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
       if (task) source = "task";
     }
     if (!task) {
@@ -3107,7 +3121,7 @@ headline: ${last?.headline ?? ""}`,
 // craft-super-code/scripts/lib/marketplace-build.mjs
 import fs25 from "node:fs";
 import path22 from "node:path";
-import { createHash as createHash12 } from "node:crypto";
+import { createHash as createHash13 } from "node:crypto";
 import { execFileSync as execFileSync5 } from "node:child_process";
 function read2(root, relative) {
   const file = path22.join(root, relative);
@@ -3124,7 +3138,7 @@ function sourceCommit(root) {
   return git2("rev-parse", "HEAD");
 }
 function inventory(folder) {
-  const hash2 = createHash12("sha256");
+  const hash2 = createHash13("sha256");
   if (fs25.realpathSync(folder) !== folder) throw Error("Linked build");
   const entries = fs25.readdirSync(folder, { recursive: true, withFileTypes: true });
   if (entries.length > 1024) throw Error("Oversized package");
@@ -3139,7 +3153,7 @@ function buildPin(source, packages) {
     if (!/^craft-(?:context|codebase|super-code|usage|slim|datasec)$/u.test(name)) throw Error("Unexpected package");
     return [name, ...inventory(path22.join(source, "dist/plugins", name))];
   });
-  const pin = createHash12("sha256").update(JSON.stringify([commit, common, records])).digest("hex");
+  const pin = createHash13("sha256").update(JSON.stringify([commit, common, records])).digest("hex");
   return { pin, commit, common, records };
 }
 function marketplaceBuild(directory, expected, changed) {
@@ -3736,7 +3750,7 @@ if (invokedDirectly2) {
 import fs28 from "node:fs";
 import os5 from "node:os";
 import path25 from "node:path";
-import { createHash as createHash13 } from "node:crypto";
+import { createHash as createHash14 } from "node:crypto";
 import { execFileSync as execFileSync7, spawnSync as spawnSync6 } from "node:child_process";
 import { parseArgs as parseArgs4 } from "node:util";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
@@ -3761,7 +3775,7 @@ function nowIso() {
 }
 
 // craft-super-code/scripts/mutation-gate.mjs
-var digest2 = (value) => createHash13("sha256").update(value).digest("hex");
+var digest2 = (value) => createHash14("sha256").update(value).digest("hex");
 function check(condition, message) {
   if (!condition) throw Error(message);
 }
@@ -4170,7 +4184,7 @@ function commandDigest(root, kind, plan, files = []) {
 // craft-datasec/custom-rules.ts
 import fs30 from "node:fs";
 import path27 from "node:path";
-import { createHash as createHash14 } from "node:crypto";
+import { createHash as createHash15 } from "node:crypto";
 
 // craft-datasec/rules.ts
 var TOKEN_PREFIX2 = `${"CRAFT"}_${"DATASEC"}_`;
@@ -6002,7 +6016,7 @@ function buildEvidenceMeta(beforeFp, afterFp, status) {
 }
 function contentIdentity(root, files) {
   if (!files.length) return void 0;
-  const hash2 = createHash15("sha256");
+  const hash2 = createHash16("sha256");
   let remaining = 16 * 1024 * 1024;
   try {
     for (const name of [...new Set(files)].sort()) {
@@ -6113,7 +6127,7 @@ function runVerify(options, deps = {}) {
   const selected = options.taskId || process.env.SC_TASK_ID || readTaskState(repoRoot).taskId;
   const taskId = selected ? sanitizeTaskId(selected) : null;
   const taskMetric = taskId ? {
-    task_hash: createHash15("sha256").update(JSON.stringify([path33.resolve(repoRoot), taskId])).digest("hex").slice(0, 24)
+    task_hash: createHash16("sha256").update(JSON.stringify([path33.resolve(repoRoot), taskId])).digest("hex").slice(0, 24)
   } : {};
   const breakerRoot = taskId ? { root: repoRoot, taskId } : repoRoot;
   if (options.reset) resetBreaker(breakerRoot, readBreakerState(breakerRoot).pending);

@@ -77,6 +77,16 @@ function isWritableDir(dir) {
 }
 function resolveCraftDataRoot(options = {}) {
   const preferred = options.dataDir || process.env.CRAFT_DATA_DIR || path2.join(options.homeDir || os.homedir(), ".craft_data");
+  if (options.deferCreate) {
+    try {
+      if (!fs2.lstatSync(preferred, { throwIfNoEntry: false })) {
+        const parent = path2.dirname(preferred);
+        fs2.accessSync(parent, fs2.constants.W_OK | fs2.constants.X_OK);
+        return path2.join(fs2.realpathSync(parent), path2.basename(preferred));
+      }
+    } catch {
+    }
+  }
   if (isWritableDir(preferred)) return fs2.realpathSync(preferred);
   const fallback = path2.join(os.tmpdir(), "craft-data");
   try {
@@ -249,7 +259,7 @@ function resolveRuntimeTmpDir(root = process.cwd(), options = {}) {
   return worktreeTmpDir;
 }
 function findRuntimeFile(root, ...parts) {
-  const primary = path3.join(resolveRuntimeTmpDir(root), ...parts);
+  const primary = path3.join(resolveRuntimeTmpDir(root, { deferCreate: true }), ...parts);
   if (fs3.existsSync(primary)) return primary;
   const legacy = path3.join(path3.resolve(root || process.cwd()), ".craft", "tmp", ...parts);
   return fs3.existsSync(legacy) ? legacy : primary;
@@ -1911,6 +1921,7 @@ import path14 from "node:path";
 import fs14 from "node:fs";
 
 // craft-usage/transcripts.ts
+import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 
@@ -1944,7 +1955,7 @@ function normalizeTokens(record) {
     cache_write_tokens: write,
     reasoning_tokens: reasoning
   } = rawTokens(record.usage);
-  const separateCache = record.host === "claude";
+  const separateCache = record.host === "claude" || record.inputKind === "separate";
   const totalInput = separateCache ? sum(input, read2, write) : input;
   const cached = write === null ? read2 : sum(read2, write);
   const uncached = separateCache ? input : input === null || cached === null ? null : count(input - cached);
@@ -1964,6 +1975,9 @@ function normalizeTokens(record) {
 }
 var dimensions = Object.keys(normalizeTokens({ host: "codex", usage: {} }));
 
+// craft-usage/request-metadata.ts
+import { createHash as createHash9 } from "node:crypto";
+
 // craft-usage/transcripts.ts
 import { join } from "node:path";
 
@@ -1973,10 +1987,10 @@ import { homedir as homedir2 } from "node:os";
 import { join as join2 } from "node:path";
 
 // craft-usage/task.ts
-import { createHash as createHash10 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 
 // craft-usage/pricing.ts
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 import fs16 from "node:fs";
 import os4 from "node:os";
 import path15 from "node:path";
@@ -2006,7 +2020,7 @@ import path19 from "node:path";
 
 // craft-super-code/scripts/lib/task-state.mjs
 import { spawnSync as spawnSync5 } from "node:child_process";
-import { createHash as createHash11 } from "node:crypto";
+import { createHash as createHash12 } from "node:crypto";
 import fs23 from "node:fs";
 import path20 from "node:path";
 var TASK_TTL_MS = 24 * 60 * 60 * 1e3;

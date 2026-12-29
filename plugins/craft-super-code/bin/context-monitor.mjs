@@ -13,6 +13,7 @@ const session = input?.session_id || input?.conversationId || env.SC_SESSION_ID 
 if (!session || env.SC_CONTEXT_MONITOR === "off" || input?.agent_id) { process.stdout.write("{}\n"); process.exit(0); }
 if (input?.hook_event_name === "PostToolUse") {
   const interesting = (input?.tool_response?.exit_code > 0)
+    || (Number.isFinite(input.context_usage_pct) && input.context_usage_pct >= 60)
     || /^(?:Edit|Write|MultiEdit|apply_patch)$/iu.test(String(input?.tool_name || ""))
     || /^git\s+(?:checkout|switch)\s/u.test(String(input?.tool_input?.command || ""));
   if (!interesting) {
@@ -20,7 +21,9 @@ if (input?.hook_event_name === "PostToolUse") {
     const file = path.join(dir, createHash("sha256").update(String(session)).digest("hex") + ".json");
     let pending = false;
     try { if (fs.existsSync(file)) pending = Boolean(JSON.parse(fs.readFileSync(file, "utf8")).pending); } catch {}
-    if (!pending) { process.stdout.write("{}\n"); process.exit(0); }
+    if (!pending) {
+      const { turnCheckpoint } = await import("./turn-checkpoint.mjs");
+      process.stdout.write(JSON.stringify(turnCheckpoint(input, session, env)) + "\n"); process.exit(0); }
   }
 }
 const { processRawContextMonitor } = await import("./context-monitor-core.mjs");

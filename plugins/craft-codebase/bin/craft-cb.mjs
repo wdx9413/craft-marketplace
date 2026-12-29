@@ -15163,6 +15163,16 @@ function isWritableDir(dir) {
 }
 function resolveCraftDataRoot(options = {}) {
   const preferred = options.dataDir || process.env.CRAFT_DATA_DIR || path5.join(options.homeDir || os3.homedir(), ".craft_data");
+  if (options.deferCreate) {
+    try {
+      if (!fs4.lstatSync(preferred, { throwIfNoEntry: false })) {
+        const parent = path5.dirname(preferred);
+        fs4.accessSync(parent, fs4.constants.W_OK | fs4.constants.X_OK);
+        return path5.join(fs4.realpathSync(parent), path5.basename(preferred));
+      }
+    } catch {
+    }
+  }
   if (isWritableDir(preferred)) return fs4.realpathSync(preferred);
   const fallback = path5.join(os3.tmpdir(), "craft-data");
   try {

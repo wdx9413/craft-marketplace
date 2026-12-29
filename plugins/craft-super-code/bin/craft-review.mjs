@@ -2,7 +2,7 @@
 
 // craft-super-code/scripts/craft-review.mjs
 import { spawnSync as spawnSync5 } from "node:child_process";
-import { createHash as createHash13 } from "node:crypto";
+import { createHash as createHash14 } from "node:crypto";
 import fs27 from "node:fs";
 import { homedir as homedir3, tmpdir } from "node:os";
 
@@ -789,6 +789,16 @@ function isWritableDir(dir) {
 }
 function resolveCraftDataRoot(options = {}) {
   const preferred = options.dataDir || process.env.CRAFT_DATA_DIR || path3.join(options.homeDir || os2.homedir(), ".craft_data");
+  if (options.deferCreate) {
+    try {
+      if (!fs3.lstatSync(preferred, { throwIfNoEntry: false })) {
+        const parent = path3.dirname(preferred);
+        fs3.accessSync(parent, fs3.constants.W_OK | fs3.constants.X_OK);
+        return path3.join(fs3.realpathSync(parent), path3.basename(preferred));
+      }
+    } catch {
+    }
+  }
   if (isWritableDir(preferred)) return fs3.realpathSync(preferred);
   const fallback = path3.join(os2.tmpdir(), "craft-data");
   try {
@@ -961,7 +971,7 @@ function resolveRuntimeTmpDir(root = process.cwd(), options = {}) {
   return worktreeTmpDir;
 }
 function findRuntimeFile(root, ...parts) {
-  const primary = path4.join(resolveRuntimeTmpDir(root), ...parts);
+  const primary = path4.join(resolveRuntimeTmpDir(root, { deferCreate: true }), ...parts);
   if (fs4.existsSync(primary)) return primary;
   const legacy = path4.join(path4.resolve(root || process.cwd()), ".craft", "tmp", ...parts);
   return fs4.existsSync(legacy) ? legacy : primary;
@@ -1564,6 +1574,7 @@ import { execFileSync as execFileSync3 } from "node:child_process";
 var digest = (data) => createHash5("sha256").update(data).digest("hex");
 
 // craft-usage/transcripts.ts
+import { existsSync as existsSync2 } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 
@@ -1597,7 +1608,7 @@ function normalizeTokens(record) {
     cache_write_tokens: write,
     reasoning_tokens: reasoning
   } = rawTokens(record.usage);
-  const separateCache = record.host === "claude";
+  const separateCache = record.host === "claude" || record.inputKind === "separate";
   const totalInput = separateCache ? sum(input, read2, write) : input;
   const cached = write === null ? read2 : sum(read2, write);
   const uncached = separateCache ? input : input === null || cached === null ? null : count(input - cached);
@@ -1617,6 +1628,9 @@ function normalizeTokens(record) {
 }
 var dimensions = Object.keys(normalizeTokens({ host: "codex", usage: {} }));
 
+// craft-usage/request-metadata.ts
+import { createHash as createHash6 } from "node:crypto";
+
 // craft-usage/transcripts.ts
 import { join as join2 } from "node:path";
 
@@ -1626,10 +1640,10 @@ import { homedir as homedir2 } from "node:os";
 import { join as join3 } from "node:path";
 
 // craft-usage/task.ts
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash8 } from "node:crypto";
 
 // craft-usage/pricing.ts
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 import fs12 from "node:fs";
 import os4 from "node:os";
 import path11 from "node:path";
@@ -1644,7 +1658,7 @@ import fs21 from "node:fs";
 // craft-super-code/scripts/lib/project-policy.mjs
 import fs13 from "node:fs";
 import path12 from "node:path";
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 var coverageRisks = {
   critical: { lineThreshold: 100, branchThreshold: 100 },
   high: { lineThreshold: 95, branchThreshold: 90 },
@@ -1698,7 +1712,7 @@ function projectPolicy(root, options = {}, previous, probe = false) {
     invalid = true;
     policy = {};
   }
-  const digest2 = createHash8("sha256").update(raw).digest("hex");
+  const digest2 = createHash9("sha256").update(raw).digest("hex");
   const overrides = {};
   for (const section of [policy, policy.coverage, policy.docs, policy.review, policy.git, policy.verify, policy.ci?.coverage, policy.testStrategy]) {
     if (section !== void 0 && (!section || typeof section !== "object" || Array.isArray(section)))
@@ -1788,11 +1802,11 @@ import path13 from "node:path";
 import fs14 from "node:fs";
 
 // craft-super-code/scripts/lib/repair-budget.mjs
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 function recordRepair(task, kind, receipt) {
   const last = task.repair;
   if (!["verify", "coverage"].includes(kind) || receipt.coverageFailure || !task.configuration?.testStrategy) return last;
-  const key = createHash9("sha256").update(JSON.stringify([kind, receipt])).digest("hex");
+  const key = createHash10("sha256").update(JSON.stringify([kind, receipt])).digest("hex");
   if (last?.keys[kind] === key) return last;
   const gaps = new Set(last?.gaps);
   let failures = last?.failures ?? 0;
@@ -1816,7 +1830,7 @@ import fs16 from "node:fs";
 
 // craft-super-code/scripts/lib/diff-fingerprint.mjs
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { createHash as createHash10 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 import fs15 from "node:fs";
 import path14 from "node:path";
 var EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -1955,7 +1969,7 @@ function hashWorktreeFile(absPath, maxBytes, fsOps) {
   if (stat3.isSymbolicLink()) {
     try {
       const target = fsOps.readlinkSync(absPath, "utf8");
-      const digest2 = createHash10("sha256").update(`SYMLINK\0${target}`).digest("hex");
+      const digest2 = createHash11("sha256").update(`SYMLINK\0${target}`).digest("hex");
       return { ok: true, kind: "symlink", digest: digest2, binary: false };
     } catch {
       return { ok: false, reason: "unreadable" };
@@ -1970,7 +1984,7 @@ function hashWorktreeFile(absPath, maxBytes, fsOps) {
   try {
     const buf = fsOps.readFileSync(absPath);
     const binary = isBinaryBuffer(buf);
-    const digest2 = createHash10("sha256").update(buf).digest("hex");
+    const digest2 = createHash11("sha256").update(buf).digest("hex");
     return { ok: true, kind: "file", digest: digest2, binary };
   } catch {
     return { ok: false, reason: "unreadable" };
@@ -2018,7 +2032,7 @@ function computeRawScopedFingerprint({ runGit, root, scope, baseSha, targetSha, 
   }
   const numRes = runGit(root, numstatArgs);
   const binaryFiles = numRes.status === 0 ? parseBinaryNumstatZ(numRes.stdout) : [];
-  const hasher = createHash10("sha256").update(`scope=${scope}\0base=${baseSha}\0target=${targetSha || ""}\0`);
+  const hasher = createHash11("sha256").update(`scope=${scope}\0base=${baseSha}\0target=${targetSha || ""}\0`);
   for (const e of entries) {
     hasher.update(`${e.status}	${e.oldMode}	${e.newMode}	${e.oldSha}	${e.newSha}	${e.path}	${e.origPath || ""}\0`);
   }
@@ -2175,7 +2189,7 @@ function computeTargetFingerprint(root, options = {}) {
   const untrackedHashed = [];
   const binaryFiles = [];
   const unknownReasons = [];
-  const hasher = createHash10("sha256").update(`scope=workspace\0base=${baseSha}\0`);
+  const hasher = createHash11("sha256").update(`scope=workspace\0base=${baseSha}\0`);
   for (const entry of entries) {
     const absPath = path14.join(root, entry.path);
     const fileRes = hashWorktreeFile(absPath, maxBytes, fsOps);
@@ -2233,7 +2247,7 @@ import path16 from "node:path";
 
 // craft-super-code/scripts/lib/task-state.mjs
 import { spawnSync as spawnSync4 } from "node:child_process";
-import { createHash as createHash11 } from "node:crypto";
+import { createHash as createHash12 } from "node:crypto";
 import fs20 from "node:fs";
 import path17 from "node:path";
 var TASK_STATE_SCHEMA = "super-code.task-state.v1";
@@ -2269,8 +2283,8 @@ function getCurrentBranch(root) {
   if (res.error || res.status !== 0) return null;
   return res.stdout.trim() || null;
 }
-function getTaskDir(root, taskId) {
-  const base = resolveRuntimeTmpDir(root);
+function getTaskDir(root, taskId, { deferCreate = false } = {}) {
+  const base = resolveRuntimeTmpDir(root, { deferCreate });
   let cursor = base;
   for (const part of ["tasks", sanitizeTaskId(taskId)]) {
     cursor = path17.join(cursor, part);
@@ -2306,13 +2320,13 @@ function readTaskState(root, options = {}) {
   let source = "none";
   let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
   if (taskId) {
-    task = readJsonSafe(path17.join(getTaskDir(resolvedRoot, taskId), "state.json")) || readJsonSafe(path17.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+    task = readJsonSafe(path17.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path17.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
     if (task) source = "task";
   } else {
     const active = readJsonSafe(findRuntimeFile(resolvedRoot, "active-task.json"));
     if (active && typeof active.taskId === "string" && active.taskId.trim()) {
       taskId = sanitizeTaskId(active.taskId);
-      task = readJsonSafe(path17.join(getTaskDir(resolvedRoot, taskId), "state.json")) || readJsonSafe(path17.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+      task = readJsonSafe(path17.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path17.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
       if (task) source = "task";
     }
     if (!task) {
@@ -2560,7 +2574,7 @@ function reviewDigest(config) {
 // craft-datasec/custom-rules.ts
 import fs24 from "node:fs";
 import path21 from "node:path";
-import { createHash as createHash12 } from "node:crypto";
+import { createHash as createHash13 } from "node:crypto";
 
 // craft-datasec/rules.ts
 var TOKEN_PREFIX2 = `${"CRAFT"}_${"DATASEC"}_`;
@@ -3545,7 +3559,7 @@ async function runReview(options, deps = {}) {
   const taskId = options.taskId || process.env.SC_TASK_ID || readTaskState(repoRoot).taskId || null;
   if (options.recordVerdict) {
     const fp = computeTargetFingerprint(repoRoot, { scope, baseRef });
-    const diffHash2 = fp.ok && fp.digest ? fp.digest : deps.diff !== void 0 ? createHash13("sha256").update(String(deps.diff || "")).digest("hex").slice(0, 16) : null;
+    const diffHash2 = fp.ok && fp.digest ? fp.digest : deps.diff !== void 0 ? createHash14("sha256").update(String(deps.diff || "")).digest("hex").slice(0, 16) : null;
     const verdict2 = options.recordVerdict;
     const actor = (options.actor || process.env.SC_SESSION_ID || "").toLowerCase();
     const { task } = readTaskState(repoRoot, { taskId });
@@ -3682,7 +3696,7 @@ ${packet.userPrompt}`
 ${r || "empty response"}`).filter(Boolean).join("\n\n");
   const afterFp = computeTargetFingerprint(repoRoot, { scope, baseRef });
   const mutatedDuringRun = Boolean(beforeFp.ok && afterFp.ok && beforeFp.digest !== afterFp.digest);
-  const diffHash = afterFp.ok && afterFp.digest ? afterFp.digest : deps.diff !== void 0 ? createHash13("sha256").update(diff).digest("hex").slice(0, 16) : null;
+  const diffHash = afterFp.ok && afterFp.digest ? afterFp.digest : deps.diff !== void 0 ? createHash14("sha256").update(diff).digest("hex").slice(0, 16) : null;
   const status = mutatedDuringRun || rawDiff.trim() !== diff.trim() || !diffHash ? "unverified" : allLgtm ? "pass" : "fail";
   persistReviewOutcome(repoRoot, {
     verdict,

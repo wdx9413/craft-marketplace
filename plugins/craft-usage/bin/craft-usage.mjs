@@ -1,5 +1,150 @@
 #!/usr/bin/env node
 
+// craft-usage/metering.ts
+function count(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+function sum(...parts) {
+  let total = 0;
+  for (const part of parts) {
+    if (part === null) return null;
+    total += part;
+    if (!Number.isSafeInteger(total)) throw new RangeError("Unsafe token total");
+  }
+  return total;
+}
+function observed(...parts) {
+  const values = parts.filter((n) => n !== null);
+  return values.length ? sum(...values) : null;
+}
+function rawTokens(usage) {
+  return {
+    input_tokens: count(usage.input_tokens),
+    output_tokens: count(usage.output_tokens),
+    cache_read_tokens: count(usage.cache_read_tokens),
+    cache_write_tokens: count(usage.cache_write_tokens),
+    reasoning_tokens: count(usage.reasoning_tokens)
+  };
+}
+function normalizeTokens(record) {
+  const {
+    input_tokens: input,
+    output_tokens: output,
+    cache_read_tokens: read2,
+    cache_write_tokens: write,
+    reasoning_tokens: reasoning
+  } = rawTokens(record.usage);
+  const separateCache = record.host === "claude" || record.inputKind === "separate";
+  const totalInput = separateCache ? sum(input, read2, write) : input;
+  const cached = write === null ? read2 : sum(read2, write);
+  const uncached = separateCache ? input : input === null || cached === null ? null : count(input - cached);
+  const visibleOnly = record.outputKind === "visible";
+  const totalOutput = visibleOnly ? sum(output, reasoning) : output;
+  const visible = visibleOnly ? output : output === null || reasoning === null ? null : count(output - reasoning);
+  return {
+    total_input_tokens: totalInput,
+    uncached_input_tokens: uncached,
+    cache_read_tokens: read2,
+    cache_write_tokens: write,
+    total_output_tokens: totalOutput,
+    reasoning_tokens: reasoning,
+    visible_output_tokens: visible,
+    total_tokens: sum(totalInput, totalOutput)
+  };
+}
+var dimensions = Object.keys(normalizeTokens({ host: "codex", usage: {} }));
+function summarizeMetering(records, missing = 0) {
+  const result = {};
+  for (const key of dimensions) {
+    result[key] = { state: "unknown", known: 0, unknown: missing, observed: null, value: null };
+  }
+  for (const row of records) {
+    const tokens = normalizeTokens(row);
+    const input = tokens.total_input_tokens ?? observed(tokens.uncached_input_tokens, tokens.cache_read_tokens, tokens.cache_write_tokens);
+    const output = tokens.total_output_tokens ?? observed(tokens.visible_output_tokens, tokens.reasoning_tokens);
+    const lowerBounds = { ...tokens, total_input_tokens: input, total_output_tokens: output, total_tokens: observed(input, output) };
+    for (const key of dimensions) {
+      const m = result[key];
+      if (tokens[key] === null) m.unknown++;
+      else m.known++;
+      const value = lowerBounds[key];
+      if (value !== null) m.observed = m.observed === null ? value : sum(m.observed, value);
+    }
+  }
+  for (const m of Object.values(result)) {
+    if (m.observed === null) continue;
+    m.state = m.unknown ? "partial" : "known";
+    if (!m.unknown) m.value = m.observed;
+  }
+  return result;
+}
+
+// craft-usage/pressure.ts
+var largeInput = 15e4;
+var longTurn = 50;
+function summarizePressure(records) {
+  const sessions = /* @__PURE__ */ new Map();
+  const hosts = /* @__PURE__ */ new Map();
+  const turns = /* @__PURE__ */ new Map();
+  const associations = /* @__PURE__ */ new Map();
+  let incompleteLargeInputs = 0;
+  let largeInputs = 0;
+  let measuredInputs = 0;
+  let measuredTurnRequests = 0;
+  for (const row of records) {
+    const tokens = normalizeTokens(row);
+    const input = tokens.total_input_tokens;
+    if (input === null && (tokens.uncached_input_tokens ?? 0) + (tokens.cache_read_tokens ?? 0) + (tokens.cache_write_tokens ?? 0) >= largeInput) incompleteLargeInputs++;
+    if (input !== null) {
+      measuredInputs++;
+      if (input >= largeInput) largeInputs++;
+    }
+    const group = hosts.get(row.host) ?? [];
+    group.push(row);
+    hosts.set(row.host, group);
+    for (const name of row.plugins ?? (row.plugin ? [row.plugin] : [])) {
+      if (["craft-codebase", "craft-super-code", "craft-context"].includes(name)) {
+        associations.set(name, (associations.get(name) ?? 0) + 1);
+      }
+    }
+    if (!row.sessionKey) continue;
+    const key = row.host + "/" + row.sessionKey;
+    const session = sessions.get(key) ?? [];
+    session.push(row);
+    sessions.set(key, session);
+    if (row.host === "codex" && row.turnKey) {
+      const turn = key + "/" + row.turnKey;
+      turns.set(turn, (turns.get(turn) ?? 0) + 1);
+      measuredTurnRequests++;
+    }
+  }
+  const heavy = [...turns.values()].filter((n) => n >= longTurn);
+  const ranked = [...sessions].map(([key, rows]) => {
+    const m = summarizeMetering(rows);
+    return {
+      key,
+      requests: rows.length,
+      input: m.total_input_tokens.observed,
+      uncached: m.uncached_input_tokens.observed,
+      output: m.total_output_tokens.observed,
+      state: m.total_tokens.state,
+      first: rows.map((r) => r.at).sort()[0]
+    };
+  });
+  return {
+    measuredInputs,
+    largeInputs,
+    incompleteInputs: records.length - measuredInputs,
+    incompleteLargeInputs,
+    measuredTurnRequests,
+    longTurns: heavy.length,
+    longTurnRequests: heavy.reduce((sum2, n) => sum2 + n, 0),
+    associatedRequests: Object.fromEntries(associations),
+    hosts: Object.fromEntries([...hosts].map(([host, rows]) => [host, { requests: rows.length, metering: summarizeMetering(rows) }])),
+    sessions: ranked.sort((a, b) => (b.input ?? -1) - (a.input ?? -1)).slice(0, 10)
+  };
+}
+
 // craft-usage/outcomes.ts
 import fs from "node:fs";
 import path from "node:path";
@@ -188,91 +333,13 @@ function billing(report) {
 }
 
 // craft-usage/task.ts
-import { createHash as createHash2 } from "node:crypto";
+import { createHash as createHash3 } from "node:crypto";
 
 // craft-usage/pricing.ts
-import { createHash } from "node:crypto";
-
-// craft-usage/metering.ts
-function count(value) {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
-}
-function sum(...parts) {
-  let total = 0;
-  for (const part of parts) {
-    if (part === null) return null;
-    total += part;
-    if (!Number.isSafeInteger(total)) throw new RangeError("Unsafe token total");
-  }
-  return total;
-}
-function observed(...parts) {
-  const values = parts.filter((n) => n !== null);
-  return values.length ? sum(...values) : null;
-}
-function rawTokens(usage) {
-  return {
-    input_tokens: count(usage.input_tokens),
-    output_tokens: count(usage.output_tokens),
-    cache_read_tokens: count(usage.cache_read_tokens),
-    cache_write_tokens: count(usage.cache_write_tokens),
-    reasoning_tokens: count(usage.reasoning_tokens)
-  };
-}
-function normalizeTokens(record) {
-  const {
-    input_tokens: input,
-    output_tokens: output,
-    cache_read_tokens: read2,
-    cache_write_tokens: write,
-    reasoning_tokens: reasoning
-  } = rawTokens(record.usage);
-  const separateCache = record.host === "claude";
-  const totalInput = separateCache ? sum(input, read2, write) : input;
-  const cached = write === null ? read2 : sum(read2, write);
-  const uncached = separateCache ? input : input === null || cached === null ? null : count(input - cached);
-  const visibleOnly = record.outputKind === "visible";
-  const totalOutput = visibleOnly ? sum(output, reasoning) : output;
-  const visible = visibleOnly ? output : output === null || reasoning === null ? null : count(output - reasoning);
-  return {
-    total_input_tokens: totalInput,
-    uncached_input_tokens: uncached,
-    cache_read_tokens: read2,
-    cache_write_tokens: write,
-    total_output_tokens: totalOutput,
-    reasoning_tokens: reasoning,
-    visible_output_tokens: visible,
-    total_tokens: sum(totalInput, totalOutput)
-  };
-}
-var dimensions = Object.keys(normalizeTokens({ host: "codex", usage: {} }));
-function summarizeMetering(records, missing = 0) {
-  const result = {};
-  for (const key of dimensions) {
-    result[key] = { state: "unknown", known: 0, unknown: missing, observed: null, value: null };
-  }
-  for (const row of records) {
-    const tokens = normalizeTokens(row);
-    const input = tokens.total_input_tokens ?? observed(tokens.uncached_input_tokens, tokens.cache_read_tokens, tokens.cache_write_tokens);
-    const output = tokens.total_output_tokens ?? observed(tokens.visible_output_tokens, tokens.reasoning_tokens);
-    const lowerBounds = { ...tokens, total_input_tokens: input, total_output_tokens: output, total_tokens: observed(input, output) };
-    for (const key of dimensions) {
-      const m = result[key];
-      if (tokens[key] === null) m.unknown++;
-      else m.known++;
-      const value = lowerBounds[key];
-      if (value !== null) m.observed = m.observed === null ? value : sum(m.observed, value);
-    }
-  }
-  for (const m of Object.values(result)) {
-    if (m.observed === null) continue;
-    m.state = m.unknown ? "partial" : "known";
-    if (!m.unknown) m.value = m.observed;
-  }
-  return result;
-}
+import { createHash as createHash2 } from "node:crypto";
 
 // craft-usage/request-metadata.ts
+import { createHash } from "node:crypto";
 function isIsoTimestamp(value) {
   return /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/u.test(value) && Number.isFinite(Date.parse(value)) && new Date(value.slice(0, 10)).toISOString().startsWith(value.slice(0, 10));
 }
@@ -281,6 +348,9 @@ function text(value) {
 }
 function hex(value, length) {
   return typeof value === "string" && value.length === length && /^[a-f\d]+$/iu.test(value) && !/^0+$/u.test(value) ? value.toLowerCase() : void 0;
+}
+function privateKey(value) {
+  return createHash("sha256").update(value).digest("hex").slice(0, 16);
 }
 function requestMetadata(row) {
   const a = row.attribution;
@@ -295,6 +365,8 @@ function requestMetadata(row) {
   const endedAt = text(row.endedAt ?? row.ended_at);
   const durationMs = count(row.durationMs ?? row.duration_ms);
   return {
+    ...hex(row.sessionKey, 16) && { sessionKey: hex(row.sessionKey, 16) },
+    ...hex(row.turnKey, 16) && { turnKey: hex(row.turnKey, 16) },
     ...task && { attribution: {
       task,
       stage: text(fields2.stage) ?? "unknown",
@@ -342,6 +414,7 @@ import os from "node:os";
 import path2 from "node:path";
 
 // craft-usage/transcripts.ts
+import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -353,7 +426,7 @@ function resolveHostLogRoots(env = process.env) {
   const codexBase = env.CODEX_HOME || join(homedir(), ".codex");
   return {
     claude: [join(claudeBase, "projects")],
-    codex: [join(codexBase, "sessions")]
+    codex: [join(codexBase, "sessions"), ...[join(codexBase, "archived_sessions")].filter((f) => existsSync(f))]
   };
 }
 function isRecord(value) {
@@ -558,7 +631,7 @@ function turnIdOf(payload) {
   const meta = isRecord(payload.internal_chat_message_metadata_passthrough) ? payload.internal_chat_message_metadata_passthrough : {};
   return asString(meta.turn_id);
 }
-function parseCodexLines(lines) {
+function parseCodexLines(lines, sessionKey = "") {
   const records = [];
   const turnModels = /* @__PURE__ */ new Map();
   for (const line of lines) {
@@ -631,7 +704,7 @@ function parseCodexLines(lines) {
       if (seenTokenCountSnapshots.has(snapshotSig)) continue;
       seenTokenCountSnapshots.add(snapshotSig);
       const rawModel = asString(obj.payload.model) ?? turnModels.get(turnId);
-      const id = asString(obj.payload.response_id) ?? `codex-tc-${turnId || "turn"}-${seenTokenCountSnapshots.size}`;
+      const id = asString(obj.payload.response_id) ?? `codex-tc-${turnId || "turn"}-${seenTokenCountSnapshots.size}${sessionKey ? "-" + sessionKey : ""}`;
       usage.push({
         id,
         at,
@@ -819,7 +892,7 @@ async function readHostLogs(roots, range) {
       for (const block of parsed.usage) {
         for (const callId of block.craftToolCallIds) craftToolIds.add(callId);
         for (const callId of block.craftCodebaseToolCallIds) craftCodebaseToolIds.add(callId);
-        if (inRange(block.at, fromMs, toMs)) claudeUsage2.push(block);
+        if (inRange(block.at, fromMs, toMs)) claudeUsage2.push({ ...block, sessionKey: privateKey(path10) });
         else if (fromMs !== void 0 && Date.parse(block.at) < fromMs) earlierClaudeIds.add(block.id);
       }
       for (const event of parsed.contextCosts) if (inRange(event.at, fromMs, toMs)) claudeContext.push(event);
@@ -843,13 +916,37 @@ async function readHostLogs(roots, range) {
     }
   }
   const codexUsage2 = [];
+  const seenResponses = /* @__PURE__ */ new Set();
+  const activeCopies = /* @__PURE__ */ new Set();
   const codexInstructions = [];
   for (const root of roots.codex) {
     for (const path10 of await collectJsonlFiles(root, unavailable, "codex")) {
       const lines = await readLines(path10, unavailable, "codex", fromMs);
       if (!lines) continue;
-      const parsed = parseCodexLines(lines);
-      for (const block of parsed.usage) if (inRange(block.at, fromMs, toMs)) codexUsage2.push(block);
+      let nativeId;
+      for (const line of lines.slice(0, 4)) {
+        try {
+          const meta = JSON.parse(line);
+          if (meta?.type === "session_meta" && asString(meta.payload?.id)) {
+            nativeId = meta.payload.id;
+            break;
+          }
+        } catch {
+        }
+      }
+      const sessionKey = privateKey(nativeId || path10);
+      if (!nativeId && roots.codex.length > 1) {
+        const copy = privateKey(lines.join("\n"));
+        if (root === roots.codex[0]) activeCopies.add(copy);
+        else if (activeCopies.has(copy)) continue;
+      }
+      const parsed = parseCodexLines(lines, sessionKey);
+      for (const block of parsed.usage) if (inRange(block.at, fromMs, toMs)) {
+        const identity = JSON.stringify([block.id, block.at]);
+        if (seenResponses.has(identity)) continue;
+        seenResponses.add(identity);
+        codexUsage2.push({ ...block, sessionKey, turnKey: block.turnId && privateKey(block.turnId) });
+      }
       for (const instruction of parsed.instructions) {
         if (inRange(instruction.at, fromMs, toMs)) codexInstructions.push(instruction);
       }
@@ -984,7 +1081,7 @@ function estimateRequest(row, table) {
   function charge(tokens, rate) {
     if (tokens !== null) micros = (micros ?? 0) + tokens * rate;
   }
-  const inclusive = row.host !== "claude" && t.total_input_tokens !== null;
+  const inclusive = row.host !== "claude" && row.inputKind !== "separate" && t.total_input_tokens !== null;
   let remaining = inclusive ? t.total_input_tokens : Infinity;
   for (const [tokens, rate] of [
     [t.cache_read_tokens, p.cache_read ?? p.input * 0.25],
@@ -1005,7 +1102,7 @@ function estimateRequest(row, table) {
   return { normalized, matched: hit.key, estimatedUsd: micros / 1e6, estimateState };
 }
 function requestCostEvidence(row, table = DEFAULT_PRICING_TABLE) {
-  const requestHash = createHash("sha256").update(JSON.stringify([row.host, row.id])).digest("hex");
+  const requestHash = createHash2("sha256").update(JSON.stringify([row.host, row.id])).digest("hex");
   return {
     requestHash,
     host: row.host,
@@ -1428,12 +1525,12 @@ function reconcileTask(task, records, links, pricing = DEFAULT_PRICING_TABLE, hi
         priced: group.priced,
         rates: Object.fromEntries(group.rates)
       })),
-      tableDigest: createHash2("sha256").update(JSON.stringify(history.length ? history : pricing)).digest("hex"),
+      tableDigest: createHash3("sha256").update(JSON.stringify(history.length ? history : pricing)).digest("hex"),
       estimateState: costs(requests).estimateState,
       estimatedUsd: priced ? Number(estimate.toFixed(12)) : null,
       actualUsd: complete && !missing ? billed / 1e6 : null,
       billSource: ledger ? "user-supplied-request-list" : null,
-      billDigest: ledger ? createHash2("sha256").update(JSON.stringify(ledger)).digest("hex") : null,
+      billDigest: ledger ? createHash3("sha256").update(JSON.stringify(ledger)).digest("hex") : null,
       unpriced: matched - priced
     },
     stages: Object.fromEntries(stages),
@@ -1506,6 +1603,9 @@ function extractUsage(raw) {
     ...reasoningTokens !== void 0 ? { reasoning_tokens: reasoningTokens } : {}
   };
   if (!Object.keys(usage).length) return null;
+  if (src === raw && (raw.type === "PLANNER_RESPONSE" || raw.type === "CHECKPOINT") && raw.input_tokens != null) {
+    return { usage, inputKind: "separate" };
+  }
   return src.output_tokens == null && src.candidatesTokenCount != null ? { usage, outputKind: "visible" } : { usage };
 }
 function parseAntigravityLines(lines, conversationId = "", fallbackAt = (/* @__PURE__ */ new Date(0)).toISOString()) {
@@ -1558,6 +1658,7 @@ function parseAntigravityLines(lines, conversationId = "", fallbackAt = (/* @__P
           model,
           ...usage,
           ...requestMetadata(obj),
+          ...conversationId && { sessionKey: privateKey(conversationId) },
           ...bucket ? { plugin: bucket, plugins: [bucket] } : {}
         });
       }
@@ -1664,7 +1765,7 @@ import path9 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // ../craft-common/craft-common-base/dist/task-signals.js
-import { createHash as createHash3, randomUUID } from "node:crypto";
+import { createHash as createHash4, randomUUID } from "node:crypto";
 import fs4 from "node:fs";
 import path4 from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -1763,7 +1864,7 @@ function replacement(file, role, task, now) {
 }
 function taskHash(root, taskId, group) {
   const scope = group?.trim() ? ["group", group, taskId] : [path4.resolve(root), taskId];
-  return createHash3("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
+  return createHash4("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
 }
 function collectSignals(root, taskId, dirs, providers, now, usage, group, recentExpansionsOnly = false) {
   const task = taskHash(root, taskId, group);
@@ -1932,7 +2033,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash4, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash5, randomUUID as randomUUID2 } from "node:crypto";
 import fs5 from "node:fs";
 import os2 from "node:os";
 import path5 from "node:path";
@@ -1944,7 +2045,7 @@ function resolveTraceDirs(options = {}) {
   if (!options.repoRoot)
     return { primaryDir, fallbackDir: null };
   const repo = path5.resolve(options.repoRoot);
-  const scope = createHash4("sha256").update(repo).digest("hex").slice(0, 12);
+  const scope = createHash5("sha256").update(repo).digest("hex").slice(0, 12);
   const fallbackDir = path5.resolve(os2.tmpdir(), "craft-data", "runtime", "trace", scope);
   const relative = path5.relative(repo, fallbackDir);
   const outside = path5.isAbsolute(relative) || relative.split(path5.sep)[0] === "..";
@@ -2014,7 +2115,7 @@ function taskSignals(root, taskId, options = {}, usage) {
 }
 
 // craft-usage/session-audit.ts
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import fs6 from "node:fs";
 import path6 from "node:path";
 var SUBAGENT_TOOL_RE = /\b(?:spawn_agent|invoke_subagent|agent|task)\b/iu;
@@ -2044,7 +2145,7 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
   let failedOutputs = 0;
   const fingerprints = /* @__PURE__ */ new Set();
   const repeated = (category, item) => {
-    const key = createHash5("sha256").update(JSON.stringify([category, item])).digest("hex");
+    const key = createHash6("sha256").update(JSON.stringify([category, item])).digest("hex");
     if (fingerprints.has(key)) return true;
     fingerprints.add(key);
     return false;
@@ -2056,7 +2157,7 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
     const reading = /^(read|read_file|readfile)$/iu.test(name);
     if (reading) readRequests++;
     if (id) {
-      const fingerprint = name && input ? createHash5("sha256").update(JSON.stringify([name, input])).digest("hex") : "";
+      const fingerprint = name && input ? createHash6("sha256").update(JSON.stringify([name, input])).digest("hex") : "";
       if (calls.has(id)) readCalls.delete(id);
       else if (reading && fingerprint) readCalls.set(id, { key: fingerprint });
       unattributedFailures += calls.get(id)?.matchedFailures ?? 0;
@@ -2086,7 +2187,7 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
       if (reading.digest || failed || !value || TRUNCATED_RE.test(value)) readCalls.delete(id);
       else {
         reading.bytes = Buffer.byteLength(value);
-        reading.digest = createHash5("sha256").update(value).digest("hex");
+        reading.digest = createHash6("sha256").update(value).digest("hex");
       }
     }
     if (failed) {
@@ -2094,7 +2195,7 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
       if (!call?.fingerprint || !value) unattributedFailures++;
       else {
         call.matchedFailures++;
-        if (!call.failure) call.failure = createHash5("sha256").update(value).digest("hex");
+        if (!call.failure) call.failure = createHash6("sha256").update(value).digest("hex");
       }
     }
   };
@@ -2509,7 +2610,7 @@ function buildUsageReport(input) {
 }
 
 // craft-usage/otel.ts
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -2536,6 +2637,7 @@ function parseOtelRecords(input) {
       throw new Error("Invalid retry");
     }
     if (row.outputKind !== void 0 && (host !== "antigravity" || row.outputKind !== "visible")) throw new Error("Invalid output kind");
+    if (row.inputKind !== void 0 && (host !== "antigravity" || row.inputKind !== "separate")) throw new Error("Invalid input kind");
     const record = {
       host,
       id,
@@ -2544,6 +2646,7 @@ function parseOtelRecords(input) {
       usage: tokens,
       prompt,
       ...metadata,
+      ...row.inputKind === "separate" && { inputKind: "separate" },
       ...row.outputKind === "visible" && { outputKind: "visible" }
     };
     if ((metadata.durationMs !== void 0 || metadata.startedAt || metadata.endedAt) && requestTiming(record).kind !== "measured") {
@@ -2551,7 +2654,7 @@ function parseOtelRecords(input) {
     }
     const key = `${host}|${id}`;
     const prior = records.get(key);
-    if (prior && (prior.model !== model || prior.outputKind !== record.outputKind || JSON.stringify(requestMetadata({ ...prior })) !== JSON.stringify(metadata) || METRIC_KEYS.some((metric) => prior.usage[metric] !== tokens[metric]))) {
+    if (prior && (prior.model !== model || prior.inputKind !== record.inputKind || prior.outputKind !== record.outputKind || JSON.stringify(requestMetadata({ ...prior })) !== JSON.stringify(metadata) || METRIC_KEYS.some((metric) => prior.usage[metric] !== tokens[metric]))) {
       throw new Error("Conflicting usage records");
     }
     if (!prior || Date.parse(at) < Date.parse(prior.at)) records.set(key, record);
@@ -2565,7 +2668,7 @@ function intAttr(key, value) {
   return { key, value: { intValue: value } };
 }
 function hashHex(input, length) {
-  return createHash6("sha256").update(input).digest("hex").slice(0, length);
+  return createHash7("sha256").update(input).digest("hex").slice(0, length);
 }
 function nanos(ms) {
   return String(BigInt(ms ?? 0) * 1000000n);
@@ -2701,6 +2804,8 @@ function summarizeHighlights(plugin, events) {
   }
   if (plugin === "craft-context") {
     const recalls = events.filter((e) => e.cmd === "search" || e.cmd === "hook-recall");
+    const hooks = recalls.filter((e) => e.cmd === "hook-recall");
+    const measured = hooks.filter((e) => typeof e.metrics.displayed_count === "number");
     const recallHits = recalls.filter((e) => numMetric(e, "hit_count") > 0).length;
     const feedbacks = events.filter((e) => e.cmd === "feedback" && e.outcome !== "skipped");
     const staleDemotions = feedbacks.reduce((acc, e) => acc + numMetric(e, "demoted_stale"), 0);
@@ -2710,13 +2815,22 @@ function summarizeHighlights(plugin, events) {
     const conflicts = upserts.reduce((acc, e) => acc + numMetric(e, "conflict_count"), 0);
     return {
       recalls: recalls.length,
+      automatic: hooks.length,
+      measured_hooks: measured.length,
+      shown_hooks: measured.filter((e) => numMetric(e, "displayed_count") > 0 || numMetric(e, "host_hit_count") > 0).length,
+      store_shown_hooks: measured.filter((e) => numMetric(e, "displayed_count") > 0).length,
+      host_shown_hooks: measured.filter((e) => numMetric(e, "host_hit_count") > 0).length,
+      bound_hooks: hooks.filter((e) => e.metrics.task_bound === true).length,
+      unknown_binding: hooks.filter((e) => typeof e.metrics.task_bound !== "boolean").length,
+      ...Object.fromEntries(["no_active", "out_of_scope", "needs_review", "seen", "no_match", "filtered", "unavailable"].map((stage) => ["miss_" + stage, hooks.filter((e) => e.metrics.recall_stage === stage).length])),
       adoptions: events.filter((e) => e.cmd === "use" && e.outcome === "ok").length,
       effective: feedbacks.filter((e) => e.metrics.feedback_outcome === "hit" && e.outcome === "ok").length,
       misleading: feedbacks.filter((e) => e.metrics.feedback_outcome === "misleading").length,
       unknown: feedbacks.filter((e) => e.metrics.feedback_outcome === "unknown").length,
       recall_hit_rate: recalls.length ? `${Math.round(recallHits / recalls.length * 100)}%` : "n/a",
       feedbacks: feedbacks.length,
-      feedback_closure_rate: recallHits ? `${Math.min(100, Math.round(feedbacks.length / recallHits * 100))}%` : "n/a",
+      // Unlinked event counts cannot establish a conversion rate. Use craft-ctx quality for bound evidence.
+      feedback_closure_rate: "n/a",
       stale_demotions: staleDemotions,
       redline_rejects: redlineRejects,
       dup_blocks: dupBlocks,
@@ -2781,7 +2895,7 @@ function buildTraceHealthReport(options = {}) {
     traceDir: options.traceDir,
     nowMs: options.nowMs
   });
-  const events = options.plugin === "craft-slim" ? rawEvents.filter((e) => String(e.plugin) === "craft-slim") : rawEvents;
+  const events = rawEvents.filter((e) => (options.plugin !== "craft-slim" || String(e.plugin) === "craft-slim") && (!options.repoName || options.repoName === e.repo) && (!options.host || options.host === "all" || options.host === e.host));
   const byPlugin = /* @__PURE__ */ new Map();
   for (const e of events) {
     const list = byPlugin.get(e.plugin) ?? [];
@@ -3134,6 +3248,7 @@ async function runCraftUsage(argv, env = process.env) {
   let root;
   let traceDir;
   let htmlPath;
+  let focus = false;
   let withGit = false;
   let enforceBudget = false;
   let json = false;
@@ -3142,7 +3257,7 @@ async function runCraftUsage(argv, env = process.env) {
     if (arg === "--help" || arg === "-h") {
       return {
         exitCode: 0,
-        output: "Usage: craft-usage [summary|trace|outcomes [DIR ...]|task ID [--links FILE] [--enforce-budget]|efficiency|report [--period day|week|month --from DATE --to DATE]|otel [--input FILE | --latest] [--include-prompt] [--from ISO] [--to ISO] [--days N]|diagnose|audit <session.jsonl|--latest>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--with-git] [--html FILE] [--json]"
+        output: "Usage: craft-usage [summary|trace [--focus]|outcomes [DIR ...]|task ID [--links FILE] [--enforce-budget]|efficiency|report [--period day|week|month --from DATE --to DATE]|otel [--input FILE | --latest] [--include-prompt] [--from ISO] [--to ISO] [--days N]|diagnose|audit <session.jsonl|--latest>] [--days N] [--host all|claude|codex|antigravity] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--root DIR] [--with-git] [--html FILE] [--json]"
       };
     } else if (!task && !periodReport && !otelExport && (arg === "summary" || arg === "trace" || arg === "audit")) {
       subcmd = arg;
@@ -3183,6 +3298,8 @@ async function runCraftUsage(argv, env = process.env) {
       plugin = value;
     } else if (arg === "--root") {
       root = argv[++i] ?? "";
+    } else if (arg === "--focus" && subcmd === "trace") {
+      focus = true;
     } else if (arg === "--trace-dir") {
       traceDir = argv[++i] ?? "";
     } else if (arg === "--with-git") {
@@ -3225,7 +3342,41 @@ async function runCraftUsage(argv, env = process.env) {
     return { exitCode: 0, output: json ? JSON.stringify(report, null, 2) : formatSessionAudit(report) + (selected ? "\nSelected by " + selected.source : "") };
   }
   if (subcmd === "trace") {
-    const report = buildTraceHealthReport({ days, plugin, repoRoot: root ?? process.cwd(), traceDir });
+    const repoRoot = path9.resolve(root || process.cwd());
+    const report = buildTraceHealthReport({
+      days,
+      plugin,
+      repoRoot,
+      traceDir,
+      host,
+      repoName: focus ? path9.basename(repoRoot) : void 0
+    });
+    if (focus) {
+      const names = ["craft-context", "craft-super-code", "craft-codebase", "craft-datasec", "craft-slim", "craft-usage"];
+      const rows = names.filter((name) => plugin === "all" || name === plugin).map((name) => {
+        const row = report.plugins.find((p) => p.plugin === name);
+        return {
+          plugin: name,
+          observed: Boolean(row),
+          calls: row?.calls ?? null,
+          errors: row?.outcomes.error ?? (row ? 0 : null),
+          p95_ms: row?.p95_ms ?? null,
+          highlights: row?.highlights ?? null
+        };
+      });
+      const ctx = rows.find((r) => r.plugin === "craft-context")?.highlights;
+      const notices = rows.filter((r) => r.errors).map((r) => r.plugin + " \u6709 " + r.errors + " \u6B21\u5F02\u5E38\uFF0C\u8BF7\u5148\u6838\u5BF9\u5931\u8D25\u8BB0\u5F55");
+      if (ctx && Number(ctx.measured_hooks) > 0 && !ctx.shown_hooks)
+        notices.push("\u81EA\u52A8\u53EC\u56DE\u672A\u5C55\u793A\u6761\u76EE\u3002\u5148\u7528 craft-ctx pipeline --json \u6838\u5BF9\u6765\u6E90\u548C\u8303\u56F4\uFF0C\u518D\u7528 recall-check \u56DE\u653E\u3002");
+      if (ctx && Number(ctx.store_shown_hooks) > 0 && !ctx.adoptions)
+        notices.push("\u6709\u5C55\u793A\u4F46\u672A\u89C2\u5BDF\u5230\u91C7\u7528\u3002\u53EA\u5728\u5B9E\u9645\u4F7F\u7528\u65F6\u7ED1\u5B9A\u4EFB\u52A1\u548C useId\u3002");
+      const summary2 = { scope: "repository_basename", host, days, observedEvents: report.total_events, plugins: rows, attention: notices.slice(0, 3) };
+      return { exitCode: 0, output: json ? JSON.stringify(summary2, null, 2) : [
+        "\u6309\u76EE\u5F55\u540D\u6C47\u603B\uFF0C\u53EF\u80FD\u5305\u542B\u540C\u540D\u4ED3\u5E93\u3002\u65E0\u8BB0\u5F55\u4E0D\u4EE3\u8868\u672A\u542F\u7528\u3002",
+        ...summary2.attention,
+        ...rows.map((r) => r.plugin + " \xB7 " + (r.observed ? r.calls + " \u6B21 \xB7 P95 " + r.p95_ms + " ms" : "\u672A\u89C2\u6D4B"))
+      ].join("\n") };
+    }
     return { exitCode: 0, output: json ? JSON.stringify(report, null, 2) : formatTraceHealthReport(report) };
   }
   const date = (s) => /^\d{4}-\d{2}-\d{2}$/u.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString().startsWith(s);
@@ -3364,14 +3515,16 @@ async function runCraftUsage(argv, env = process.env) {
   const records = [...allCcRecords, ...agyUsage];
   const byModel = summarizeByModel(records, pricing);
   const costTotals = sumEstimatedUsd(byModel);
-  const estimateLabel = costTotals.total_est_usd === null ? "unpriced" : `$${costTotals.total_est_usd.toFixed(4)}`;
+  const estimateState = costTotals.total_est_usd === null ? "unknown" : byModel.every((m) => m.estimate_state === "known") ? "known" : "partial";
+  const estimateLabel = costTotals.total_est_usd === null ? "unpriced" : `$${costTotals.total_est_usd.toFixed(4)}${estimateState === "partial" ? " (partial)" : ""}`;
   const permissionDenied = [...logs.unavailable, ...agy.unavailable].filter((u) => /EPERM|EACCES|operation not permitted|permission denied/iu.test(u.reason));
   const gitReceipt = withGit ? collectGitReceipt(root ?? process.cwd(), { days }) : null;
   const summary = {
     days,
     host,
     metering: summarizeMetering(records),
-    estimate_state: costTotals.total_est_usd === null ? "unknown" : byModel.every((m) => m.estimate_state === "known") ? "known" : "partial",
+    pressure: summarizePressure(records),
+    estimate_state: estimateState,
     estimated_usd_total: costTotals.total_est_usd,
     unpriced_models: costTotals.unpriced_models,
     pricing_source: pricingSource,
@@ -3429,6 +3582,8 @@ async function runCraftUsage(argv, env = process.env) {
   if (json) return { exitCode: 0, output: JSON.stringify(summary, null, 2) };
   const lines = [
     `craft-usage (${days}d, host=${host}, est_usd=${estimateLabel})`,
+    `normalized input | observed=${fmtMetric(summary.metering.total_input_tokens.observed)} (${summary.metering.total_input_tokens.state}) | uncached=${fmtMetric(summary.metering.uncached_input_tokens.observed)} | cache read=${fmtMetric(summary.metering.cache_read_tokens.observed)}`,
+    `pressure | large inputs \u2265150k: ${summary.pressure.largeInputs} (complete), ${summary.pressure.incompleteLargeInputs} (lower bound) | Codex turns \u226550 requests: ${summary.pressure.longTurns} (${summary.pressure.longTurnRequests} requests)`,
     `claude+codex | total: ${fmtTokens(summary.claude_codex.total)} | ctx: in=${fmtMetric(summary.claude_codex.craft_context.input_tokens)} cb: in=${fmtMetric(summary.claude_codex.craft_codebase.input_tokens)} sc: in=${fmtMetric(summary.claude_codex.craft_super_code.input_tokens)}`,
     `antigravity  | responses=${summary.antigravity.responses} | total: ${fmtTokens(summary.antigravity.total)} | ctx: in=${fmtMetric(summary.antigravity.craft_context.input_tokens)} cb: in=${fmtMetric(summary.antigravity.craft_codebase.input_tokens)} sc: in=${fmtMetric(summary.antigravity.craft_super_code.input_tokens)}`
   ];

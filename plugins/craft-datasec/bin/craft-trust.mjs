@@ -534,6 +534,16 @@ function isWritableDir(dir) {
 }
 function resolveCraftDataRoot(options = {}) {
   const preferred = options.dataDir || process.env.CRAFT_DATA_DIR || path2.join(options.homeDir || os2.homedir(), ".craft_data");
+  if (options.deferCreate) {
+    try {
+      if (!fs2.lstatSync(preferred, { throwIfNoEntry: false })) {
+        const parent = path2.dirname(preferred);
+        fs2.accessSync(parent, fs2.constants.W_OK | fs2.constants.X_OK);
+        return path2.join(fs2.realpathSync(parent), path2.basename(preferred));
+      }
+    } catch {
+    }
+  }
   if (isWritableDir(preferred)) return fs2.realpathSync(preferred);
   const fallback = path2.join(os2.tmpdir(), "craft-data");
   try {
@@ -706,7 +716,7 @@ function resolveRuntimeTmpDir(root = process.cwd(), options = {}) {
   return worktreeTmpDir;
 }
 function findRuntimeFile(root, ...parts) {
-  const primary = path3.join(resolveRuntimeTmpDir(root), ...parts);
+  const primary = path3.join(resolveRuntimeTmpDir(root, { deferCreate: true }), ...parts);
   if (fs3.existsSync(primary)) return primary;
   const legacy = path3.join(path3.resolve(root || process.cwd()), ".craft", "tmp", ...parts);
   return fs3.existsSync(legacy) ? legacy : primary;

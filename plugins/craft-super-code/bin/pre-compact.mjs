@@ -586,6 +586,16 @@ function isWritableDir(dir) {
 }
 function resolveCraftDataRoot(options = {}) {
   const preferred = options.dataDir || process.env.CRAFT_DATA_DIR || path5.join(options.homeDir || os2.homedir(), ".craft_data");
+  if (options.deferCreate) {
+    try {
+      if (!fs5.lstatSync(preferred, { throwIfNoEntry: false })) {
+        const parent = path5.dirname(preferred);
+        fs5.accessSync(parent, fs5.constants.W_OK | fs5.constants.X_OK);
+        return path5.join(fs5.realpathSync(parent), path5.basename(preferred));
+      }
+    } catch {
+    }
+  }
   if (isWritableDir(preferred)) return fs5.realpathSync(preferred);
   const fallback = path5.join(os2.tmpdir(), "craft-data");
   try {
@@ -758,7 +768,7 @@ function resolveRuntimeTmpDir(root = process.cwd(), options = {}) {
   return worktreeTmpDir;
 }
 function findRuntimeFile(root, ...parts) {
-  const primary = path6.join(resolveRuntimeTmpDir(root), ...parts);
+  const primary = path6.join(resolveRuntimeTmpDir(root, { deferCreate: true }), ...parts);
   if (fs6.existsSync(primary)) return primary;
   const legacy = path6.join(path6.resolve(root || process.cwd()), ".craft", "tmp", ...parts);
   return fs6.existsSync(legacy) ? legacy : primary;
@@ -1893,6 +1903,7 @@ import path13 from "node:path";
 import fs13 from "node:fs";
 
 // craft-usage/transcripts.ts
+import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 
@@ -1926,7 +1937,7 @@ function normalizeTokens(record) {
     cache_write_tokens: write,
     reasoning_tokens: reasoning
   } = rawTokens(record.usage);
-  const separateCache = record.host === "claude";
+  const separateCache = record.host === "claude" || record.inputKind === "separate";
   const totalInput = separateCache ? sum(input, read3, write) : input;
   const cached = write === null ? read3 : sum(read3, write);
   const uncached = separateCache ? input : input === null || cached === null ? null : count(input - cached);
@@ -1946,6 +1957,9 @@ function normalizeTokens(record) {
 }
 var dimensions = Object.keys(normalizeTokens({ host: "codex", usage: {} }));
 
+// craft-usage/request-metadata.ts
+import { createHash as createHash8 } from "node:crypto";
+
 // craft-usage/transcripts.ts
 import { join } from "node:path";
 
@@ -1955,10 +1969,10 @@ import { homedir as homedir2 } from "node:os";
 import { join as join2 } from "node:path";
 
 // craft-usage/task.ts
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 
 // craft-usage/pricing.ts
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 import fs15 from "node:fs";
 import os4 from "node:os";
 import path14 from "node:path";
@@ -2396,7 +2410,7 @@ function inspectStages(root, dir, task, fp, receipts, product) {
 
 // craft-super-code/scripts/lib/task-state.mjs
 import { spawnSync as spawnSync4 } from "node:child_process";
-import { createHash as createHash10 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 import fs22 from "node:fs";
 import path19 from "node:path";
 function meetsThreshold(covered, total, threshold) {
@@ -2467,8 +2481,8 @@ function getCurrentBranch(root) {
   if (res.error || res.status !== 0) return null;
   return res.stdout.trim() || null;
 }
-function getTaskDir(root, taskId) {
-  const base = resolveRuntimeTmpDir(root);
+function getTaskDir(root, taskId, { deferCreate = false } = {}) {
+  const base = resolveRuntimeTmpDir(root, { deferCreate });
   let cursor = base;
   for (const part of ["tasks", sanitizeTaskId(taskId)]) {
     cursor = path19.join(cursor, part);
@@ -2504,13 +2518,13 @@ function readTaskState(root, options = {}) {
   let source = "none";
   let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
   if (taskId) {
-    task = readJsonSafe(path19.join(getTaskDir(resolvedRoot, taskId), "state.json")) || readJsonSafe(path19.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+    task = readJsonSafe(path19.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path19.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
     if (task) source = "task";
   } else {
     const active2 = readJsonSafe(findRuntimeFile(resolvedRoot, "active-task.json"));
     if (active2 && typeof active2.taskId === "string" && active2.taskId.trim()) {
       taskId = sanitizeTaskId(active2.taskId);
-      task = readJsonSafe(path19.join(getTaskDir(resolvedRoot, taskId), "state.json")) || readJsonSafe(path19.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+      task = readJsonSafe(path19.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path19.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
       if (task) source = "task";
     }
     if (!task) {
@@ -3173,7 +3187,7 @@ function updateBrief({ root, session, env, state, snapshot: snapshot2, managed, 
 
 // craft-super-code/scripts/craft-loop.mjs
 import { spawnSync as spawnSync5 } from "node:child_process";
-import { createHash as createHash11 } from "node:crypto";
+import { createHash as createHash12 } from "node:crypto";
 import fs25 from "node:fs";
 import path22 from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
@@ -3326,7 +3340,7 @@ function startLoop(root, { prompt, max = DEFAULT_MAX_ITERATIONS, promise = null,
     throw new UsageError2(`--max must be an integer between 1 and ${HARD_MAX_ITERATIONS}`);
   }
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const runId = `sha256:${createHash11("sha256").update(`${path22.resolve(root)}|${cleanPrompt}|${nowIso}`).digest("hex")}`;
+  const runId = `sha256:${createHash12("sha256").update(`${path22.resolve(root)}|${cleanPrompt}|${nowIso}`).digest("hex")}`;
   const normalizedFeatures = features.map((text3) => String(text3).trim()).filter(Boolean).map((title, idx) => ({ id: `F${idx + 1}`, title, done: false }));
   const state = {
     schema: "super-code.loop.v1",
@@ -3397,7 +3411,7 @@ function completeLoop(root, { force = false, evidence, verifyCmd } = {}) {
     const result = spawnSync5(verifyCmd, { cwd: root, shell: true, timeout: 12e4, windowsHide: true, stdio: "ignore" });
     if (result.status !== 0) return { ok: false, message: `--verify-cmd failed (exit ${result.status ?? "error"})` };
     state.verifiedBy = "command";
-    state.commandDigest = createHash11("sha256").update(verifyCmd).digest("hex");
+    state.commandDigest = createHash12("sha256").update(verifyCmd).digest("hex");
   } else {
     if (!text3) return { ok: false, message: "done requires --evidence TEXT or --verify-cmd CMD" };
     state.verifiedBy = "declaration";
@@ -4120,7 +4134,7 @@ import os6 from "node:os";
 import path24 from "node:path";
 
 // ../craft-common/craft-common-base/dist/craft-config.js
-import { existsSync, readFileSync as readFileSync2 } from "node:fs";
+import { existsSync as existsSync2, readFileSync as readFileSync2 } from "node:fs";
 import { join as join3 } from "node:path";
 function stripInlineComment(raw) {
   let quote = null;
@@ -4721,7 +4735,7 @@ function hookTask(root, input, kind, env = process.env, protectedBranches = []) 
 }
 
 // craft-super-code/hooks/pre-compact.mjs
-import { existsSync as existsSync2, readFileSync as readFileSync3, writeSync } from "node:fs";
+import { existsSync as existsSync3, readFileSync as readFileSync3, writeSync } from "node:fs";
 import { resolve } from "node:path";
 function log2(message) {
   try {
@@ -4742,7 +4756,7 @@ async function readInput(argv) {
   if (arg) {
     try {
       if (arg.startsWith("{")) return JSON.parse(arg);
-      if (existsSync2(arg)) return JSON.parse(readFileSync3(arg, "utf8"));
+      if (existsSync3(arg)) return JSON.parse(readFileSync3(arg, "utf8"));
     } catch {
     }
   }

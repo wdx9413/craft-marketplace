@@ -62,6 +62,16 @@ function isWritableDir(dir) {
 }
 function resolveCraftDataRoot(options = {}) {
   const preferred = options.dataDir || process.env.CRAFT_DATA_DIR || path.join(options.homeDir || os.homedir(), ".craft_data");
+  if (options.deferCreate) {
+    try {
+      if (!fs.lstatSync(preferred, { throwIfNoEntry: false })) {
+        const parent = path.dirname(preferred);
+        fs.accessSync(parent, fs.constants.W_OK | fs.constants.X_OK);
+        return path.join(fs.realpathSync(parent), path.basename(preferred));
+      }
+    } catch {
+    }
+  }
   if (isWritableDir(preferred)) return fs.realpathSync(preferred);
   const fallback = path.join(os.tmpdir(), "craft-data");
   try {
@@ -944,7 +954,7 @@ function resolveRuntimeTmpDir(root = process.cwd(), options = {}) {
   return worktreeTmpDir;
 }
 function findRuntimeFile(root, ...parts) {
-  const primary = path4.join(resolveRuntimeTmpDir(root), ...parts);
+  const primary = path4.join(resolveRuntimeTmpDir(root, { deferCreate: true }), ...parts);
   if (fs4.existsSync(primary)) return primary;
   const legacy = path4.join(path4.resolve(root || process.cwd()), ".craft", "tmp", ...parts);
   return fs4.existsSync(legacy) ? legacy : primary;
@@ -1152,7 +1162,7 @@ function register(root, opts) {
 // craft-super-code/scripts/craft-git.mjs
 import path22 from "node:path";
 import fs25 from "node:fs";
-import { createHash as createHash11 } from "node:crypto";
+import { createHash as createHash12 } from "node:crypto";
 import { execFileSync as execFileSync5, spawnSync as spawnSync6 } from "node:child_process";
 
 // craft-super-code/scripts/lib/project-policy.mjs
@@ -2733,6 +2743,7 @@ import path15 from "node:path";
 import fs15 from "node:fs";
 
 // craft-usage/transcripts.ts
+import { existsSync as existsSync2 } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 
@@ -2766,7 +2777,7 @@ function normalizeTokens(record) {
     cache_write_tokens: write,
     reasoning_tokens: reasoning
   } = rawTokens(record.usage);
-  const separateCache = record.host === "claude";
+  const separateCache = record.host === "claude" || record.inputKind === "separate";
   const totalInput = separateCache ? sum(input, read3, write) : input;
   const cached = write === null ? read3 : sum(read3, write);
   const uncached = separateCache ? input : input === null || cached === null ? null : count(input - cached);
@@ -2786,6 +2797,9 @@ function normalizeTokens(record) {
 }
 var dimensions = Object.keys(normalizeTokens({ host: "codex", usage: {} }));
 
+// craft-usage/request-metadata.ts
+import { createHash as createHash8 } from "node:crypto";
+
 // craft-usage/transcripts.ts
 import { join as join2 } from "node:path";
 
@@ -2795,10 +2809,10 @@ import { homedir as homedir2 } from "node:os";
 import { join as join3 } from "node:path";
 
 // craft-usage/task.ts
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 
 // craft-usage/pricing.ts
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 import fs17 from "node:fs";
 import os6 from "node:os";
 import path16 from "node:path";
@@ -3236,7 +3250,7 @@ function inspectStages(root, dir, task, fp, receipts, product) {
 
 // craft-super-code/scripts/lib/task-state.mjs
 import { spawnSync as spawnSync5 } from "node:child_process";
-import { createHash as createHash10 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 import fs24 from "node:fs";
 import path21 from "node:path";
 function meetsThreshold(covered, total, threshold) {
@@ -3307,8 +3321,8 @@ function getCurrentBranch(root) {
   if (res.error || res.status !== 0) return null;
   return res.stdout.trim() || null;
 }
-function getTaskDir(root, taskId) {
-  const base = resolveRuntimeTmpDir(root);
+function getTaskDir(root, taskId, { deferCreate = false } = {}) {
+  const base = resolveRuntimeTmpDir(root, { deferCreate });
   let cursor = base;
   for (const part of ["tasks", sanitizeTaskId(taskId)]) {
     cursor = path21.join(cursor, part);
@@ -3344,13 +3358,13 @@ function readTaskState(root, options = {}) {
   let source = "none";
   let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
   if (taskId) {
-    task = readJsonSafe(path21.join(getTaskDir(resolvedRoot, taskId), "state.json")) || readJsonSafe(path21.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+    task = readJsonSafe(path21.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path21.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
     if (task) source = "task";
   } else {
     const active2 = readJsonSafe(findRuntimeFile(resolvedRoot, "active-task.json"));
     if (active2 && typeof active2.taskId === "string" && active2.taskId.trim()) {
       taskId = sanitizeTaskId(active2.taskId);
-      task = readJsonSafe(path21.join(getTaskDir(resolvedRoot, taskId), "state.json")) || readJsonSafe(path21.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+      task = readJsonSafe(path21.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path21.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
       if (task) source = "task";
     }
     if (!task) {
@@ -3763,7 +3777,7 @@ runTool("git", ["base", "branch", "type", "files", "limit", "out", "scope", "exp
       const selected = candidate("diff", "--cached", "--no-renames", "--name-only", "-z", head).split("\0").filter(Boolean);
       requireInput(selected.length === files.length && files.every((file) => selected.includes(file)), "unexpected staged paths");
       const patch = candidate("diff", "--cached", "--no-ext-diff", "--no-textconv", "--full-index", "--binary", head);
-      const digest2 = createHash11("sha256").update(head).update(patch).digest("hex");
+      const digest2 = createHash12("sha256").update(head).update(patch).digest("hex");
       if (opts.preview) return { files, digest: digest2, patch };
       requireInput(opts["expected-digest"] === digest2, "review stage --preview and supply matching --expected-digest");
       const staged = candidate("diff", "--cached", "--stat", head).trimEnd();

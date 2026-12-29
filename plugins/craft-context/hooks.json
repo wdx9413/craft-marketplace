@@ -1,5 +1,12 @@
 {
   "craft-context-recall": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node \"${ANTIGRAVITY_PLUGIN_ROOT}/bin/craft-ctx-hook.mjs\" antigravity",
+        "timeout": 5
+      }
+    ],
     "SessionStart": [
       {
         "type": "command",

@@ -637,6 +637,16 @@ function isWritableDir(dir) {
 }
 function resolveCraftDataRoot(options = {}) {
   const preferred = options.dataDir || process.env.CRAFT_DATA_DIR || path3.join(options.homeDir || os2.homedir(), ".craft_data");
+  if (options.deferCreate) {
+    try {
+      if (!fs3.lstatSync(preferred, { throwIfNoEntry: false })) {
+        const parent = path3.dirname(preferred);
+        fs3.accessSync(parent, fs3.constants.W_OK | fs3.constants.X_OK);
+        return path3.join(fs3.realpathSync(parent), path3.basename(preferred));
+      }
+    } catch {
+    }
+  }
   if (isWritableDir(preferred)) return fs3.realpathSync(preferred);
   const fallback = path3.join(os2.tmpdir(), "craft-data");
   try {
@@ -2988,12 +2998,12 @@ function distinctTaskEvidenceCount(refs) {
   const keys = /* @__PURE__ */ new Set();
   for (const r of refs) {
     if (r.kind === "counter_example") continue;
-    keys.add(r.taskId ? `task:${r.taskId}` : `ev:${r.evidenceId}`);
+    keys.add(r.taskId ? "task:" + r.taskId : "ev:" + r.evidenceId);
   }
   return keys.size;
 }
 function promotionEvidenceCount(entry, refs = entry.evidenceRefs) {
-  if (!entry.scenarioKey?.startsWith("recovery:")) return distinctTaskEvidenceCount(refs);
+  if (!entry.scenarioKey?.startsWith("recovery:")) return distinctTaskEvidenceCount(refs?.filter((r) => r.taskId && r.evidenceId));
   const origin = refs?.find((ref) => ref.kind === "fail_to_pass");
   if (!origin?.targetDigest || !origin.changeDigest || !origin.taskId || !origin.caseIds?.length) return 0;
   const adopted = refs?.filter((ref) => ref.kind === "use_feedback" && ref.taskId && ref.taskId !== origin.taskId && ref.targetDigest && ref.targetDigest !== origin.targetDigest && ref.changeDigest && ref.changeDigest !== origin.changeDigest && ref.evidenceId !== origin.evidenceId);
@@ -3175,7 +3185,47 @@ var CraftContextStore = class {
       for (const lock of locks.reverse()) releaseLockDir(lock);
     }
   }
-  /** Runtime scratch lives exclusively under `~/.craft_data/` — never `<repo>/.craft/tmp`. */
+  // Hooks must not attribute an inherited task to a different lease owner.
+  hookBinding(session, host, explicit = process.env.SC_TASK_ID) {
+    const unbound = { task: void 0, capture: false };
+    try {
+      if (this.sharedTasks && fs10.lstatSync(this.sharedTasks, { throwIfNoEntry: false })) {
+        const task = this.sessionTask(session, host);
+        return !task || explicit && explicit !== task ? unbound : { task, capture: true };
+      }
+      if (explicit && session && process.env.SC_SESSION_ID !== session) return unbound;
+      return { task: explicit, capture: true };
+    } catch {
+      return unbound;
+    }
+  }
+  // Bind only to a live lease owned by this host session. Never infer from the last task in a repo.
+  sessionTask(session, host) {
+    if (!session || !this.sharedTasks || process.env.SC_CONTINUITY === "off") return;
+    try {
+      const file = this.sharedTasks;
+      const stat = fs10.lstatSync(file, { throwIfNoEntry: false });
+      if (!stat?.isFile() || stat.size > 8 * 1024 * 1024 || fs10.realpathSync(file) !== file) return;
+      const registry2 = JSON.parse(fs10.readFileSync(file, "utf8"));
+      if (registry2?.version !== 1 || !Array.isArray(registry2.tasks)) return;
+      const key = createHash11("sha256").update(session).digest("hex").slice(0, 24);
+      const root = fs10.realpathSync(this.repoRoot);
+      const matches = registry2.tasks.filter((task2) => !task2.archivedAt && task2.worktreePath === root);
+      if (matches.length !== 1) return;
+      const task = matches[0];
+      if (task.lease?.key !== key || !(Date.parse(task.lease.until) > Date.now()) || ![host, "cli"].includes(task.lease.host) || !/^task-[a-f0-9-]+$/u.test(task.taskId)) return;
+      const branch = spawnSync3("git", ["symbolic-ref", "--short", "HEAD"], { cwd: root, encoding: "utf8", timeout: 1e3 });
+      if (branch.status !== 0 || branch.stdout.trim() !== task.branch) return;
+      const gate = path10.join(this.runtimeTmpDir(), "task-gate.json");
+      const info = fs10.lstatSync(gate, { throwIfNoEntry: false });
+      if (!info) return task.gateId ? void 0 : task.taskId;
+      if (!info.isFile() || info.size > 512 * 1024 || fs10.realpathSync(gate) !== gate) return;
+      const state = JSON.parse(fs10.readFileSync(gate, "utf8"));
+      if (state.taskId === task.gateId && state.branch === task.branch && state.deliveryStatus !== "completed" && state.action !== "READY" && typeof state.taskId === "string" && /^[\w-][\w.-]{0,127}$/u.test(state.taskId)) return state.taskId;
+    } catch {
+      return;
+    }
+  }
   runtimeTmpDir() {
     return this.runtime.worktreeTmpDir;
   }
@@ -3829,7 +3879,7 @@ var CraftContextStore = class {
     const tombstones = this.readAllTombstones();
     let globalAccessible = true;
     for (const tier of ["team", "local", "global"]) {
-      const loaded = this.readTierEntries(tier);
+      const loaded = this.readTierEntries(tier, !options.readOnly);
       if (tier === "global" && !loaded.accessible) globalAccessible = false;
       for (const entry of loaded.entries) {
         if (this.isTombstoned(tombstones, entry.id, entry.summary)) continue;
@@ -3847,12 +3897,14 @@ var CraftContextStore = class {
    * local event log and session receipt without touching any team index files.
    */
   recordDisplayEvent(input) {
-    if (input.items.length === 0 && !input.hostBodyHashes?.length) return null;
+    if (input.items.length === 0 && !input.hostBodyHashes?.length && !input.pointers?.length) return null;
     const nowIso = new Date(input.nowMs ?? Date.now()).toISOString();
     const recallId = makeShortId("rec", `${nowIso}|${input.query}|${input.items.map((i) => `${i.id}@${i.revision}`).join(",")}`);
     this.appendLocalEvent({
       eventId: makeShortId("evt", `display|${recallId}|${Math.random()}`),
       type: "display",
+      ...input.pointers?.length ? { pointers: input.pointers } : {},
+      ...input.storeBodyHashes?.length ? { storeBodyHashes: input.storeBodyHashes } : {},
       ...input.sessionId ? { sessionId: input.sessionId } : {},
       at: nowIso,
       recallId,
@@ -3984,11 +4036,13 @@ var CraftContextStore = class {
     ]);
     const { entries: active, globalAccessible } = this.loadAllActive({
       includeStale: options.includeStale === true,
-      includeDrafts: options.includeDrafts === true
+      includeDrafts: options.includeDrafts === true,
+      readOnly: Boolean(options.automatic)
     });
     const entries = active.filter((entry) => (!entry.worktreePath || path10.resolve(this.repoRoot, entry.worktreePath) === this.repoRoot) && (!entry.scopeTag.startsWith("device/") || activeScopeTags.has(entry.scopeTag.toLowerCase())) && (!entry.memoryTask || entry.memoryTask === options.taskId) && !timeBlock(entry, nowMs));
     if (entries.length === 0) {
       return {
+        ...options.automatic && { automaticReason: active.length ? "out_of_scope" : "no_active" },
         items: [],
         globalAccessible,
         synonymsEnabled,
@@ -4020,6 +4074,7 @@ var CraftContextStore = class {
     }
     if (eligible.length === 0) {
       return {
+        ...options.automatic && { automaticReason: "out_of_scope" },
         items: [],
         globalAccessible,
         synonymsEnabled,
@@ -4028,11 +4083,13 @@ var CraftContextStore = class {
     }
     const effectiveQuery = query.trim() || (options.errorKey ?? "").trim();
     const querySynGroups = synonymsEnabled && effectiveQuery ? detectSynonymGroups(effectiveQuery) : [];
-    let bodyCandidates = eligible;
-    if (eligible.length > 24 && !errorKeyLower) {
+    const automatic = options.automatic;
+    const candidates = !automatic ? eligible : eligible.filter((e) => (!automatic.globalOnly || e.scopeTier === "global") && e.verified && !e.needsVerification && !e.consecutiveFails && !automatic.seen.has(e.id + "@" + e.revision));
+    let bodyCandidates = candidates;
+    if (candidates.length > 24 && !errorKeyLower) {
       const metaPrimary = new Bm25Index();
       const metaSyn = new Bm25Index();
-      for (const entry of eligible) {
+      for (const entry of candidates) {
         const metaDoc = `${entry.scopeTag} ${entry.tags.join(" ")} ${entry.summary} ${entry.member} ${entry.concept} ${entry.scenarioKey ?? ""} ${entry.targetPath ?? ""}`;
         metaPrimary.add(entry.id, expandPrimaryText(metaDoc));
         if (synonymsEnabled && querySynGroups.length > 0) {
@@ -4044,7 +4101,7 @@ var CraftContextStore = class {
       const metaSynScores = synonymsEnabled && querySynGroups.length > 0 && metaSyn.size > 0 ? new Map(metaSyn.score(querySynGroups.map((g) => `syngrp_${g}`).join(" ")).map((h) => [h.id, h.score])) : /* @__PURE__ */ new Map();
       const mustKeep = /* @__PURE__ */ new Set();
       const rankedMeta = [];
-      for (const entry of eligible) {
+      for (const entry of candidates) {
         const metaLower = `${entry.scenarioKey ?? ""} ${entry.tags.join(" ")} ${entry.summary} ${entry.targetPath ?? ""}`.toLowerCase();
         const isPinned = visibility.get(entry.id + "@" + entry.revision) === "pin";
         const isAlwaysTop = entry.alwaysTop === true && entry.member === "memory";
@@ -4060,7 +4117,7 @@ var CraftContextStore = class {
       }
       rankedMeta.sort((a, b) => b.preScore - a.preScore || a.entry.id.localeCompare(b.entry.id));
       const picked = /* @__PURE__ */ new Map();
-      for (const entry of eligible) {
+      for (const entry of candidates) {
         if (mustKeep.has(entry.id)) picked.set(entry.id, entry);
       }
       for (const { entry } of rankedMeta) {
@@ -4134,13 +4191,20 @@ var CraftContextStore = class {
       const finalScore = Number((base * scopePenalty * freshnessFactor(entry.updatedAt, nowMs) * feedbackFactor(entry, effectiveImpressions)).toFixed(4));
       scored.push({ entry, body, score: finalScore, hitReason });
     }
+    const pending = (entry) => Number(automatic && entry.trustState === "trial" || false);
     const pinned = (entry) => Number(visibility.get(entry.id + "@" + entry.revision) === "pin");
-    scored.sort((a, b) => pinned(b.entry) - pinned(a.entry) || b.score - a.score || a.entry.id.localeCompare(b.entry.id));
+    scored.sort((a, b) => pinned(b.entry) - pinned(a.entry) || b.score - a.score || pending(a.entry) - pending(b.entry) || a.entry.id.localeCompare(b.entry.id));
     const blockedBy = this.sourceCheck(eligible, nowMs);
     const selected = [];
-    for (const candidate of scored.slice(0, pool ? 24 : limit * 3)) {
+    const emitted = /* @__PURE__ */ new Set();
+    for (const candidate of scored.slice(0, pool || automatic ? 24 : limit * 3)) {
       const { entry } = candidate;
       if (blockedBy(entry)) continue;
+      if (automatic) {
+        const fingerprint = hashTombstoneText(candidate.body);
+        if (!candidate.body || emitted.has(fingerprint) || automatic.visible.some((text2) => text2.includes(candidate.body)) || !fs10.lstatSync(this.notePath(entry.scopeTier, entry), { throwIfNoEntry: false })?.isFile() || containsInstructionInjection(candidate.body)) continue;
+        emitted.add(fingerprint);
+      }
       pool?.push(candidate);
       if (candidate.score > 0 && selected.length < limit) selected.push(candidate);
       if (!pool && selected.length === limit) break;
@@ -4151,6 +4215,7 @@ var CraftContextStore = class {
     }
     return {
       items: selected,
+      automaticReason: !automatic ? void 0 : selected.length ? "matched" : scored.some((item) => item.score > 0) ? "filtered" : candidates.length ? "no_match" : eligible.some((e) => automatic.seen.has(e.id + "@" + e.revision)) ? "seen" : "needs_review",
       globalAccessible,
       synonymsEnabled,
       ...recallId ? { recallId } : {},
@@ -4711,6 +4776,64 @@ ${input.sections.verification}`
       message: `${action === "supersede" ? "SUPERSEDED" : "CREATED"} | ${created.id}@r1 [${created.trustState}] | ${created.summary}`
     };
   }
+  /** No recovery writes, body content, paths or prompt text in this diagnostic. */
+  pipeline() {
+    const states = {};
+    const scopes = { local: 0, team: 0, global: 0 };
+    const unavailable = [];
+    let missingProvenance = 0, missingEvidence = 0, projectScopedGlobal = 0, expired = 0, portable = 0;
+    for (const tier of ["local", "team", "global"]) {
+      let index;
+      try {
+        index = this.readTierEntries(tier, false);
+      } catch {
+        unavailable.push(tier);
+        continue;
+      }
+      if (!index.accessible) unavailable.push(tier);
+      for (const row of index.entries) {
+        scopes[tier]++;
+        const state = row.trustState ?? row.status;
+        states[state] = (states[state] ?? 0) + 1;
+        if (!row.sourceDigest && !row.sourceSummary && !row.evidenceRefs?.length) missingProvenance++;
+        if (row.needsVerification || !row.verified) missingEvidence++;
+        if (timeBlock(row) === "expired") expired++;
+        if (tier === "global" && /^(repo|project)\//iu.test(row.scopeTag)) projectScopedGlobal++;
+        if (tier === "global" && row.sourceSummary === portableSource && state === "active") portable++;
+      }
+    }
+    const { events, truncatedLog } = this.readEventLog();
+    const revoked2 = new Set(events.filter((e) => e.type === "revoke").map((e) => e.revokedEventId));
+    const live = events.filter((e) => !revoked2.has(e.eventId));
+    const displays = live.filter((e) => e.type === "display" && (e.entries?.length || e.hostBodyHashes?.length));
+    const pointers = live.reduce((n, e) => n + (e.type === "display" ? e.pointers?.length ?? 0 : 0), 0);
+    const uses = live.filter((e) => e.type === "use" && e.useId && e.taskId);
+    const settled = live.filter((e) => e.type === "feedback");
+    const verified = settled.filter((e) => e.verification && e.evidenceId && e.outcome !== "unknown");
+    return {
+      scopes,
+      states,
+      unavailable,
+      missingProvenance,
+      splitIndexes: [path10.join(os4.homedir(), ".craft-context"), path10.join(resolveCraftDataRoot(), "global")].every((dir) => fs10.existsSync(path10.join(dir, "index.yaml"))),
+      missingEvidence,
+      projectScopedGlobal,
+      expired,
+      portable,
+      storage: this.globalDir === path10.join(os4.homedir(), ".craft-context") ? "legacy" : "configured",
+      events: {
+        truncatedLog,
+        pointers,
+        displays: displays.length,
+        unboundDisplays: displays.filter((e) => !e.taskId).length,
+        uses: uses.length,
+        feedback: settled.length,
+        verified: verified.length,
+        counterexamples: settled.filter((e) => e.outcome === "misleading").length,
+        verifiedPassRate: verified.length ? verified.filter((e) => e.outcome === "hit").length / verified.length : null
+      }
+    };
+  }
   quality(id, revision) {
     const entry = this.findEntryAcrossTiers(id)?.entry;
     if (!entry?.revision) return;
@@ -5150,6 +5273,7 @@ ${input.sections.verification}`
     });
     if (targetRev !== currentRev) {
       if (outcome === "misleading") {
+        this.recordPortableExperience(current, true);
         entries[index] = { ...current, needsVerification: true };
         this.writeTierEntries(tier, entries);
       }
@@ -5292,7 +5416,7 @@ ${input.sections.verification}`
       if (splitRes.ok) splitEntry = splitRes.entry;
     }
     const promotionEligible = updated.trustState === "trial" && promotionEvidenceCount(updated) >= 2;
-    if (promotionEligible && process.env.CRAFT_CTX_AUTO_PROMOTE !== "off" && tier === "local" && current.member === "experience" && current.status === "active" && current.verified && !nextCounterExamples.length && outcome === "hit" && options.useId && options.taskId && options.evidenceId?.trim() && options.evidenceId !== options.useId && !options.narrowBoundary && !current.needsVerification && !current.failCount && current.evidenceRefs?.some((ref) => ref.taskId && ref.taskId !== options.taskId && ref.evidenceId !== options.evidenceId && ["fail_to_pass", "use_feedback", "verify"].includes(ref.kind ?? "")) && !current.evidenceRefs.some((ref) => ref.evidenceId === options.evidenceId)) {
+    if (promotionEligible && process.env.CRAFT_CTX_AUTO_PROMOTE !== "off" && tier === "local" && current.member === "experience" && current.status === "active" && current.verified && !nextCounterExamples.length && outcome === "hit" && options.useId && options.taskId && options.evidenceId?.trim() && options.evidenceId !== options.useId && !options.narrowBoundary && !current.needsVerification && !current.failCount && current.evidenceRefs?.some((ref) => ref.taskId && ref.taskId !== options.taskId && ref.evidenceId !== options.evidenceId && ["fail_to_pass", "use_feedback", "verify", "user_confirmed"].includes(ref.kind ?? "")) && !current.evidenceRefs.some((ref) => ref.evidenceId === options.evidenceId)) {
       const result = this.promote({
         entryId: id,
         expectedRevision: currentRev,
@@ -5300,7 +5424,7 @@ ${input.sections.verification}`
         nowIso
       });
       if (result.ok && result.entry) {
-        this.recordPortableExperience(result.entry, false, options.taskId, options.evidenceId);
+        if (verification) this.recordPortableExperience(result.entry, false, options.taskId, options.evidenceId);
         return {
           ok: true,
           eventId,
@@ -5312,6 +5436,9 @@ ${input.sections.verification}`
       }
     }
     if (hasCounterExample || demoted) this.recordPortableExperience(current, true);
+    else if (verification && outcome === "hit" && updated.trustState === "active" && updated.verified && !updated.needsVerification && !updated.failCount && !updated.counterExamples?.length && options.taskId && options.evidenceId && options.useId && promotionEvidenceCount(updated) >= 2 && process.env.CRAFT_CTX_AUTO_PROMOTE !== "off") {
+      this.recordPortableExperience(updated, false, options.taskId, options.evidenceId);
+    }
     const message = paused ? `PAUSED | ${updated.id}@r${updated.revision} paused due to counter-example${affectedDerivedIds.length > 0 ? ` (derived to re-verify: ${affectedDerivedIds.join(",")})` : ""}` : demoted ? `STALE | ${updated.id} auto-demoted after ${consecutiveFails} consecutive failures` : options.narrowBoundary ? `NARROWED | ${updated.id}@r${updated.revision} boundary narrowed & counter-example preserved${splitEntry ? ` (split=${splitEntry.id})` : ""}` : `FEEDBACK | ${updated.id}@r${updated.revision} | hits=${updated.hitCount} fails=${updated.failCount}${promotionEligible ? " [promotion-eligible]" : ""}`;
     return {
       ok: true,
@@ -5378,6 +5505,8 @@ ${input.sections.verification}`
       revokedEventId: target.eventId
     });
     const current = normalizeEntry(found.entry);
+    if (target.verification && target.outcome === "hit" && found.tier === "local" && current.member === "experience")
+      this.recordPortableExperience(current, true);
     const promotion = target.outcome === "hit" && events.some((e) => e.entryId === id && e.action === "promote" && e.revision === current.revision && target.revision === e.revision - 1);
     if (target.supplemental || target.revision !== current.revision && !promotion) {
       return { ok: true, entry: current, revokedEventId: target.eventId, message: "REVOKED | historical feedback" };
@@ -5403,7 +5532,7 @@ ${input.sections.verification}`
     }
     const withdrawnHit = target.outcome === "hit" && current.member === "experience" && found.tier === "local" && target.evidenceId;
     if ((withdrawnHit || current.scenarioKey?.startsWith("recovery:")) && promotionEvidenceCount(current, nextEvidenceRefs) < 2) {
-      if (withdrawnHit) this.recordPortableExperience(current, true);
+      if (withdrawnHit && !target.verification) this.recordPortableExperience(current, true);
       if (nextTrust === "active") nextTrust = "trial";
     }
     const updated = normalizeEntry({
@@ -6004,6 +6133,15 @@ ${input.sections.verification}`
     if (![tmp, legacy, metadata].some((dir) => file.startsWith(dir + path10.sep)) || fs10.realpathSync(file) !== file) return;
     return file;
   }
+  captureAtStop(taskId) {
+    if (process.env.CRAFT_CTX_AUTO_LEARN === "off") return "disabled";
+    const receipt = path10.join(path10.dirname(this.sessionReceiptPath(taskId)), "verify-last.json");
+    const info = fs10.lstatSync(receipt, { throwIfNoEntry: false });
+    if (!info?.isFile() || info.size > 256 * 1024) return "empty";
+    const run = JSON.parse(fs10.readFileSync(receipt, "utf8"));
+    if (run?.taskId !== taskId || !run.ctxUseId && !run.recoveredFromFailure) return "unbound";
+    return this.capturePending(taskId);
+  }
   capturePending(taskId) {
     if (process.env.CRAFT_CTX_AUTO_LEARN === "off") return "disabled";
     const target = path10.dirname(this.sessionReceiptPath(taskId));
@@ -6384,6 +6522,7 @@ ${input.sections.verification}`
           message: `promoting to ${targetScope2} scope requires explicit --confirm-share authorization`
         };
       }
+      if (targetScope2 === "global") return { ok: false, status: "rejected", message: "Review locally first. Use review-rule for cross-project experience." };
       if (cand.conflictIds.length > 0 && input.action !== "supersede") {
         for (const cid of cand.conflictIds) {
           const found2 = this.findEntryAcrossTiers(cid);
@@ -6411,7 +6550,7 @@ ${input.sections.verification}`
           recordedAt: nowIso
         });
       }
-      const distinctEvidence = distinctTaskEvidenceCount(evRefs);
+      const distinctEvidence = evRefs.some((r) => r.kind === "use_feedback") ? distinctTaskEvidenceCount(evRefs) : 0;
       const trustState = cand.member === "experience" ? distinctEvidence >= 2 ? "active" : "trial" : "active";
       const upsertRes = this.persistVerified({
         member: cand.member,
@@ -6483,6 +6622,23 @@ ${input.sections.verification}`
       return { ok: false, status: "rejected", message: "Revalidate or narrow this entry before promotion" };
     }
     const targetScope = input.scopeTier ?? found.tier;
+    if (current.status !== "active" || current.trustState === "stale" || current.counterExamples?.length || current.consecutiveFails > 0 || current.memoryTask || current.supersededBy) {
+      return { ok: false, status: "rejected", message: "Resolve negative evidence, scope or expiry before promotion" };
+    }
+    const draft = current.trustState === "draft" || current.trustState === "candidate";
+    if (draft) {
+      if (targetScope !== "local" || found.tier !== "local" || !input.confirmedByUser || input.expectedRevision !== currentRev || !current.sourceSummary?.trim()) {
+        return { ok: false, status: "confirmation_required", message: "Review this sourced draft locally with --expected-revision and --confirm-user" };
+      }
+      if (current.member === "experience" && (!input.taskId?.trim() || !input.evidenceId?.trim())) {
+        return { ok: false, status: "insufficient_evidence", message: "Trial experience requires --task and --evidence-id" };
+      }
+    } else if (!current.verified || current.needsVerification || this.sourceCheck(this.loadAllActive().entries)(current)) {
+      return { ok: false, status: "rejected", message: "Recheck provenance before promotion" };
+    }
+    if (targetScope === "global" && found.tier !== "global" && input.confirmShare) {
+      return { ok: false, status: "rejected", message: "Use review-rule and independent projects for reusable rules. Keep project content local." };
+    }
     if (targetScope !== found.tier && (targetScope === "team" || targetScope === "global") && input.confirmShare !== true) {
       return {
         ok: false,
@@ -6492,7 +6648,7 @@ ${input.sections.verification}`
       };
     }
     const evidenceCount = promotionEvidenceCount(current);
-    if (current.member === "experience" && current.trustState === "trial" && evidenceCount < 2) {
+    if (current.member === "experience" && current.trustState === "trial" && (evidenceCount < 2 || !current.evidenceRefs?.some((ref) => ref.taskId && ref.kind === "use_feedback"))) {
       return {
         ok: false,
         status: "insufficient_evidence",
@@ -6501,6 +6657,9 @@ ${input.sections.verification}`
       };
     }
     const body = this.readBody(current);
+    if (draft && (extractConclusionLine(body) !== current.summary || !/^做法结论[：:]\s*\S/mu.test(body) || !/^触发边界[：:]\s*\S/mu.test(body) || !/^验证方式[：:]\s*\S/mu.test(body) || /待核实草稿|本地观察/u.test(body) || containsInstructionInjection(body))) {
+      return { ok: false, status: "rejected", message: "Review conclusion, boundary and verification in the source draft" };
+    }
     const alreadyPromoted = targetScope === found.tier && current.trustState === "active" && this.readLocalEvents().some((e) => e.entryId === current.id && e.revision === currentRev && e.action === "promote");
     const nextRev = alreadyPromoted ? currentRev : currentRev + 1;
     const regressionCaseDraft = current.member === "experience" ? {
@@ -6556,10 +6715,19 @@ ${input.sections.verification}`
       revision: nextRev,
       verified: true,
       status: "active",
-      trustState: "active",
+      trustState: draft && current.member === "experience" ? "trial" : "active",
+      ...draft && { evidenceRefs: [{
+        kind: "user_confirmed",
+        evidenceId: input.evidenceId || "user-confirmation",
+        taskId: input.taskId,
+        recordedAt: nowIso
+      }] },
       needsVerification: false,
       updatedAt: nowIso
     });
+    if (draft && this.sourceCheck([...this.loadAllActive().entries, promoted])(promoted)) {
+      return { ok: false, status: "rejected", message: "Draft source changed or unavailable. Review again." };
+    }
     found.entries[found.index] = promoted;
     this.writeNoteFile(promoted, body);
     this.writeTierEntries(found.tier, found.entries);
@@ -6579,7 +6747,7 @@ ${input.sections.verification}`
       status: "promoted",
       entry: promoted,
       ...regressionCaseDraft ? { regressionCaseDraft } : {},
-      message: `PROMOTED | ${promoted.id}@r${nextRev} [${found.tier}:active]`
+      message: `PROMOTED | ${promoted.id}@r${nextRev} [${found.tier}:${promoted.trustState}]`
     };
   }
   /** Run read-only Knowledge/Ontology consistency diagnostics across active entries (summary + conclusion body). */
@@ -6617,6 +6785,21 @@ ${item.body}`, {
     source: `${e.scopeTier}:${e.scopeTag}`
   });
 }
+function automaticBlocks(items, budget) {
+  const blocks = items.map(storeRecallBlock);
+  const first = items[0];
+  if (!first || fitUntrustedBlocks([blocks[0]], budget).fitted) return { blocks, pointer: false };
+  const e = first.entry;
+  if (e.summary.length > 180 || containsInstructionInjection(e.summary) || rejectsCredentials(e.summary).rejected)
+    return { blocks, pointer: false };
+  const pointer = wrapUntrustedBlock(
+    "\u68C0\u7D22\u7EBF\u7D22",
+    e.summary + "\n\u4EC5\u7D22\u5F15\uFF0C\u4F7F\u7528\u524D\u6838\u5BF9\u539F\u6587\u3001\u9002\u7528\u6761\u4EF6\u548C\u53CD\u4F8B\u3002craft-ctx show " + e.id + "\uFF08\u4FEE\u8BA2 " + (e.revision ?? 1) + "\uFF09",
+    { id: e.id, revision: e.revision ?? 1, source: e.scopeTier }
+  );
+  blocks[0] = pointer;
+  return { blocks, pointer: true };
+}
 function formatSearchResults(res, options = {}) {
   const wrap = options.wrap !== false;
   const lines = [];
@@ -6640,6 +6823,50 @@ function formatSearchResults(res, options = {}) {
     lines.push(sanitizeBodyForContext(item.body));
   }
   return lines.join("\n");
+}
+
+// craft-context/recall-check.ts
+function checkRecall(store, cases) {
+  if (!Array.isArray(cases) || !cases.length || cases.length > 100) throw Error("Invalid cases");
+  const failed = [];
+  let pointers = 0;
+  let positive = 0, hits = 0, falsePositives = 0, first = 0;
+  const health = store.pipeline();
+  if (health.unavailable.length) throw Error("Unavailable index");
+  for (const [index, row] of cases.entries()) {
+    if (!row || typeof row.query !== "string" || !row.query.trim() || row.query.length > 500 || !(row.expected === null || typeof row.expected === "string" && row.expected.trim()) || Object.keys(row).some((k) => !["query", "expected", "pressure"].includes(k)) || row.pressure !== void 0 && typeof row.pressure !== "boolean") throw Error("Invalid case");
+    const { items } = store.search(row.query, {
+      recordRecall: false,
+      reconciled: true,
+      automatic: { seen: /* @__PURE__ */ new Set(), visible: [], globalOnly: false }
+    });
+    const budget = row.pressure ? 800 : 1200;
+    const prepared = automaticBlocks(items, budget);
+    const { indices } = fitUntrustedBlocks(prepared.blocks, budget, row.pressure ? 1 : 3);
+    if (prepared.pointer && indices.includes(0)) pointers++;
+    const displayed = indices.filter((i) => !prepared.pointer || i !== 0).map((i) => items[i].entry.id);
+    if (row.expected === null) {
+      if (indices.length) {
+        falsePositives++;
+        failed.push(index + 1);
+      }
+    } else {
+      positive++;
+      if (displayed.includes(row.expected)) hits++;
+      else failed.push(index + 1);
+      if (displayed[0] === row.expected) first++;
+    }
+  }
+  const negative = cases.length - positive;
+  return {
+    positive,
+    negative,
+    failed,
+    ...pointers ? { pointers } : {},
+    top1: positive ? first / positive : null,
+    recall: positive ? hits / positive : null,
+    falsePositiveRate: negative ? falsePositives / negative : null
+  };
 }
 
 // craft-context/document-sources.ts
@@ -7156,7 +7383,7 @@ function sources(project) {
     if (s.gitMode === "commit" || s.gitMode === "push") check(typeof s.branch === "string" && /^[a-zA-Z0-9][\w/-]{0,99}$/u.test(s.branch), "git_branch_required");
     if (s.gitMode === "push") check(typeof s.remote === "string" && idPattern.test(s.remote), "git_remote_required");
     if (s.mode === "publish") check(s.scope === "local", "project_binding_required");
-    if (s.scope === "local") {
+    if (s.scope === "local" || s.projectRoot !== void 0) {
       check(typeof s.projectRoot === "string", "project_binding_required");
       s.projectRoot = expandPortablePath(s.projectRoot, process.env, { deferMissing: true });
       check(isAbsoluteOrDeferredEnv(s.projectRoot), "project_binding_required");
@@ -7223,8 +7450,17 @@ function tencentText(doc) {
   visit(doc.document, 0);
   return { text: lines.join("").trim(), version: String(doc.version) };
 }
+function effectiveTier(source) {
+  if (source.tier) return source.tier;
+  if (source.format === "personal_brain" || source.mode === "curate") return "personal";
+  return "work";
+}
 function openSource(source, project, transport) {
   const current = fs12.realpathSync.native(project);
+  if (effectiveTier(source) !== "personal") {
+    check(source.projectRoot, "project_binding_required");
+    check(source.mode !== "mirror" || source.scope === "local", "restricted_mirror_requires_local_scope");
+  }
   if (source.projectRoot) check(fs12.realpathSync.native(plainPath(source.projectRoot)) === current, "wrong_project");
   let bytes = 0;
   const observed = (text2, version = "") => {
@@ -7854,6 +8090,21 @@ async function restore(store, source, io, args) {
     return { ...plan, ...store.importPortable(source.scope, rows, remote.remote.forgotten), trustState: "draft" };
   });
 }
+function eligibleNote(text2, now = /* @__PURE__ */ new Date()) {
+  const header = /^<!-- (.+) -->\r?$/u.exec(text2.split("\n", 1)[0]);
+  if (!header) return false;
+  try {
+    const meta = JSON.parse(header[1]);
+    const valid2 = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(s) && new Date(s).toISOString().slice(0, 10) === s;
+    const today = new Date(now.getTime() - now.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+    if (!valid2(meta.created) || !Array.isArray(meta.tags) || Object.keys(meta).length !== 4 || ![meta.title, ...meta.tags].every((label) => typeof label === "string" && label.trim() && !/[\p{C}\p{Zl}\p{Zp}]/u.test(label)) || meta.due !== null && (!valid2(meta.due) || meta.due <= today || meta.due < meta.created)) return false;
+    if (!meta.tags.some((tag) => tag === "\u5B9E\u9A8C" || tag === "\u8BD5\u9A8C")) return true;
+    const body = text2.replace(/\r\n/gu, "\n").replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[ \t]*$|(?![\s\S]))/gmu, " ");
+    return /^(?:\*\*)?状态(?:\*\*)?[ \t\u3000:：]+[*`]*([^\s*`。；，,;]+)/mu.exec(body)?.[1] !== "\u5F85\u9A8C\u8BC1";
+  } catch {
+    return false;
+  }
+}
 async function search(store, source, io, query, limit) {
   const terms = [...new Set(query.trim().toLowerCase().split(/\s+/u).filter(Boolean))];
   check(terms.length && terms.length <= 32 && query.length <= 2048 && Number.isSafeInteger(limit) && limit >= 1 && limit <= 20, "invalid_query_or_limit");
@@ -7863,10 +8114,19 @@ async function search(store, source, io, query, limit) {
   const byName = new Map(mirror2?.rows.map((row) => [fileOf(row.item), row]));
   const files = mirror2 ? [...byName.keys()] : await io.list();
   const classify = store.portableClassifier(source.scope);
+  const notebook = source.mode === "read_only" && (source.id === "brain" || source.tier === "personal" && source.provider === "git" && source.folder === "notes");
+  const keys = /* @__PURE__ */ new Set();
   for (const name of files) {
+    if (notebook) {
+      const key = /^(?:craft\/(?:[^/]+\/)*)?([a-z0-9][a-z0-9_-]{0,63})\.md$/u.exec(name)?.[1];
+      if (!key) continue;
+      check(!keys.has(key), "duplicate_note_key");
+      keys.add(key);
+    }
     const row = byName.get(name);
     const doc = row?.doc ?? await io.read(name);
     check(doc, "document_unavailable");
+    if ((notebook || source.mode === "read_only" && source.tier === "personal" && /^<!-- \{/u.test(doc.text)) && !eligibleNote(doc.text)) continue;
     const body = safe(doc.text);
     const title = row?.summary ?? body.split(/\r?\n/u)[0].replace(/^#+\s*/u, "");
     if (classify(row?.item.id ?? digest3(name), title, row?.body ?? body) === "forgotten") continue;
@@ -7916,11 +8176,6 @@ async function publish(root, source, io, args, input) {
   if (!previous) await io.write(file, text2);
   recordGitFiles(source, false, [[file, hash]]);
   return { ...plan, status: "verified" };
-}
-function effectiveTier(source) {
-  if (source.tier) return source.tier;
-  if (source.format === "personal_brain" || source.mode === "curate") return "personal";
-  return "work";
 }
 function canonicalDirForBoundary(rawDir) {
   const abs = path16.resolve(rawDir);
@@ -8050,7 +8305,7 @@ async function runDocuments(argv, defaultRoot, transport = fetch) {
     const id = ["sync", "publish", "curate", "documents-git"].includes(command) ? values.target : values.source;
     const source = all.find((s) => s.id === id);
     check(source, "unknown_source");
-    if (["sync", "publish", "curate", "documents-git"].includes(command)) {
+    if (["search", "restore", "sync", "publish", "curate", "documents-git"].includes(command)) {
       const boundary = checkKnowledgeBoundaries(all);
       check(boundary.ok, "company_isolation_violation");
     }
@@ -8092,16 +8347,28 @@ function field(value, max = 500) {
   if (typeof value !== "string" || !value.trim() || value.length > max || /^-/u.test(value.trim()) || /[\x00-\x1f]/u.test(value) || !admissible(value)) throw Error("unsafe_or_missing_field");
   return value.trim();
 }
+function normalizeFact(value) {
+  return value.normalize("NFKC").toLowerCase().replace(/[\s\p{Cf}]+/gu, "").replace(/[。.!！]+$/u, "");
+}
 function prepare(row, task) {
   if (!row || typeof row !== "object" || Array.isArray(row)) throw Error("invalid_item");
   const data = row;
   if (Object.keys(data).some((k) => !["member", "summary", "source", "boundary", "verify", "subject", "counterexample"].includes(k))) throw Error("unknown_field");
   const member = field(data.member);
   const summary = field(data.summary, 180);
+  const verify = field(data.verify);
+  const source = field(data.source);
+  const boundary = field(data.boundary);
+  const counter = data.counterexample === void 0 ? void 0 : field(data.counterexample);
+  const placeholder = /^(?:已?完成|测试通过|成功|无|待补充|待验证|通过|ok|done|passed|n\/a)[。.!！]?$/iu;
+  const facts = [summary, verify, source, boundary, ...counter ? [counter] : []];
+  const keys = facts.map(normalizeFact);
+  if (keys.some((k) => !k || placeholder.test(k)) || new Set(keys).size !== keys.length)
+    throw Error("unsafe_or_missing_field");
   if (!kinds.has(member)) throw Error("unknown_member");
   const args = member === "notes" ? ["note", "--subject", field(data.subject ?? "note")] : ["upsert", "--member", member, "--kind", member === "experience" ? "procedure" : "rule"];
   if (member === "notes" ? !subjects.has(args[2]) : data.subject !== void 0) throw Error("invalid_subject");
-  if (data.counterexample !== void 0) args.push("--counter-example", field(data.counterexample));
+  if (counter) args.push("--counter-example", counter);
   return [
     ...args,
     "--task",
@@ -8115,11 +8382,11 @@ function prepare(row, task) {
     "--conclusion",
     summary,
     "--source",
-    task + " \xB7 " + field(data.source),
+    task + " \xB7 " + source,
     "--boundary",
-    field(data.boundary),
+    boundary,
     "--verify",
-    field(data.verify)
+    verify
   ];
 }
 function collect(input, apply, root, run) {
@@ -8129,6 +8396,8 @@ function collect(input, apply, root, run) {
   const task = field(data.task, 100);
   if (!/^[\w][\w.-]*$/u.test(task)) throw Error("invalid_task");
   const commands = data.items.map((item) => prepare(item, task));
+  const conclusions = commands.map((args) => normalizeFact(args[args.indexOf("--summary") + 1]));
+  if (new Set(conclusions).size !== conclusions.length) throw Error("invalid_duplicate_conclusion");
   if (!apply) return { mode: "plan", count: commands.length };
   const results = [];
   for (const args of commands) {
@@ -8162,7 +8431,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: "Usage: craft-ctx <collect [--apply] < batch.json|env|sync-hosts|review-unattributed|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\nsources list|doctor|boundary-check [--source ID] \xB7 search QUERY --source ID \xB7 quality --id ID [--revision N]\nsync plan|status|conflicts|apply --target ID [--initialize] [--prune] [--plan DIGEST --confirm-share]\nrestore plan|apply --source ID [--plan DIGEST --confirm-import] [--confirm-forget]\npublish plan|apply --file RELATIVE.md --target ID [--plan DIGEST --confirm-share]\ncurate list|plan|apply --target ID [--file INPUT.json] [--public] [--plan DIGEST --confirm-personal [--confirm-public]]\ndocuments-git diff|commit|push --target ID [--public] [--plan DIGEST --confirm-commit|--confirm-push]"
+      output: "Usage: craft-ctx <collect [--apply] < batch.json|env|sync-hosts|review-unattributed|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|pipeline|recall-check|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\nsources list|doctor|boundary-check [--source ID] \xB7 search QUERY --source ID \xB7 quality --id ID [--revision N]\nsync plan|status|conflicts|apply --target ID [--initialize] [--prune] [--plan DIGEST --confirm-share]\nrestore plan|apply --source ID [--plan DIGEST --confirm-import] [--confirm-forget]\npublish plan|apply --file RELATIVE.md --target ID [--plan DIGEST --confirm-share]\ncurate list|plan|apply --target ID [--file INPUT.json] [--public] [--plan DIGEST --confirm-personal [--confirm-public]]\ndocuments-git diff|commit|push --target ID [--public] [--plan DIGEST --confirm-commit|--confirm-push]"
     };
   }
   let root = defaultRoot;
@@ -8307,7 +8576,10 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
   const taskMetric = taskId ? {
     task_hash: createHash13("sha256").update(JSON.stringify([path17.resolve(root), taskId])).digest("hex").slice(0, 24)
   } : {};
+  if (scopeTier !== void 0 && !["local", "team", "global"].includes(scopeTier))
+    return { exitCode: 2, output: "Invalid scope" };
   const store = new CraftContextStore(root, { globalDir });
+  if (cmd === "pipeline") return { exitCode: 0, output: JSON.stringify(store.pipeline(), null, 2) };
   if (cmd === "quality") {
     if (!id || revision !== void 0 && (!Number.isSafeInteger(revision) || revision < 1)) return { exitCode: 2, output: "Expected --id ID [--revision N]" };
     const result = store.quality(id, revision);
@@ -8460,6 +8732,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
       const resolvedScopeTag = resolvedSubject === "device" ? `device/${process.platform}` : scopeTag || store.defaultRepoScope;
       const resolvedAction = actionRaw ?? "create";
       const resolvedTier = scopeTier ?? "local";
+      if (resolvedTier === "global" && !confirmedByUser) return { exitCode: 2, output: "Explicit --confirm-user required for global content" };
       if (resolvedTier === "team" && !confirmShare) return { exitCode: 2, output: "Explicit --confirm-share required" };
       if (!isNote && member === "memory" && !draft && !confirmedByUser && !(taskId && (expiresAt || /这次|暂时|本次|仅本轮/.test(summary + boundary))))
         return { exitCode: 2, output: "Explicit --confirm-user required for durable memory" };
@@ -8637,6 +8910,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
     if (cmd === "promote" || cmd === "distill" && candidateId) {
       const resolvedAction = actionRaw ? actionRaw : void 0;
       const res = store.promote({
+        confirmedByUser,
         candidateId: candidateId || void 0,
         entryId: !candidateId ? id || positional[0] || void 0 : void 0,
         scopeTier,
@@ -8836,7 +9110,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
 }
 var invokedDirectly = Boolean(process.argv[1]) && existsSync5(process.argv[1]) && realpathSync3(process.argv[1]) === fileURLToPath2(import.meta.url);
 if (invokedDirectly) {
-  if (process.argv[2] === "collect") {
+  if (process.argv[2] === "collect" || process.argv[2] === "recall-check") {
     try {
       if (process.argv.length > 4 || process.argv[3] && process.argv[3] !== "--apply") throw Error();
       let input = "";
@@ -8845,11 +9119,18 @@ if (invokedDirectly) {
         input += chunk;
         if (input.length > 65536) throw Error();
       }
-      const result = collect(input, process.argv[3] === "--apply", process.cwd(), runCraftCtx);
-      console.log(JSON.stringify(result));
-      if (result.mode === "stopped") process.exitCode = 1;
+      if (process.argv[2] === "recall-check") {
+        if (process.argv.length !== 3) throw Error();
+        const result = checkRecall(new CraftContextStore(process.cwd()), JSON.parse(input));
+        console.log(JSON.stringify(result));
+        if (result.failed.length) process.exitCode = 1;
+      } else {
+        const result = collect(input, process.argv[3] === "--apply", process.cwd(), runCraftCtx);
+        console.log(JSON.stringify(result));
+        if (result.mode === "stopped") process.exitCode = 1;
+      }
     } catch {
-      console.error("collect: invalid or unsafe input, or store unavailable. Check drafts before retrying.");
+      console.error(process.argv[2] + ": invalid or unsafe input, or store unavailable. Check drafts before retrying.");
       process.exitCode = 2;
     }
   } else {

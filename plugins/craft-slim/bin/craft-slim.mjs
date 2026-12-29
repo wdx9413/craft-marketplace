@@ -979,7 +979,9 @@ function decideSlimHook(payload, options = {}) {
   const slimBin = resolveSlimBin(options);
   const saveRawOptIn = String(env.CRAFT_SLIM_SAVE_RAW ?? "").trim() === "1";
   const noSaveFlag = analysis.noSave || !saveRawOptIn ? " --no-save" : "";
-  const slimCmd = `node "${slimBin}" --hint ${analysis.hint}${noSaveFlag} -- ${analysis.innerCommand}`;
+  const pct = payload.context_usage_pct;
+  const pressure = Number.isFinite(pct) && pct >= 70 ? " --context-pressure" : "";
+  const slimCmd = `node "${slimBin}" --hint ${analysis.hint}${noSaveFlag}${pressure} -- ${analysis.innerCommand}`;
   const wrapped = analysis.cdPrefix ? `${analysis.cdPrefix} && ${slimCmd}` : slimCmd;
   if (isAntigravity) {
     return {
@@ -1093,6 +1095,16 @@ function isWritableDir(dir) {
 }
 function resolveCraftDataRoot(options = {}) {
   const preferred = options.dataDir || process.env.CRAFT_DATA_DIR || path4.join(options.homeDir || os2.homedir(), ".craft_data");
+  if (options.deferCreate) {
+    try {
+      if (!fs4.lstatSync(preferred, { throwIfNoEntry: false })) {
+        const parent = path4.dirname(preferred);
+        fs4.accessSync(parent, fs4.constants.W_OK | fs4.constants.X_OK);
+        return path4.join(fs4.realpathSync(parent), path4.basename(preferred));
+      }
+    } catch {
+    }
+  }
   if (isWritableDir(preferred)) return fs4.realpathSync(preferred);
   const fallback = path4.join(os2.tmpdir(), "craft-data");
   try {
@@ -3136,6 +3148,7 @@ function parseSlimArgs(argv) {
     if (tok === "--failures") args.failures = true;
     else if (tok === "--strategy" || tok === "--policy") args.strategy = resolveStrategy(argv[++i] ?? "");
     else if (tok === "--cluster") args.cluster = positiveLimit(Number(argv[++i]));
+    else if (tok === "--context-pressure") args.contextUsagePct = 70;
     else if (tok === "--retry") args.retry = true;
     else if (tok === "--hint") args.hint = argv[++i] || "";
     else if (tok === "--max-lines") args.maxLines = Number(argv[++i]);

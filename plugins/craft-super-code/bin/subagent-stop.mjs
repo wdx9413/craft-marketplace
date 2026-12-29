@@ -73,6 +73,16 @@ function isWritableDir(dir) {
 }
 function resolveCraftDataRoot(options = {}) {
   const preferred = options.dataDir || process.env.CRAFT_DATA_DIR || path.join(options.homeDir || os.homedir(), ".craft_data");
+  if (options.deferCreate) {
+    try {
+      if (!fs.lstatSync(preferred, { throwIfNoEntry: false })) {
+        const parent = path.dirname(preferred);
+        fs.accessSync(parent, fs.constants.W_OK | fs.constants.X_OK);
+        return path.join(fs.realpathSync(parent), path.basename(preferred));
+      }
+    } catch {
+    }
+  }
   if (isWritableDir(preferred)) return fs.realpathSync(preferred);
   const fallback = path.join(os.tmpdir(), "craft-data");
   try {

@@ -614,6 +614,16 @@ function isWritableDir(dir) {
 }
 function resolveCraftDataRoot(options = {}) {
   const preferred = options.dataDir || process.env.CRAFT_DATA_DIR || path4.join(options.homeDir || os2.homedir(), ".craft_data");
+  if (options.deferCreate) {
+    try {
+      if (!fs4.lstatSync(preferred, { throwIfNoEntry: false })) {
+        const parent = path4.dirname(preferred);
+        fs4.accessSync(parent, fs4.constants.W_OK | fs4.constants.X_OK);
+        return path4.join(fs4.realpathSync(parent), path4.basename(preferred));
+      }
+    } catch {
+    }
+  }
   if (isWritableDir(preferred)) return fs4.realpathSync(preferred);
   const fallback = path4.join(os2.tmpdir(), "craft-data");
   try {
@@ -838,7 +848,7 @@ function resolveRuntimeTmpDir(root = process.cwd(), options = {}) {
   return worktreeTmpDir;
 }
 function findRuntimeFile(root, ...parts) {
-  const primary = path5.join(resolveRuntimeTmpDir(root), ...parts);
+  const primary = path5.join(resolveRuntimeTmpDir(root, { deferCreate: true }), ...parts);
   if (fs5.existsSync(primary)) return primary;
   const legacy = path5.join(path5.resolve(root || process.cwd()), ".craft", "tmp", ...parts);
   return fs5.existsSync(legacy) ? legacy : primary;
@@ -2753,6 +2763,7 @@ function steer(root, task, collaboration, failures, budget) {
 }
 
 // craft-usage/transcripts.ts
+import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 
@@ -2790,7 +2801,7 @@ function normalizeTokens(record) {
     cache_write_tokens: write,
     reasoning_tokens: reasoning
   } = rawTokens(record.usage);
-  const separateCache = record.host === "claude";
+  const separateCache = record.host === "claude" || record.inputKind === "separate";
   const totalInput = separateCache ? sum(input, read5, write) : input;
   const cached = write === null ? read5 : sum(read5, write);
   const uncached = separateCache ? input : input === null || cached === null ? null : count(input - cached);
@@ -2836,6 +2847,7 @@ function summarizeMetering(records, missing = 0) {
 }
 
 // craft-usage/request-metadata.ts
+import { createHash as createHash6 } from "node:crypto";
 function isIsoTimestamp(value2) {
   return /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/u.test(value2) && Number.isFinite(Date.parse(value2)) && new Date(value2.slice(0, 10)).toISOString().startsWith(value2.slice(0, 10));
 }
@@ -2844,6 +2856,9 @@ function text(value2) {
 }
 function hex(value2, length) {
   return typeof value2 === "string" && value2.length === length && /^[a-f\d]+$/iu.test(value2) && !/^0+$/u.test(value2) ? value2.toLowerCase() : void 0;
+}
+function privateKey(value2) {
+  return createHash6("sha256").update(value2).digest("hex").slice(0, 16);
 }
 function requestMetadata(row) {
   const a = row.attribution;
@@ -2858,6 +2873,8 @@ function requestMetadata(row) {
   const endedAt = text(row.endedAt ?? row.ended_at);
   const durationMs = count(row.durationMs ?? row.duration_ms);
   return {
+    ...hex(row.sessionKey, 16) && { sessionKey: hex(row.sessionKey, 16) },
+    ...hex(row.turnKey, 16) && { turnKey: hex(row.turnKey, 16) },
     ...task && { attribution: {
       task,
       stage: text(fields3.stage) ?? "unknown",
@@ -3106,7 +3123,7 @@ function turnIdOf(payload) {
   const meta = isRecord(payload.internal_chat_message_metadata_passthrough) ? payload.internal_chat_message_metadata_passthrough : {};
   return asString(meta.turn_id);
 }
-function parseCodexLines(lines) {
+function parseCodexLines(lines, sessionKey = "") {
   const records = [];
   const turnModels = /* @__PURE__ */ new Map();
   for (const line of lines) {
@@ -3179,7 +3196,7 @@ function parseCodexLines(lines) {
       if (seenTokenCountSnapshots.has(snapshotSig)) continue;
       seenTokenCountSnapshots.add(snapshotSig);
       const rawModel = asString(obj.payload.model) ?? turnModels.get(turnId);
-      const id2 = asString(obj.payload.response_id) ?? `codex-tc-${turnId || "turn"}-${seenTokenCountSnapshots.size}`;
+      const id2 = asString(obj.payload.response_id) ?? `codex-tc-${turnId || "turn"}-${seenTokenCountSnapshots.size}${sessionKey ? "-" + sessionKey : ""}`;
       usage2.push({
         id: id2,
         at,
@@ -3344,6 +3361,9 @@ function extractUsage(raw) {
     ...reasoningTokens !== void 0 ? { reasoning_tokens: reasoningTokens } : {}
   };
   if (!Object.keys(usage2).length) return null;
+  if (src === raw && (raw.type === "PLANNER_RESPONSE" || raw.type === "CHECKPOINT") && raw.input_tokens != null) {
+    return { usage: usage2, inputKind: "separate" };
+  }
   return src.output_tokens == null && src.candidatesTokenCount != null ? { usage: usage2, outputKind: "visible" } : { usage: usage2 };
 }
 function parseAntigravityLines(lines, conversationId = "", fallbackAt = (/* @__PURE__ */ new Date(0)).toISOString()) {
@@ -3396,6 +3416,7 @@ function parseAntigravityLines(lines, conversationId = "", fallbackAt = (/* @__P
           model,
           ...usage2,
           ...requestMetadata(obj),
+          ...conversationId && { sessionKey: privateKey(conversationId) },
           ...bucket ? { plugin: bucket, plugins: [bucket] } : {}
         });
       }
@@ -3512,10 +3533,10 @@ function dedupeCodex(blocks) {
 }
 
 // craft-usage/task.ts
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash8 } from "node:crypto";
 
 // craft-usage/pricing.ts
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 import fs16 from "node:fs";
 import os5 from "node:os";
 import path14 from "node:path";
@@ -3638,7 +3659,7 @@ function estimateRequest(row, table) {
   function charge(tokens, rate) {
     if (tokens !== null) micros = (micros ?? 0) + tokens * rate;
   }
-  const inclusive = row.host !== "claude" && t.total_input_tokens !== null;
+  const inclusive = row.host !== "claude" && row.inputKind !== "separate" && t.total_input_tokens !== null;
   let remaining = inclusive ? t.total_input_tokens : Infinity;
   for (const [tokens, rate] of [
     [t.cache_read_tokens, p.cache_read ?? p.input * 0.25],
@@ -3659,7 +3680,7 @@ function estimateRequest(row, table) {
   return { normalized: normalized2, matched: hit.key, estimatedUsd: micros / 1e6, estimateState };
 }
 function requestCostEvidence(row, table = DEFAULT_PRICING_TABLE) {
-  const requestHash = createHash6("sha256").update(JSON.stringify([row.host, row.id])).digest("hex");
+  const requestHash = createHash7("sha256").update(JSON.stringify([row.host, row.id])).digest("hex");
   return {
     requestHash,
     host: row.host,
@@ -3866,12 +3887,12 @@ function reconcileTask(task, records, links, pricing = DEFAULT_PRICING_TABLE, hi
         priced: group.priced,
         rates: Object.fromEntries(group.rates)
       })),
-      tableDigest: createHash7("sha256").update(JSON.stringify(history.length ? history : pricing)).digest("hex"),
+      tableDigest: createHash8("sha256").update(JSON.stringify(history.length ? history : pricing)).digest("hex"),
       estimateState: costs(requests2).estimateState,
       estimatedUsd: priced ? Number(estimate.toFixed(12)) : null,
       actualUsd: complete && !missing ? billed / 1e6 : null,
       billSource: ledger ? "user-supplied-request-list" : null,
-      billDigest: ledger ? createHash7("sha256").update(JSON.stringify(ledger)).digest("hex") : null,
+      billDigest: ledger ? createHash8("sha256").update(JSON.stringify(ledger)).digest("hex") : null,
       unpriced: matched - priced
     },
     stages: Object.fromEntries(stages2),
@@ -3891,7 +3912,7 @@ import fs20 from "node:fs";
 // craft-super-code/scripts/lib/project-policy.mjs
 import fs17 from "node:fs";
 import path15 from "node:path";
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 var coverageRisks = {
   critical: { lineThreshold: 100, branchThreshold: 100 },
   high: { lineThreshold: 95, branchThreshold: 90 },
@@ -3960,7 +3981,7 @@ function projectPolicy(root, options = {}, previous, probe = false) {
     invalid2 = true;
     policy = {};
   }
-  const digest3 = createHash8("sha256").update(raw).digest("hex");
+  const digest3 = createHash9("sha256").update(raw).digest("hex");
   const overrides = {};
   for (const section of [policy, policy.coverage, policy.docs, policy.review, policy.git, policy.verify, policy.ci?.coverage, policy.testStrategy]) {
     if (section !== void 0 && (!section || typeof section !== "object" || Array.isArray(section)))
@@ -4118,11 +4139,11 @@ function baselineProblem(root, task, mapping) {
 }
 
 // craft-super-code/scripts/lib/repair-budget.mjs
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 function recordRepair(task, kind, receipt2) {
   const last = task.repair;
   if (!["verify", "coverage"].includes(kind) || receipt2.coverageFailure || !task.configuration?.testStrategy) return last;
-  const key2 = createHash9("sha256").update(JSON.stringify([kind, receipt2])).digest("hex");
+  const key2 = createHash10("sha256").update(JSON.stringify([kind, receipt2])).digest("hex");
   if (last?.keys[kind] === key2) return last;
   const gaps = new Set(last?.gaps);
   let failures = last?.failures ?? 0;
@@ -4175,7 +4196,7 @@ function repairPause(task, env = process.env) {
 
 // craft-super-code/scripts/lib/task-state.mjs
 import { spawnSync as spawnSync4 } from "node:child_process";
-import { createHash as createHash10 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 import fs19 from "node:fs";
 import path17 from "node:path";
 function meetsThreshold(covered, total, threshold) {
@@ -4253,8 +4274,8 @@ function getCurrentBranch(root) {
   if (res.error || res.status !== 0) return null;
   return res.stdout.trim() || null;
 }
-function getTaskDir(root, taskId) {
-  const base = resolveRuntimeTmpDir(root);
+function getTaskDir(root, taskId, { deferCreate = false } = {}) {
+  const base = resolveRuntimeTmpDir(root, { deferCreate });
   let cursor = base;
   for (const part of ["tasks", sanitizeTaskId(taskId)]) {
     cursor = path17.join(cursor, part);
@@ -4290,13 +4311,13 @@ function readTaskState(root, options = {}) {
   let source = "none";
   let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
   if (taskId) {
-    task = readJsonSafe(path17.join(getTaskDir(resolvedRoot, taskId), "state.json")) || readJsonSafe(path17.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+    task = readJsonSafe(path17.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path17.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
     if (task) source = "task";
   } else {
     const active2 = readJsonSafe(findRuntimeFile(resolvedRoot, "active-task.json"));
     if (active2 && typeof active2.taskId === "string" && active2.taskId.trim()) {
       taskId = sanitizeTaskId(active2.taskId);
-      task = readJsonSafe(path17.join(getTaskDir(resolvedRoot, taskId), "state.json")) || readJsonSafe(path17.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+      task = readJsonSafe(path17.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path17.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
       if (task) source = "task";
     }
     if (!task) {
@@ -5823,11 +5844,11 @@ function learning(root, task, { revision, files: files2, validateOwner, impact, 
 var requests = /修复|重构|排查|调试|改造|修改|优化|实现|检查|分析|评审|定位|开发|\b(?:fix|debug|refactor|investigate|implement|review|analy[sz]e|optimi[sz]e)\b/iu;
 var avoid = /不要|不需要|禁止|别动|仅讨论|只解释|\b(?:avoid|never|do not|don't|explain only)\b/iu;
 var targets2 = [
-  ["protection", /敏感|脱敏|泄漏|隐私|\b(?:pii|redact|sensitive|privacy)\b/iu, "craft-doctor \u6838\u5BF9\u5F53\u524D\u8F93\u5165\u4FDD\u62A4"],
-  ["usage", /用量|成本|预算|\b(?:tokens?|usage|costs?)\b/iu, "craft-usage \u6838\u5BF9\u4EFB\u52A1\u6210\u672C"],
-  ["compression", /日志|堆栈|长输出|\b(?:logs?|stacktrace|traceback)\b/iu, "craft-slim \u4FDD\u7559\u5931\u8D25\u884C"],
-  ["recall", /之前|历史|上次|复发|再次|\b(?:previous|again|regression)\b/iu, "craft-ctx \u6838\u5BF9\u9879\u76EE\u7ECF\u9A8C"],
-  ["impact", /代码|接口|调用|模块|字段|函数|跨仓|测试|\b(?:code|api|function|tests?|callers?)\b/iu, "craft-cb \u6838\u5BF9\u5F71\u54CD\u8303\u56F4"],
+  ["protection", /敏感|脱敏|泄漏|隐私|\b(?:pii|redact|sensitive|privacy)\b/iu, "craft-doctor \u6838\u5BF9 craft-datasec \u5F53\u524D\u4FDD\u62A4"],
+  ["usage", /用量|成本|预算|\b(?:tokens?|usage|costs?)\b/iu, "craft-usage trace --focus \u770B\u5F53\u524D\u76EE\u5F55\u3001summary \u770B\u7528\u91CF"],
+  ["compression", /日志|堆栈|长输出|\b(?:logs?|stacktrace|traceback)\b/iu, "craft-slim \u4FDD\u7559\u5931\u8D25\u884C\uFF0C\u6309\u9700\u5C55\u5F00"],
+  ["recall", /之前|历史|上次|复发|再次|\b(?:previous|again|regression)\b/iu, "craft-ctx \u6838\u5BF9\u9879\u76EE\u7ECF\u9A8C\uFF0C\u91C7\u7528\u624D\u7ED1\u5B9A useId"],
+  ["impact", /代码|接口|调用|模块|字段|函数|跨仓|测试|\b(?:code|api|function|tests?|callers?)\b/iu, "craft-cb outline \u6216 impact \u67E5\u5F71\u54CD\u8303\u56F4\uFF0C\u5148\u770B\u76F8\u5173\u7B26\u53F7"],
   ["verification", /这个问题|报错|缺陷|构建|编译|\b(?:bugs?|build|compile)\b/iu, "craft-verify \u6838\u5BF9\u5931\u8D25\u7528\u4F8B"]
 ];
 function discover(prompt, signals = {}, env = process.env) {
@@ -5847,7 +5868,7 @@ function discover(prompt, signals = {}, env = process.env) {
   if (role === "compression" && env.CRAFT_SHELL_REWRITER && env.CRAFT_SHELL_REWRITER !== "craft-slim") {
     return "\u5DF2\u6709\u547D\u4EE4\u6539\u5199\u5668\uFF0C\u907F\u514D\u51B2\u7A81\uFF0C\u4E0D\u53E0\u52A0 craft-slim \u81EA\u52A8\u6539\u5199\u3002";
   }
-  return `\u82E5\u5DF2\u5B89\u88C5\u4E14\u83B7\u6388\u6743\uFF0C\u4F18\u5148\u7528 ${hint}\u3002\u4E0D\u53EF\u7528\u65F6\u624B\u52A8\u6838\u5BF9\uFF0C\u5DE5\u5177\u8BB0\u5F55\u4E0D\u80FD\u8BC1\u660E\u5F53\u524D\u4FDD\u62A4\u751F\u6548\u3002`;
+  return `\u5DF2\u5B89\u88C5\u4E14\u83B7\u6388\u6743\u65F6\u7528 ${hint}\u3002\u4E0D\u53EF\u7528\u65F6\u624B\u52A8\u6838\u5BF9\u3002`;
 }
 
 // craft-datasec/rules.ts
@@ -6146,7 +6167,7 @@ function continuation(root, state, next, budget, failures, protection, validateO
 }
 
 // craft-context/knowledge.mjs
-import { createHash as createHash11 } from "node:crypto";
+import { createHash as createHash12 } from "node:crypto";
 var sources = [
   "personal",
   "team",
@@ -6182,7 +6203,7 @@ var readable = /* @__PURE__ */ new Set([
   "format"
 ]);
 var ageLimit = 30 * 864e5;
-var hash5 = (text7) => createHash11("sha256").update(text7).digest("hex");
+var hash5 = (text7) => createHash12("sha256").update(text7).digest("hex");
 function validText(value2) {
   return typeof value2 === "string" && value2.trim().length > 0 && value2.length <= 256;
 }
@@ -6763,7 +6784,7 @@ import path24 from "node:path";
 import fs27 from "node:fs";
 
 // ../craft-common/craft-common-base/dist/craft-config.js
-import { existsSync, readFileSync as readFileSync2 } from "node:fs";
+import { existsSync as existsSync2, readFileSync as readFileSync2 } from "node:fs";
 import { join as join3 } from "node:path";
 function stripInlineComment(raw) {
   let quote = null;
@@ -6961,7 +6982,7 @@ var CONFIG_CANDIDATES = [".craft/config.yaml", ".craft/config.yml", ".craft/conf
 function loadCraftConfig(repoRoot) {
   for (const rel of CONFIG_CANDIDATES) {
     const full = join3(repoRoot, rel);
-    if (!existsSync(full))
+    if (!existsSync2(full))
       continue;
     const rawText = readFileSync2(full, "utf8");
     const parsed = rel.endsWith(".json") ? JSON.parse(rawText) : parseSimpleYaml(rawText);
@@ -8622,10 +8643,10 @@ function formatFullLogPointer(logPath, totalLines) {
 }
 
 // craft-super-code/scripts/craft-verify.mjs
-import { createHash as createHash16 } from "node:crypto";
+import { createHash as createHash17 } from "node:crypto";
 
 // craft-super-code/scripts/lib/log-dehydrate.mjs
-import { createHash as createHash12 } from "node:crypto";
+import { createHash as createHash13 } from "node:crypto";
 import fs29 from "node:fs";
 import path25 from "node:path";
 var ANSI_RE = /\u001b\[[0-9;]*[A-Za-z]|\r/gu;
@@ -8694,7 +8715,7 @@ function extractErrorSignature(rawLog) {
     headline = (lines.find((l) => HIGH_SIGNAL_PATTERNS.some((re) => re.test(l))) || lines[lines.length - 1] || "unknown").slice(0, 140);
   }
   const normalizedHeadline = headline.replace(/\d+/gu, "#").replace(/\s+/gu, " ").trim();
-  const hash9 = createHash12("sha256").update(`${file}|${errorType}|${normalizedHeadline}`).digest("hex").slice(0, 16);
+  const hash9 = createHash13("sha256").update(`${file}|${errorType}|${normalizedHeadline}`).digest("hex").slice(0, 16);
   return { file, errorType, headline, hash: hash9, line: location };
 }
 function dehydrateFailureLog(rawLog, options = {}) {
@@ -8879,7 +8900,7 @@ headline: ${last?.headline ?? ""}`,
 // craft-super-code/scripts/lib/marketplace-build.mjs
 import fs31 from "node:fs";
 import path27 from "node:path";
-import { createHash as createHash13 } from "node:crypto";
+import { createHash as createHash14 } from "node:crypto";
 import { execFileSync as execFileSync6 } from "node:child_process";
 function read4(root, relative) {
   const file = path27.join(root, relative);
@@ -8896,7 +8917,7 @@ function sourceCommit(root) {
   return git2("rev-parse", "HEAD");
 }
 function inventory(folder) {
-  const hash9 = createHash13("sha256");
+  const hash9 = createHash14("sha256");
   if (fs31.realpathSync(folder) !== folder) throw Error("Linked build");
   const entries = fs31.readdirSync(folder, { recursive: true, withFileTypes: true });
   if (entries.length > 1024) throw Error("Oversized package");
@@ -8911,7 +8932,7 @@ function buildPin(source, packages) {
     if (!/^craft-(?:context|codebase|super-code|usage|slim|datasec)$/u.test(name)) throw Error("Unexpected package");
     return [name, ...inventory(path27.join(source, "dist/plugins", name))];
   });
-  const pin = createHash13("sha256").update(JSON.stringify([commit, common2, records])).digest("hex");
+  const pin = createHash14("sha256").update(JSON.stringify([commit, common2, records])).digest("hex");
   return { pin, commit, common: common2, records };
 }
 function marketplaceBuild(directory2, expected, changed) {
@@ -9508,7 +9529,7 @@ if (invokedDirectly2) {
 import fs34 from "node:fs";
 import os6 from "node:os";
 import path30 from "node:path";
-import { createHash as createHash14 } from "node:crypto";
+import { createHash as createHash15 } from "node:crypto";
 import { execFileSync as execFileSync8, spawnSync as spawnSync6 } from "node:child_process";
 import { parseArgs as parseArgs4 } from "node:util";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
@@ -9533,7 +9554,7 @@ function nowIso() {
 }
 
 // craft-super-code/scripts/mutation-gate.mjs
-var digest2 = (value2) => createHash14("sha256").update(value2).digest("hex");
+var digest2 = (value2) => createHash15("sha256").update(value2).digest("hex");
 function check2(condition, message) {
   if (!condition) throw Error(message);
 }
@@ -9942,7 +9963,7 @@ function commandDigest(root, kind, plan, files2 = []) {
 // craft-datasec/custom-rules.ts
 import fs36 from "node:fs";
 import path32 from "node:path";
-import { createHash as createHash15 } from "node:crypto";
+import { createHash as createHash16 } from "node:crypto";
 var DEFAULT_PAUSE_TTL_MS = 30 * 60 * 1e3;
 var MAX_RULE_FILE_BYTES = 64 * 1024;
 var MAX_RULE_FILES = 32;
@@ -11738,7 +11759,7 @@ function buildEvidenceMeta(beforeFp, afterFp, status) {
 }
 function contentIdentity(root, files2) {
   if (!files2.length) return void 0;
-  const hash9 = createHash16("sha256");
+  const hash9 = createHash17("sha256");
   let remaining = 16 * 1024 * 1024;
   try {
     for (const name of [...new Set(files2)].sort()) {
@@ -11849,7 +11870,7 @@ function runVerify(options, deps = {}) {
   const selected = options.taskId || process.env.SC_TASK_ID || readTaskState(repoRoot).taskId;
   const taskId = selected ? sanitizeTaskId(selected) : null;
   const taskMetric = taskId ? {
-    task_hash: createHash16("sha256").update(JSON.stringify([path38.resolve(repoRoot), taskId])).digest("hex").slice(0, 24)
+    task_hash: createHash17("sha256").update(JSON.stringify([path38.resolve(repoRoot), taskId])).digest("hex").slice(0, 24)
   } : {};
   const breakerRoot = taskId ? { root: repoRoot, taskId } : repoRoot;
   if (options.reset) resetBreaker(breakerRoot, readBreakerState(breakerRoot).pending);
@@ -12841,7 +12862,7 @@ function planned(root, taskId, expected, ctxUseId, file, mode) {
 
 // craft-super-code/scripts/lib/node-probe.mjs
 import { execFileSync as execFileSync9 } from "node:child_process";
-import { createHash as createHash17 } from "node:crypto";
+import { createHash as createHash18 } from "node:crypto";
 import fs45 from "node:fs";
 var reporter = `
   (async () => {
@@ -12861,7 +12882,7 @@ var reporter = `
 function probeNode(root, file) {
   requireInput(/^[\w][\w./-]*\.[cm]?js$/u.test(file), "Expected a Node test file");
   const target = safePath(root, file);
-  const source = () => createHash17("sha256").update(fs45.readFileSync(target)).digest("hex");
+  const source = () => createHash18("sha256").update(fs45.readFileSync(target)).digest("hex");
   const initial = source();
   const { events, assertionEvidence } = collectAssertions(`node --test ${file}`, root, (directory2) => {
     const output = execFileSync9(process.execPath, ["-", target], {
