@@ -16,21 +16,11 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "run_command",
+        "matcher": "run_command|write_file|edit_file",
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${ANTIGRAVITY_PLUGIN_ROOT}/bin/bash-guard.mjs\" --host antigravity",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "write_file|edit_file",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${ANTIGRAVITY_PLUGIN_ROOT}/bin/write-guard.mjs\" --host antigravity",
+            "command": "node \"${ANTIGRAVITY_PLUGIN_ROOT}/bin/pre-tool-dispatcher.mjs\" --host antigravity",
             "timeout": 10
           }
         ]

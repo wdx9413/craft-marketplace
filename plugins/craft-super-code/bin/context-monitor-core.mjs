@@ -39,9 +39,10 @@ import { parseArgs } from "node:util";
 import { execFileSync as execFileSync2 } from "node:child_process";
 
 // ../craft-common/craft-common-base/dist/task-signals.js
-import { createHash as createHash2 } from "node:crypto";
+import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
 import fs2 from "node:fs";
 import path2 from "node:path";
+import { StringDecoder } from "node:string_decoder";
 var fields = {
   recall: ["displayed", "adoptions"],
   impact: ["callers", "truncated"],
@@ -52,6 +53,10 @@ var fields = {
 };
 var day = 864e5;
 var valid = (value) => Number.isSafeInteger(value) && value >= 0;
+var DAILY_SUMMARY_SCHEMA = "craft.trace.daily-summary.v1";
+var MAX_SUMMARY_BYTES = 262144;
+var MAX_STREAM_TRACE_BYTES = 32 * 1024 * 1024;
+var STREAM_CHUNK_BYTES = 65536;
 function read(file, limit) {
   if (!path2.isAbsolute(file))
     throw new Error("Absolute path required");
@@ -59,6 +64,171 @@ function read(file, limit) {
   if (!stat3.isFile() || stat3.size > limit)
     throw new Error("Unsupported file");
   return fs2.readFileSync(file, "utf8");
+}
+function forEachJsonlLine(file, onLine) {
+  if (!path2.isAbsolute(file))
+    throw new Error("Absolute path required");
+  const stat3 = fs2.lstatSync(file);
+  if (!stat3.isFile() || stat3.size > MAX_STREAM_TRACE_BYTES)
+    throw new Error("Unsupported file");
+  const fd = fs2.openSync(file, "r");
+  try {
+    const buf = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
+    const decoder = new StringDecoder("utf8");
+    let carry = "";
+    let offset = 0;
+    while (offset < stat3.size) {
+      const toRead = Math.min(STREAM_CHUNK_BYTES, stat3.size - offset);
+      const bytesRead = fs2.readSync(fd, buf, 0, toRead, offset);
+      if (bytesRead <= 0)
+        break;
+      offset += bytesRead;
+      const chunk = carry + decoder.write(buf.subarray(0, bytesRead));
+      const lines2 = chunk.split("\n");
+      carry = lines2.pop() ?? "";
+      for (const line of lines2) {
+        if (line)
+          onLine(line);
+      }
+    }
+    carry += decoder.end();
+    if (carry)
+      onLine(carry);
+  } finally {
+    fs2.closeSync(fd);
+  }
+}
+function applyEventToBucket(bucket, event) {
+  const m = event.metrics ?? {};
+  const bump = (role, metric, n) => {
+    if (typeof n !== "number" || !valid(n))
+      return;
+    const map = bucket[role] ?? {};
+    const next = (map[metric] ?? 0) + n;
+    if (!valid(next)) {
+      bucket.incomplete = true;
+      return;
+    }
+    map[metric] = next;
+    bucket[role] = map;
+  };
+  switch (event.plugin) {
+    case "craft-context":
+      if (event.cmd === "hook-recall")
+        bump("recall", "displayed", m.displayed_count);
+      if (event.cmd === "use")
+        bump("recall", "adoptions", Number(m.adopted === true));
+      break;
+    case "craft-codebase":
+      if (event.cmd === "impact") {
+        bump("impact", "callers", m.callers);
+        bump("impact", "truncated", Number(m.truncated === true));
+      }
+      break;
+    case "craft-slim":
+      if (event.cmd === "expand") {
+        bump("compression", "expansions", 1);
+        if (!bucket.unknownExpansionCost) {
+          const map = bucket.compression;
+          const amount = m.expanded_chars;
+          if (typeof amount === "number" && valid(amount) && valid((map.expandedChars ?? 0) + amount)) {
+            bump("compression", "expandedChars", amount);
+          } else {
+            bucket.unknownExpansionCost = true;
+            delete map.expandedChars;
+          }
+        }
+      }
+      bump("compression", "rawChars", m.raw_chars);
+      bump("compression", "savedChars", m.saved_chars);
+      break;
+    case "craft-datasec":
+      bump("protection", "denials", Number(event.outcome === "denied"));
+      bump("protection", "stopRequests", Number(m.decision === "stop_requested"));
+      bump("protection", "redactions", Number(m.decision === "redacted"));
+      break;
+    case "craft-super-code":
+      if (event.cmd === "verify")
+        bump("verification", event.outcome === "ok" ? "passes" : "failures", 1);
+      break;
+  }
+}
+function updateDailySummary(dir, dayStr, jsonlPath, event, appendedBytes) {
+  const th = typeof event.metrics?.task_hash === "string" ? event.metrics.task_hash : "";
+  const summaryPath = path2.join(dir, `summary-${dayStr}.json`);
+  const jsonlStat = fs2.lstatSync(jsonlPath);
+  const invalidate = () => {
+    try {
+      fs2.rmSync(summaryPath, { force: true });
+    } catch {
+    }
+  };
+  let data;
+  if (fs2.existsSync(summaryPath)) {
+    try {
+      const parsed = JSON.parse(read(summaryPath, MAX_SUMMARY_BYTES));
+      if (parsed.schema === DAILY_SUMMARY_SCHEMA && parsed.day === dayStr && parsed.tasks && typeof parsed.tasks === "object" && jsonlStat.size === parsed.jsonlBytes + appendedBytes) {
+        data = parsed;
+      } else {
+        invalidate();
+        return;
+      }
+    } catch {
+      invalidate();
+      return;
+    }
+  } else {
+    if (jsonlStat.size !== appendedBytes)
+      return;
+    data = { schema: DAILY_SUMMARY_SCHEMA, day: dayStr, jsonlBytes: 0, tasks: {} };
+  }
+  const atMs = event.at ? Date.parse(event.at) : NaN;
+  if (Number.isFinite(atMs)) {
+    data.minAtMs = data.minAtMs === void 0 ? atMs : Math.min(data.minAtMs, atMs);
+    data.maxAtMs = data.maxAtMs === void 0 ? atMs : Math.max(data.maxAtMs, atMs);
+  }
+  if (th) {
+    const bucket = data.tasks[th] ?? {};
+    applyEventToBucket(bucket, event);
+    if (Object.keys(bucket).length > 0)
+      data.tasks[th] = bucket;
+  }
+  data.jsonlBytes = jsonlStat.size;
+  const serialized = JSON.stringify(data);
+  if (Buffer.byteLength(serialized) > MAX_SUMMARY_BYTES) {
+    invalidate();
+    return;
+  }
+  const tmp = `${summaryPath}.${randomUUID2()}.tmp`;
+  try {
+    fs2.writeFileSync(tmp, serialized, { encoding: "utf8", flag: "wx", mode: 384 });
+    fs2.renameSync(tmp, summaryPath);
+  } catch {
+    try {
+      fs2.rmSync(tmp, { force: true });
+    } catch {
+    }
+  }
+}
+function tryReadDailySummary(dir, date, jsonlFile, task, now, windowMs2) {
+  const summaryFile = path2.join(dir, `summary-${date}.json`);
+  if (!fs2.existsSync(summaryFile) || !fs2.existsSync(jsonlFile))
+    return null;
+  try {
+    const parsed = JSON.parse(read(summaryFile, MAX_SUMMARY_BYTES));
+    if (parsed.schema !== DAILY_SUMMARY_SCHEMA || parsed.day !== date || !parsed.tasks || typeof parsed.tasks !== "object")
+      return null;
+    const stat3 = fs2.lstatSync(jsonlFile);
+    if (!stat3.isFile() || stat3.size !== parsed.jsonlBytes)
+      return null;
+    if (parsed.minAtMs !== void 0 && parsed.maxAtMs !== void 0) {
+      if (now - parsed.maxAtMs < 0 || now - parsed.minAtMs > windowMs2)
+        return null;
+    }
+    return parsed.tasks[task] ?? {};
+  } catch {
+    return null;
+  }
 }
 function replacement(file, role, task, now) {
   if (file === false)
@@ -128,25 +298,61 @@ function collectSignals(root, taskId, dirs, providers, now, usage3, group, recen
     for (let i = 0; i <= summary.windowDays; i++) {
       const date = new Date(now - i * day).toISOString().slice(0, 10);
       const file = path2.join(dir, (index ? "trace-" : "events-") + date + ".jsonl");
+      if (!recentExpansionsOnly) {
+        const fastBucket = tryReadDailySummary(dir, date, file, task, now, summary.windowDays * day);
+        if (fastBucket !== null) {
+          if (fastBucket.incomplete)
+            summary.incomplete = true;
+          if (fastBucket.unknownExpansionCost) {
+            unknownExpansionCost = true;
+            if (!Object.hasOwn(config, "compression"))
+              summary.incomplete = true;
+          }
+          for (const role of ["recall", "impact", "compression", "protection", "verification"]) {
+            const entries = fastBucket[role];
+            if (!entries)
+              continue;
+            for (const [metric, n] of Object.entries(entries)) {
+              if (role === "compression" && metric === "expandedChars" && unknownExpansionCost)
+                continue;
+              try {
+                add(role, metric, n);
+              } catch {
+                if (role === "compression" && metric === "expandedChars") {
+                  unknownExpansionCost = true;
+                  summary.incomplete = true;
+                  if (signals.compression.counts)
+                    delete signals.compression.counts.expandedChars;
+                } else {
+                  summary.incomplete = true;
+                }
+              }
+            }
+          }
+          if (unknownExpansionCost && signals.compression.counts)
+            delete signals.compression.counts.expandedChars;
+          continue;
+        }
+      }
       if (!fs2.existsSync(file))
         continue;
       try {
-        for (const line of read(file, 1048576).split("\n")) {
+        forEachJsonlLine(file, (line) => {
           if (!line)
-            continue;
+            return;
           try {
             const event = JSON.parse(line);
             const m = event.metrics;
             const age = now - Date.parse(event.at);
             if (event.schema !== "craft.trace.v1" || m?.task_hash !== task || !(age >= 0 && age <= summary.windowDays * day))
-              continue;
+              return;
             if (typeof event.eventId === "string") {
               const key2 = JSON.stringify([event.plugin, event.eventId]);
               const previous = seen.get(key2);
               if (previous !== void 0) {
                 if (previous !== line)
                   summary.incomplete = true;
-                continue;
+                return;
               }
               seen.set(key2, line);
             }
@@ -155,7 +361,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage3, group, recen
                 add("compression", "advised", 1);
               }
               if (event.plugin !== "craft-slim" || event.cmd !== "expand" || event.outcome !== "ok" || typeof event.eventId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(event.eventId) || !valid(m.expanded_chars) || m.expanded_chars === 0)
-                continue;
+                return;
             }
             switch (event.plugin) {
               case "craft-context":
@@ -201,7 +407,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage3, group, recen
           } catch {
             summary.incomplete = true;
           }
-        }
+        });
       } catch {
         summary.incomplete = true;
       }
@@ -213,7 +419,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage3, group, recen
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash3, randomUUID as randomUUID3 } from "node:crypto";
 import fs3 from "node:fs";
 import os from "node:os";
 import path3 from "node:path";
@@ -262,10 +468,11 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   let removed = 0;
   try {
     for (const name of fs3.readdirSync(dir)) {
-      const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
+      const m = /^(?:(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl|summary-(\d{4}-\d{2}-\d{2})\.json)$/u.exec(name);
       if (!m)
         continue;
-      const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
+      const dayStr = m[1] || m[2];
+      const fileMs = Date.parse(`${dayStr}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
         fs3.rmSync(path3.join(dir, name), { force: true });
         removed += 1;
@@ -298,7 +505,7 @@ function recordTrace(input, options = {}) {
   const now = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event = {
-    eventId: randomUUID2(),
+    eventId: randomUUID3(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now.toISOString(),
     plugin: input.plugin,
@@ -314,13 +521,25 @@ function recordTrace(input, options = {}) {
   const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
   const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
   const line = JSON.stringify(event);
+  const appendedBytes = Buffer.byteLength(`${line}
+`, "utf8");
   const primaryWritten = appendJsonl(primaryDir, `events-${day2}.jsonl`, line, retentionDays, now.getTime());
-  if (primaryWritten)
+  if (primaryWritten) {
+    try {
+      updateDailySummary(primaryDir, day2, primaryWritten, event, appendedBytes);
+    } catch {
+    }
     return { written: true, path: primaryWritten, event };
+  }
   if (fallbackDir) {
     const fallbackWritten = appendJsonl(fallbackDir, `trace-${day2}.jsonl`, line, retentionDays, now.getTime());
-    if (fallbackWritten)
+    if (fallbackWritten) {
+      try {
+        updateDailySummary(fallbackDir, day2, fallbackWritten, event, appendedBytes);
+      } catch {
+      }
       return { written: true, path: fallbackWritten, event };
+    }
   }
   return { written: false, path: null, event };
 }
@@ -8982,7 +9201,7 @@ import path39 from "node:path";
 import path40 from "node:path";
 import os11 from "node:os";
 import fs44 from "node:fs";
-import { randomUUID as randomUUID3 } from "node:crypto";
+import { randomUUID as randomUUID4 } from "node:crypto";
 var text2 = (value) => sensitive(String(value)) ? "[redacted]" : String(value || "").replace(/[\r\n\x00-\x1f]+/gu, " ").trim().slice(0, 320);
 var active = (tasks, branch) => tasks.find((t) => t.branch === branch && !t.archivedAt);
 var ownerKey = (owner) => owner ? digest(String(owner)).slice(0, 24) : null;
@@ -9029,7 +9248,7 @@ function isPidAlive(pid) {
   }
 }
 function acquireLock(lock) {
-  const token2 = `${process.pid}:${Date.now()}:${randomUUID3().slice(0, 8)}`;
+  const token2 = `${process.pid}:${Date.now()}:${randomUUID4().slice(0, 8)}`;
   let lastError;
   for (let attempt = 0; attempt <= LOCK_RETRIES; attempt += 1) {
     try {
@@ -9145,8 +9364,8 @@ function deliveryGuard(root, taskId, owner = process.env.SC_SESSION_ID) {
 }
 
 // craft-super-code/hooks/context-monitor.mjs
-import fs49 from "node:fs";
-import path45 from "node:path";
+import fs50 from "node:fs";
+import path46 from "node:path";
 
 // craft-super-code/scripts/lib/rollover.mjs
 import fs45 from "node:fs";
@@ -10230,48 +10449,318 @@ if (invokedDirectly6) {
   process.exitCode = main7();
 }
 
+// shared/host-adapter.mjs
+import fs49 from "node:fs";
+import os13 from "node:os";
+import path45 from "node:path";
+var INITIAL_TAIL_BYTES = 64 * 1024;
+var MAX_TAIL_BYTES = 4 * 1024 * 1024;
+function positiveInt(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+function shellQuoteSingle(text3) {
+  return `'${String(text3).replace(/'/gu, `'"'"'`)}'`;
+}
+function readTailJsonlUsage(transcriptPath, extractUsage, options = {}) {
+  if (!transcriptPath || typeof transcriptPath !== "string") {
+    return { tokens: null, capacity: null, parseErrors: 0, windowBytes: 0, error: "missing_path" };
+  }
+  const initialBytes = positiveInt(options.initialBytes, INITIAL_TAIL_BYTES);
+  const maxBytes = Math.max(initialBytes, positiveInt(options.maxBytes, MAX_TAIL_BYTES));
+  let fd;
+  try {
+    fd = fs49.openSync(transcriptPath, "r");
+    const size = fs49.fstatSync(fd).size;
+    if (size === 0) {
+      return { tokens: null, capacity: null, parseErrors: 0, windowBytes: 0, error: null };
+    }
+    let windowBytes = Math.min(size, initialBytes);
+    let parseErrors = 0;
+    while (true) {
+      const start = Math.max(0, size - windowBytes);
+      const length = size - start;
+      const buf = Buffer.alloc(length);
+      fs49.readSync(fd, buf, 0, length, start);
+      let text3 = buf.toString("utf8");
+      if (start > 0) {
+        const firstNewline = text3.indexOf("\n");
+        if (firstNewline === -1) {
+          if (windowBytes >= size || windowBytes >= maxBytes) {
+            return { tokens: null, capacity: null, parseErrors: parseErrors + 1, windowBytes, error: "line_exceeds_window" };
+          }
+          windowBytes = Math.min(size, maxBytes, windowBytes * 4);
+          continue;
+        }
+        text3 = text3.slice(firstNewline + 1);
+      }
+      const lines2 = text3.split("\n");
+      parseErrors = 0;
+      for (let i = lines2.length - 1; i >= 0; i -= 1) {
+        const line = lines2[i].trim();
+        if (!line) continue;
+        let entry;
+        try {
+          entry = JSON.parse(line);
+        } catch {
+          parseErrors += 1;
+          continue;
+        }
+        const extracted = extractUsage(entry);
+        if (extracted && typeof extracted.tokens === "number" && Number.isFinite(extracted.tokens)) {
+          return {
+            tokens: extracted.tokens,
+            capacity: typeof extracted.capacity === "number" && extracted.capacity > 0 ? extracted.capacity : null,
+            parseErrors,
+            windowBytes,
+            error: null
+          };
+        }
+      }
+      if (start === 0 || windowBytes >= maxBytes) {
+        return { tokens: null, capacity: null, parseErrors, windowBytes, error: parseErrors > 0 ? "parse_errors" : null };
+      }
+      windowBytes = Math.min(size, maxBytes, windowBytes * 4);
+    }
+  } catch (err) {
+    return { tokens: null, capacity: null, parseErrors: 0, windowBytes: 0, error: err?.code || "read_error" };
+  } finally {
+    if (fd !== void 0) {
+      try {
+        fs49.closeSync(fd);
+      } catch {
+      }
+    }
+  }
+}
+function extractClaudeUsage(entry) {
+  const u = entry?.message?.usage;
+  if (!u || typeof u.input_tokens !== "number") return null;
+  const tokens = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+  return { tokens, capacity: null };
+}
+function extractCodexUsage(entry) {
+  const payload = entry?.payload;
+  if (!payload || typeof payload !== "object") return null;
+  if (entry.type === "event_msg" && payload.type === "token_count" && payload.info && typeof payload.info === "object") {
+    const u = payload.info.last_token_usage || payload.info.total_token_usage;
+    if (u && typeof u.input_tokens === "number") {
+      const tokens = u.input_tokens;
+      const capacity = typeof payload.info.model_context_window === "number" ? payload.info.model_context_window : null;
+      return { tokens, capacity };
+    }
+  }
+  if (entry.type === "token_usage_record" && payload.usage && typeof payload.usage.input_tokens === "number") {
+    return { tokens: payload.usage.input_tokens, capacity: null };
+  }
+  return null;
+}
+function extractAntigravityUsage(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const src = entry.usage && typeof entry.usage === "object" ? entry.usage : entry.usageMetadata && typeof entry.usageMetadata === "object" ? entry.usageMetadata : entry;
+  const inputTokens = src.input_tokens ?? src.promptTokenCount;
+  if (typeof inputTokens !== "number" || !Number.isFinite(inputTokens)) return null;
+  const cacheRead = typeof (src.cache_read_tokens ?? src.cachedContentTokenCount ?? src.cache_read_input_tokens) === "number" ? src.cache_read_tokens ?? src.cachedContentTokenCount ?? src.cache_read_input_tokens : 0;
+  const cacheWrite = typeof (src.cache_write_tokens ?? src.cache_creation_input_tokens) === "number" ? src.cache_write_tokens ?? src.cache_creation_input_tokens : 0;
+  const tokens = src.input_tokens !== void 0 ? inputTokens + cacheRead + cacheWrite : Math.max(inputTokens, cacheRead);
+  const capacity = typeof (src.context_window_size ?? entry.context_window_size) === "number" ? src.context_window_size ?? entry.context_window_size : null;
+  return { tokens, capacity };
+}
+function locateCodexTranscript(sessionId, env = process.env) {
+  if (!sessionId) return null;
+  const base = env.CODEX_HOME || path45.join(os13.homedir(), ".codex");
+  const sessionsDir = path45.join(base, "sessions");
+  if (!fs49.existsSync(sessionsDir)) return null;
+  const safeId = String(sessionId).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const exactRe = new RegExp(`(?:^|[-_.])${safeId}(?:\\.|[-_]|$)`, "u");
+  const queue = [sessionsDir];
+  let visited = 0;
+  let newestMatch = null;
+  let newestMtime = -1;
+  while (queue.length > 0 && visited < 120) {
+    const dir = queue.pop();
+    let entries;
+    try {
+      entries = fs49.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const dirs = entries.filter((e) => e.isDirectory()).sort((a, b) => a.name.localeCompare(b.name));
+    const files2 = entries.filter((e) => e.isFile() && e.name.endsWith(".jsonl")).sort((a, b) => b.name.localeCompare(a.name));
+    for (const ent of dirs) {
+      queue.push(path45.join(dir, ent.name));
+    }
+    for (const ent of files2) {
+      visited += 1;
+      if (visited > 120) break;
+      if (!exactRe.test(ent.name)) continue;
+      const full = path45.join(dir, ent.name);
+      try {
+        const mtime = fs49.statSync(full).mtimeMs;
+        if (mtime > newestMtime) {
+          newestMtime = mtime;
+          newestMatch = full;
+        }
+      } catch {
+      }
+    }
+  }
+  return newestMatch;
+}
+function locateAntigravityTranscript(conversationId, env = process.env) {
+  if (!conversationId || /[\\/]/u.test(conversationId) || conversationId.includes("..")) return null;
+  const roots = env.ANTIGRAVITY_DATA_DIR ? [path45.join(env.ANTIGRAVITY_DATA_DIR, "brain")] : [
+    path45.join(os13.homedir(), ".gemini", "antigravity-cli", "brain"),
+    path45.join(os13.homedir(), ".gemini", "antigravity", "brain"),
+    path45.join(os13.homedir(), ".gemini", "antigravity-ide", "brain")
+  ];
+  for (const root of roots) {
+    const candidate = path45.join(root, conversationId, ".system_generated", "logs", "transcript.jsonl");
+    if (fs49.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+function resolveUsagePct(tokens, capacity, source, diagnostic) {
+  if (tokens === null || !capacity || capacity <= 0) {
+    return { pct: null, tokens, capacity: capacity || null, source, diagnostic };
+  }
+  return { pct: tokens / capacity * 100, tokens, capacity, source, diagnostic };
+}
+var ADAPTERS = /* @__PURE__ */ new Map();
+function registerHostAdapter(adapter) {
+  if (!adapter || typeof adapter.id !== "string" || !adapter.id.trim()) {
+    throw new Error("Host adapter requires a non-empty id");
+  }
+  ADAPTERS.set(adapter.id.toLowerCase(), Object.freeze({ ...adapter, id: adapter.id.toLowerCase() }));
+}
+function getHostAdapter(id) {
+  return ADAPTERS.get(String(id || "").toLowerCase()) || null;
+}
+registerHostAdapter({
+  id: "claude",
+  detect(input, env = process.env) {
+    return Boolean(env.CLAUDE_PLUGIN_ROOT || env.CLAUDECODE || input?.context_window?.context_window_size);
+  },
+  sessionId(input, env = process.env) {
+    return env.SC_SESSION_ID || input?.session_id || input?.sessionId || "";
+  },
+  rolloverAction() {
+    return "/craft-super-code:craft-rollover";
+  },
+  buildResumeCommand(promptOneLine, model = "") {
+    const m = model ? ` --model ${shellQuoteSingle(model)}` : "";
+    return `claude${m} ${shellQuoteSingle(promptOneLine)}`;
+  },
+  readContextUsage(input, env = process.env, options = {}) {
+    if (typeof input?.context_usage_pct === "number" && Number.isFinite(input.context_usage_pct)) {
+      return { pct: input.context_usage_pct, tokens: null, capacity: null, source: "explicit", diagnostic: null };
+    }
+    const capacity = positiveInt(input?.context_window?.context_window_size, positiveInt(env.SC_CONTEXT_WINDOW_TOKENS, 0));
+    if (!input?.transcript_path || !capacity) {
+      return { pct: null, tokens: null, capacity: capacity || null, source: "claude_unavailable", diagnostic: null };
+    }
+    const tail = readTailJsonlUsage(input.transcript_path, extractClaudeUsage, options);
+    return resolveUsagePct(tail.tokens, tail.capacity || capacity, "claude_transcript", tail.error);
+  }
+});
+registerHostAdapter({
+  id: "codex",
+  detect(input, env = process.env) {
+    return Boolean(!env.CLAUDE_PLUGIN_ROOT && !env.CLAUDECODE && (env.CODEX_SANDBOX || env.CODEX_THREAD_ID || env.CODEX_HOME));
+  },
+  sessionId(input, env = process.env) {
+    return env.SC_SESSION_ID || input?.session_id || env.CODEX_THREAD_ID || "";
+  },
+  rolloverAction() {
+    return "$craft-rollover";
+  },
+  buildResumeCommand(promptOneLine, model = "") {
+    const m = model ? ` -m ${shellQuoteSingle(model)}` : "";
+    return `codex${m} ${shellQuoteSingle(promptOneLine)}`;
+  },
+  readContextUsage(input, env = process.env, options = {}) {
+    if (typeof input?.context_usage_pct === "number" && Number.isFinite(input.context_usage_pct)) {
+      return { pct: input.context_usage_pct, tokens: null, capacity: null, source: "explicit", diagnostic: null };
+    }
+    const session = this.sessionId(input, env);
+    const tp = input?.transcript_path || locateCodexTranscript(session, env);
+    if (!tp) return { pct: null, tokens: null, capacity: null, source: "codex_unavailable", diagnostic: null };
+    const tail = readTailJsonlUsage(tp, extractCodexUsage, options);
+    const capacity = tail.capacity || positiveInt(input?.context_window?.context_window_size, positiveInt(env.SC_CONTEXT_WINDOW_TOKENS, 2e5));
+    return resolveUsagePct(tail.tokens, capacity, "codex_transcript", tail.error);
+  }
+});
+registerHostAdapter({
+  id: "antigravity",
+  detect(input, env = process.env) {
+    if (input?.hookEventName || input?.conversationId || input?.toolCall || typeof input?.terminationReason === "string") {
+      return true;
+    }
+    if (input?.hook_event_name || env.CLAUDECODE || env.CLAUDE_PLUGIN_ROOT || env.CODEX_THREAD_ID || env.CODEX_SANDBOX) {
+      return false;
+    }
+    return Boolean(env.ANTIGRAVITY_DATA_DIR || env.PLUGIN_DATA);
+  },
+  sessionId(input, env = process.env) {
+    return env.SC_SESSION_ID || input?.conversationId || input?.session_id || "";
+  },
+  rolloverAction() {
+    return "/craft-rollover";
+  },
+  buildResumeCommand(promptOneLine, model = "") {
+    const m = model ? ` --model ${shellQuoteSingle(model)}` : "";
+    return `agy${m} -i ${shellQuoteSingle(promptOneLine)}`;
+  },
+  readContextUsage(input, env = process.env, options = {}) {
+    if (typeof input?.context_usage_pct === "number" && Number.isFinite(input.context_usage_pct)) {
+      return { pct: input.context_usage_pct, tokens: null, capacity: null, source: "explicit", diagnostic: null };
+    }
+    const convId = input?.conversationId || input?.session_id || "";
+    const tp = input?.transcript_path || locateAntigravityTranscript(convId, env);
+    if (!tp) return { pct: null, tokens: null, capacity: null, source: "antigravity_unavailable", diagnostic: null };
+    const tail = readTailJsonlUsage(tp, extractAntigravityUsage, options);
+    const capacity = tail.capacity || positiveInt(input?.context_window?.context_window_size, positiveInt(env.SC_CONTEXT_WINDOW_TOKENS, 1e6));
+    return resolveUsagePct(tail.tokens, capacity, "antigravity_transcript", tail.error);
+  }
+});
+function resolveHostAdapter(input = {}, options = {}) {
+  const env = options.env || process.env;
+  if (options.host) {
+    const explicit = getHostAdapter(options.host);
+    if (explicit) return explicit;
+  }
+  for (const preferred of ["antigravity", "codex", "claude"]) {
+    const adapter = ADAPTERS.get(preferred);
+    if (adapter && adapter.detect(input, env)) return adapter;
+  }
+  for (const adapter of ADAPTERS.values()) {
+    if (!["antigravity", "codex", "claude"].includes(adapter.id) && adapter.detect(input, env)) return adapter;
+  }
+  return ADAPTERS.get("claude");
+}
+
 // craft-super-code/hooks/context-monitor.mjs
 var inject = (message) => ({ injectSteps: [{ systemMessage: { systemMessage: "\u4EC5\u5728\u672C\u8F6E\u6700\u7EC8\u56DE\u590D\u672B\u5C3E\u63D0\u793A\uFF0C\u4E0D\u8981\u542F\u52A8\u4F1A\u8BDD\u3002" + message } }] });
 var COMPACTIONS = 3;
 var FALLBACK_TURNS = 40;
-function lastUsageTokens(transcriptPath) {
-  const fd = fs49.openSync(transcriptPath, "r");
-  try {
-    const size = fs49.fstatSync(fd).size;
-    const start = Math.max(0, size - 65536);
-    const buf = Buffer.alloc(size - start);
-    fs49.readSync(fd, buf, 0, buf.length, start);
-    const lines2 = buf.toString("utf8").split("\n");
-    for (let i = lines2.length - 1; i >= 0; i -= 1) {
-      const line = lines2[i].trim();
-      if (!line) continue;
-      let entry;
-      try {
-        entry = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      const u = entry?.message?.usage;
-      if (u && typeof u.input_tokens === "number") {
-        return (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
-      }
-    }
-    return null;
-  } finally {
-    fs49.closeSync(fd);
+var HIGH_USAGE_THRESHOLD_PCT = 75;
+var DEFAULT_REWARN_DELTA_PCT = 20;
+var DEFAULT_REWARN_TURNS = 8;
+function readContextUsage(input, options, env) {
+  const adapter = resolveHostAdapter(input, { host: options.host, env });
+  if (typeof input.context_usage_pct === "number" && Number.isFinite(input.context_usage_pct)) {
+    return { adapter, reading: { pct: input.context_usage_pct, tokens: null, capacity: null, source: "explicit", diagnostic: null } };
   }
-}
-function contextUsagePct(input, options) {
-  if (typeof input.context_usage_pct === "number") return input.context_usage_pct;
-  if (!(options.stop || input.hook_event_name === "PostCompact")) return null;
-  const capacity = input.context_window?.context_window_size;
-  if (!input.transcript_path || typeof capacity !== "number" || capacity <= 0) return null;
-  try {
-    const tokens = lastUsageTokens(input.transcript_path);
-    return tokens === null ? null : tokens / capacity * 100;
-  } catch {
-    return null;
+  const onBoundary = Boolean(options.stop || input.hook_event_name === "PostCompact" || input.hookEventName === "PreInvocation" && input.invocationNum === 0);
+  if (!onBoundary) {
+    return { adapter, reading: { pct: null, tokens: null, capacity: null, source: "skipped", diagnostic: null } };
   }
+  const reading = adapter.readContextUsage(input, env);
+  if (reading.diagnostic && reading.diagnostic !== "missing_path") {
+    process.stderr.write(`[craft] context usage diagnostic (${adapter.id}/${reading.source}): ${reading.diagnostic}
+`);
+  }
+  return { adapter, reading };
 }
 function handleContextMonitor(input, options = {}) {
   const env = options.env || process.env;
@@ -10285,12 +10774,12 @@ function handleContextMonitor(input, options = {}) {
   try {
     const event = post ? toolEvent(input) : "";
     const dir = rolloverDir(env);
-    const file = path45.join(dir, digest(session) + ".json");
-    const fileExists = fs49.existsSync(file);
+    const file = path46.join(dir, digest(session) + ".json");
+    const fileExists = fs50.existsSync(file);
     if (post && !event && !fileExists) return {};
-    const counts = fileExists ? JSON.parse(fs49.readFileSync(file, "utf8")) : { compact: 0, turns: 0 };
+    const counts = fileExists ? JSON.parse(fs50.readFileSync(file, "utf8")) : { compact: 0, turns: 0 };
     if (post && !counts.pending && !event) return {};
-    const root = path45.resolve(options.root || input.cwd || input.workspacePaths?.[0] || process.cwd());
+    const root = path46.resolve(options.root || input.cwd || input.workspacePaths?.[0] || process.cwd());
     const state = options.state || readTaskState(root, { taskId: env.SC_TASK_ID });
     const task = state.task;
     const request = submit || preview ? parseRequest(input.prompt || input.lastUserInput) : {};
@@ -10299,7 +10788,7 @@ function handleContextMonitor(input, options = {}) {
       const key2 = digest(JSON.stringify([root, task.taskId, task.planHash, message]));
       if (counts.lastHint === key2) return true;
       counts.lastHint = key2;
-      fs49.mkdirSync(dir, { recursive: true, mode: 448 });
+      fs50.mkdirSync(dir, { recursive: true, mode: 448 });
       atomic(file, JSON.stringify(counts));
       return false;
     };
@@ -10332,7 +10821,7 @@ function handleContextMonitor(input, options = {}) {
         const category2 = request.fresh ? "switchShown" : "driftShown";
         if (counts[category2]) return {};
         counts[category2] = true;
-        fs49.mkdirSync(dir, { recursive: true, mode: 448 });
+        fs50.mkdirSync(dir, { recursive: true, mode: 448 });
         atomic(file, JSON.stringify(counts));
         const message = request.fresh ? "\u72EC\u7ACB\u9700\u6C42\u5EFA\u8BAE\u5F00\u7A7A\u767D\u4F1A\u8BDD\uFF0C\u4E0D\u7EE7\u627F\u4E0A\u4E00\u4EFB\u52A1\u7684\u4EA4\u63A5\u548C\u6388\u6743\u3002\u82E5\u4ECD\u662F\u539F\u4EFB\u52A1\u53EF\u7EE7\u7EED\u3002" : "\u5EFA\u8BAE\u6838\u5BF9\u6700\u65B0\u5DEE\u5F02\u548C\u7528\u6237\u7EA6\u675F\uFF0C\u6536\u5C3E\u540E\u53EF\u8F93\u5165\u300C\u51C6\u5907\u4EA4\u63A5\u300D\u5728\u65B0\u4F1A\u8BDD\u7EE7\u7EED\u3002";
         return preview ? inject(message) : { systemMessage: message };
@@ -10358,34 +10847,75 @@ function handleContextMonitor(input, options = {}) {
       }
     }
     if (finished) return {};
-    if (counts.shown && !compact) return {};
+    const { adapter, reading } = readContextUsage(input, options, env);
+    const usagePct = reading.pct;
+    const deltaStep = /^[1-9]\d{0,2}$/u.test(String(env.SC_ROLLOVER_DELTA_PCT || "")) ? Number(env.SC_ROLLOVER_DELTA_PCT) : DEFAULT_REWARN_DELTA_PCT;
+    const remindTurns = /^[1-9]\d{0,2}$/u.test(String(env.SC_ROLLOVER_REMIND_TURNS || "")) ? Number(env.SC_ROLLOVER_REMIND_TURNS) : DEFAULT_REWARN_TURNS;
     if (compact) {
       delete counts.lastHint;
       counts.compact++;
+      if (usagePct === null || usagePct < HIGH_USAGE_THRESHOLD_PCT) {
+        delete counts.high;
+        delete counts.lastWarnedPct;
+        delete counts.lastWarnedTurn;
+      }
     } else if (options.stop) {
       if (input.turn_id && input.turn_id === counts.lastTurn) return {};
       counts.lastTurn = input.turn_id;
       counts.turns++;
     }
-    const usagePct = contextUsagePct(input, options);
-    if (usagePct !== null && usagePct >= 75) counts.high = true;
+    let rewarnHigh = false;
+    if (usagePct !== null) {
+      counts.lastPct = Math.round(usagePct);
+      if (usagePct >= HIGH_USAGE_THRESHOLD_PCT) {
+        counts.high = true;
+        if (counts.shown || typeof counts.lastWarnedPct === "number") {
+          if (typeof counts.lastWarnedPct !== "number") {
+            rewarnHigh = true;
+          } else {
+            const prevTurn = typeof counts.lastWarnedTurn === "number" ? counts.lastWarnedTurn : 0;
+            if (usagePct >= counts.lastWarnedPct + deltaStep || options.stop && counts.turns - prevTurn >= remindTurns) {
+              rewarnHigh = true;
+            }
+          }
+        }
+      } else {
+        delete counts.high;
+        delete counts.lastWarnedPct;
+        delete counts.lastWarnedTurn;
+      }
+    }
+    if (counts.shown && !counts.pending && !compact && !rewarnHigh && !options.signal) {
+      if (usagePct !== null || options.stop) {
+        fs50.mkdirSync(dir, { recursive: true, mode: 448 });
+        atomic(file, JSON.stringify(counts));
+      }
+      return {};
+    }
     if (options.signal) counts.signal = options.signal;
     const threshold = /^[1-9]\d{0,2}$/u.test(env.SC_ROLLOVER_AFTER) ? Number(env.SC_ROLLOVER_AFTER) : COMPACTIONS;
-    const due = counts.next != null ? counts.compact >= counts.next : counts.signal || counts.high || counts.compact >= threshold || counts.compact === 0 && counts.turns + Number(preview) >= FALLBACK_TURNS;
+    const due = Boolean(counts.pending) || rewarnHigh || (counts.next != null ? counts.compact >= counts.next || Boolean(counts.high && counts.lastWarnedPct == null) : counts.signal || counts.high || counts.compact >= threshold || counts.compact === 0 && counts.turns + Number(preview) >= FALLBACK_TURNS);
     if (preview && !due) return {};
-    counts.shown = due && !compact && !(options.stop && options.host === "antigravity");
-    counts.pending = Boolean(due && !counts.shown);
-    if (counts.shown) counts.next = counts.compact + 2;
-    fs49.mkdirSync(dir, { recursive: true, mode: 448 });
+    const willShow = due && !compact && !(options.stop && adapter.id === "antigravity");
+    counts.shown = willShow || Boolean(counts.shown && !compact && !due);
+    counts.pending = Boolean(due && !willShow);
+    if (willShow) {
+      counts.next = counts.compact + 2;
+      if (counts.high) {
+        counts.lastWarnedPct = usagePct !== null ? Math.round(usagePct) : HIGH_USAGE_THRESHOLD_PCT;
+        counts.lastWarnedTurn = counts.turns;
+      }
+    }
+    fs50.mkdirSync(dir, { recursive: true, mode: 448 });
     atomic(file, JSON.stringify(counts));
-    if (!counts.shown) return {};
+    if (!willShow) return {};
     let reason = counts.compact ? `\u5DF2\u538B\u7F29 ${counts.compact} \u6B21` : `\u5DF2\u5B8C\u6210 ${counts.turns} \u8F6E\u5BF9\u8BDD`;
-    if (counts.high) reason = "\u4E0A\u4E0B\u6587\u5360\u7528\u8F83\u9AD8";
+    if (counts.high) reason = usagePct !== null ? `\u4E0A\u4E0B\u6587\u5360\u7528\u8F83\u9AD8\uFF08\u7EA6 ${Math.round(usagePct)}%\uFF09` : "\u4E0A\u4E0B\u6587\u5360\u7528\u8F83\u9AD8";
     if (counts.signal) reason = counts.signal;
     const advice = reason + "\u3002\u540C\u4E00\u4EFB\u52A1\u4ECD\u6709\u5F85\u529E\u65F6\uFF0C\u5728\u672C\u8F6E\u5B89\u5168\u505C\u987F\u70B9\u81EA\u52A8\u8C03\u7528 craft-rollover \u51C6\u5907\u4EA4\u63A5\uFF0C\u4F7F\u7528\u5BBF\u4E3B\u4EA4\u4E92\u9009\u9879\u63D0\u4F9B\u300C\u6362\u4E2A\u4F1A\u8BDD\u7EE7\u7EED\u300D\u300C\u7EE7\u7EED\u5F53\u524D\u4F1A\u8BDD\u300D\u300C\u67E5\u770B\u4EA4\u63A5\u8BE6\u60C5\u300D\u3002\u53EA\u6709\u7528\u6237\u9009\u62E9\u6362\u4F1A\u8BDD\u624D\u542F\u52A8\u3002\u5DF2\u5B8C\u6210\u3001\u72EC\u7ACB\u65B0\u9700\u6C42\u6216\u6B63\u5728\u4EA4\u63A5\u65F6\u8DF3\u8FC7\u3002";
     if (preview) return inject(advice);
     if (post || submit) return { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: advice } };
-    const action = options.host === "codex" ? "$craft-rollover" : "/craft-super-code:craft-rollover";
+    const action = adapter.rolloverAction();
     return { systemMessage: `${reason}\u3002\u56DE\u590D\u300C\u6362\u4E2A\u4F1A\u8BDD\u7EE7\u7EED\u300D\u5373\u53EF\u4EA4\u63A5\uFF0C\u6216\u7528 ${action} \u67E5\u770B\u8BE6\u60C5\u3002` };
   } catch (error) {
     process.stderr.write("[craft] context advice unavailable: " + error.message + "\n");
@@ -10412,7 +10942,7 @@ async function runContextMonitorCli({ stdin = process.stdin, stdout = process.st
   stdout.write(`${JSON.stringify(processRawContextMonitor(raw, host ? { host } : {}))}
 `);
 }
-var invokedDirectly7 = Boolean(process.argv[1]) && fs49.existsSync(process.argv[1]) && fs49.realpathSync(process.argv[1]) === fileURLToPath10(import.meta.url) && path45.basename(process.argv[1]) === "context-monitor.mjs";
+var invokedDirectly7 = Boolean(process.argv[1]) && fs50.existsSync(process.argv[1]) && fs50.realpathSync(process.argv[1]) === fileURLToPath10(import.meta.url) && path46.basename(process.argv[1]) === "context-monitor.mjs";
 if (invokedDirectly7) {
   await runContextMonitorCli();
 }

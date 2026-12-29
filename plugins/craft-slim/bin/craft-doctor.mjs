@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // ../craft-common/craft-common-base/src/task-signals.ts
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 var fields = {
   recall: ["displayed", "adoptions"],
   impact: ["callers", "truncated"],
@@ -13,11 +14,59 @@ var fields = {
 };
 var day = 864e5;
 var valid = (value) => Number.isSafeInteger(value) && value >= 0;
+var DAILY_SUMMARY_SCHEMA = "craft.trace.daily-summary.v1";
+var MAX_SUMMARY_BYTES = 262144;
+var MAX_STREAM_TRACE_BYTES = 32 * 1024 * 1024;
+var STREAM_CHUNK_BYTES = 65536;
 function read(file, limit) {
   if (!path.isAbsolute(file)) throw new Error("Absolute path required");
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.size > limit) throw new Error("Unsupported file");
   return fs.readFileSync(file, "utf8");
+}
+function forEachJsonlLine(file, onLine) {
+  if (!path.isAbsolute(file)) throw new Error("Absolute path required");
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.size > MAX_STREAM_TRACE_BYTES) throw new Error("Unsupported file");
+  const fd = fs.openSync(file, "r");
+  try {
+    const buf = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
+    const decoder = new StringDecoder("utf8");
+    let carry = "";
+    let offset = 0;
+    while (offset < stat.size) {
+      const toRead = Math.min(STREAM_CHUNK_BYTES, stat.size - offset);
+      const bytesRead = fs.readSync(fd, buf, 0, toRead, offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+      const chunk = carry + decoder.write(buf.subarray(0, bytesRead));
+      const lines = chunk.split("\n");
+      carry = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line) onLine(line);
+      }
+    }
+    carry += decoder.end();
+    if (carry) onLine(carry);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+function tryReadDailySummary(dir, date, jsonlFile, task2, now, windowMs) {
+  const summaryFile = path.join(dir, `summary-${date}.json`);
+  if (!fs.existsSync(summaryFile) || !fs.existsSync(jsonlFile)) return null;
+  try {
+    const parsed = JSON.parse(read(summaryFile, MAX_SUMMARY_BYTES));
+    if (parsed.schema !== DAILY_SUMMARY_SCHEMA || parsed.day !== date || !parsed.tasks || typeof parsed.tasks !== "object") return null;
+    const stat = fs.lstatSync(jsonlFile);
+    if (!stat.isFile() || stat.size !== parsed.jsonlBytes) return null;
+    if (parsed.minAtMs !== void 0 && parsed.maxAtMs !== void 0) {
+      if (now - parsed.maxAtMs < 0 || now - parsed.minAtMs > windowMs) return null;
+    }
+    return parsed.tasks[task2] ?? {};
+  } catch {
+    return null;
+  }
 }
 function replacement(file, role, task2, now) {
   if (file === false) return { source: "disabled" };
@@ -80,21 +129,51 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
     for (let i = 0; i <= summary.windowDays; i++) {
       const date = new Date(now - i * day).toISOString().slice(0, 10);
       const file = path.join(dir, (index ? "trace-" : "events-") + date + ".jsonl");
+      if (!recentExpansionsOnly) {
+        const fastBucket = tryReadDailySummary(dir, date, file, task2, now, summary.windowDays * day);
+        if (fastBucket !== null) {
+          if (fastBucket.incomplete) summary.incomplete = true;
+          if (fastBucket.unknownExpansionCost) {
+            unknownExpansionCost = true;
+            if (!Object.hasOwn(config, "compression")) summary.incomplete = true;
+          }
+          for (const role of ["recall", "impact", "compression", "protection", "verification"]) {
+            const entries = fastBucket[role];
+            if (!entries) continue;
+            for (const [metric, n] of Object.entries(entries)) {
+              if (role === "compression" && metric === "expandedChars" && unknownExpansionCost) continue;
+              try {
+                add(role, metric, n);
+              } catch {
+                if (role === "compression" && metric === "expandedChars") {
+                  unknownExpansionCost = true;
+                  summary.incomplete = true;
+                  if (signals.compression.counts) delete signals.compression.counts.expandedChars;
+                } else {
+                  summary.incomplete = true;
+                }
+              }
+            }
+          }
+          if (unknownExpansionCost && signals.compression.counts) delete signals.compression.counts.expandedChars;
+          continue;
+        }
+      }
       if (!fs.existsSync(file)) continue;
       try {
-        for (const line of read(file, 1048576).split("\n")) {
-          if (!line) continue;
+        forEachJsonlLine(file, (line) => {
+          if (!line) return;
           try {
             const event = JSON.parse(line);
             const m = event.metrics;
             const age = now - Date.parse(event.at);
-            if (event.schema !== "craft.trace.v1" || m?.task_hash !== task2 || !(age >= 0 && age <= summary.windowDays * day)) continue;
+            if (event.schema !== "craft.trace.v1" || m?.task_hash !== task2 || !(age >= 0 && age <= summary.windowDays * day)) return;
             if (typeof event.eventId === "string") {
               const key = JSON.stringify([event.plugin, event.eventId]);
               const previous = seen.get(key);
               if (previous !== void 0) {
                 if (previous !== line) summary.incomplete = true;
-                continue;
+                return;
               }
               seen.set(key, line);
             }
@@ -102,7 +181,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
               if (event.plugin === "craft-context" && event.cmd === "hook-recall" && m.expansion_advice === true) {
                 add("compression", "advised", 1);
               }
-              if (event.plugin !== "craft-slim" || event.cmd !== "expand" || event.outcome !== "ok" || typeof event.eventId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(event.eventId) || !valid(m.expanded_chars) || m.expanded_chars === 0) continue;
+              if (event.plugin !== "craft-slim" || event.cmd !== "expand" || event.outcome !== "ok" || typeof event.eventId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(event.eventId) || !valid(m.expanded_chars) || m.expanded_chars === 0) return;
             }
             switch (event.plugin) {
               case "craft-context":
@@ -145,7 +224,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
           } catch {
             summary.incomplete = true;
           }
-        }
+        });
       } catch {
         summary.incomplete = true;
       }
@@ -156,7 +235,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
 }
 
 // ../craft-common/craft-common-base/src/trace.ts
-import { createHash as createHash2, randomUUID } from "node:crypto";
+import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";

@@ -1254,9 +1254,10 @@ function resolveProjectAnchor(cwd = process.cwd(), options = {}) {
 }
 
 // ../craft-common/craft-common-base/dist/task-signals.js
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash3, randomUUID } from "node:crypto";
 import fs5 from "node:fs";
 import path5 from "node:path";
+import { StringDecoder } from "node:string_decoder";
 var fields = {
   recall: ["displayed", "adoptions"],
   impact: ["callers", "truncated"],
@@ -1267,6 +1268,10 @@ var fields = {
 };
 var day = 864e5;
 var valid = (value) => Number.isSafeInteger(value) && value >= 0;
+var DAILY_SUMMARY_SCHEMA = "craft.trace.daily-summary.v1";
+var MAX_SUMMARY_BYTES = 262144;
+var MAX_STREAM_TRACE_BYTES = 32 * 1024 * 1024;
+var STREAM_CHUNK_BYTES = 65536;
 function read(file, limit) {
   if (!path5.isAbsolute(file))
     throw new Error("Absolute path required");
@@ -1274,6 +1279,171 @@ function read(file, limit) {
   if (!stat.isFile() || stat.size > limit)
     throw new Error("Unsupported file");
   return fs5.readFileSync(file, "utf8");
+}
+function forEachJsonlLine(file, onLine) {
+  if (!path5.isAbsolute(file))
+    throw new Error("Absolute path required");
+  const stat = fs5.lstatSync(file);
+  if (!stat.isFile() || stat.size > MAX_STREAM_TRACE_BYTES)
+    throw new Error("Unsupported file");
+  const fd = fs5.openSync(file, "r");
+  try {
+    const buf = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
+    const decoder = new StringDecoder("utf8");
+    let carry = "";
+    let offset = 0;
+    while (offset < stat.size) {
+      const toRead = Math.min(STREAM_CHUNK_BYTES, stat.size - offset);
+      const bytesRead = fs5.readSync(fd, buf, 0, toRead, offset);
+      if (bytesRead <= 0)
+        break;
+      offset += bytesRead;
+      const chunk = carry + decoder.write(buf.subarray(0, bytesRead));
+      const lines = chunk.split("\n");
+      carry = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line)
+          onLine(line);
+      }
+    }
+    carry += decoder.end();
+    if (carry)
+      onLine(carry);
+  } finally {
+    fs5.closeSync(fd);
+  }
+}
+function applyEventToBucket(bucket, event) {
+  const m = event.metrics ?? {};
+  const bump = (role, metric, n) => {
+    if (typeof n !== "number" || !valid(n))
+      return;
+    const map = bucket[role] ?? {};
+    const next = (map[metric] ?? 0) + n;
+    if (!valid(next)) {
+      bucket.incomplete = true;
+      return;
+    }
+    map[metric] = next;
+    bucket[role] = map;
+  };
+  switch (event.plugin) {
+    case "craft-context":
+      if (event.cmd === "hook-recall")
+        bump("recall", "displayed", m.displayed_count);
+      if (event.cmd === "use")
+        bump("recall", "adoptions", Number(m.adopted === true));
+      break;
+    case "craft-codebase":
+      if (event.cmd === "impact") {
+        bump("impact", "callers", m.callers);
+        bump("impact", "truncated", Number(m.truncated === true));
+      }
+      break;
+    case "craft-slim":
+      if (event.cmd === "expand") {
+        bump("compression", "expansions", 1);
+        if (!bucket.unknownExpansionCost) {
+          const map = bucket.compression;
+          const amount = m.expanded_chars;
+          if (typeof amount === "number" && valid(amount) && valid((map.expandedChars ?? 0) + amount)) {
+            bump("compression", "expandedChars", amount);
+          } else {
+            bucket.unknownExpansionCost = true;
+            delete map.expandedChars;
+          }
+        }
+      }
+      bump("compression", "rawChars", m.raw_chars);
+      bump("compression", "savedChars", m.saved_chars);
+      break;
+    case "craft-datasec":
+      bump("protection", "denials", Number(event.outcome === "denied"));
+      bump("protection", "stopRequests", Number(m.decision === "stop_requested"));
+      bump("protection", "redactions", Number(m.decision === "redacted"));
+      break;
+    case "craft-super-code":
+      if (event.cmd === "verify")
+        bump("verification", event.outcome === "ok" ? "passes" : "failures", 1);
+      break;
+  }
+}
+function updateDailySummary(dir, dayStr, jsonlPath, event, appendedBytes) {
+  const th = typeof event.metrics?.task_hash === "string" ? event.metrics.task_hash : "";
+  const summaryPath = path5.join(dir, `summary-${dayStr}.json`);
+  const jsonlStat = fs5.lstatSync(jsonlPath);
+  const invalidate = () => {
+    try {
+      fs5.rmSync(summaryPath, { force: true });
+    } catch {
+    }
+  };
+  let data;
+  if (fs5.existsSync(summaryPath)) {
+    try {
+      const parsed = JSON.parse(read(summaryPath, MAX_SUMMARY_BYTES));
+      if (parsed.schema === DAILY_SUMMARY_SCHEMA && parsed.day === dayStr && parsed.tasks && typeof parsed.tasks === "object" && jsonlStat.size === parsed.jsonlBytes + appendedBytes) {
+        data = parsed;
+      } else {
+        invalidate();
+        return;
+      }
+    } catch {
+      invalidate();
+      return;
+    }
+  } else {
+    if (jsonlStat.size !== appendedBytes)
+      return;
+    data = { schema: DAILY_SUMMARY_SCHEMA, day: dayStr, jsonlBytes: 0, tasks: {} };
+  }
+  const atMs = event.at ? Date.parse(event.at) : NaN;
+  if (Number.isFinite(atMs)) {
+    data.minAtMs = data.minAtMs === void 0 ? atMs : Math.min(data.minAtMs, atMs);
+    data.maxAtMs = data.maxAtMs === void 0 ? atMs : Math.max(data.maxAtMs, atMs);
+  }
+  if (th) {
+    const bucket = data.tasks[th] ?? {};
+    applyEventToBucket(bucket, event);
+    if (Object.keys(bucket).length > 0)
+      data.tasks[th] = bucket;
+  }
+  data.jsonlBytes = jsonlStat.size;
+  const serialized = JSON.stringify(data);
+  if (Buffer.byteLength(serialized) > MAX_SUMMARY_BYTES) {
+    invalidate();
+    return;
+  }
+  const tmp = `${summaryPath}.${randomUUID()}.tmp`;
+  try {
+    fs5.writeFileSync(tmp, serialized, { encoding: "utf8", flag: "wx", mode: 384 });
+    fs5.renameSync(tmp, summaryPath);
+  } catch {
+    try {
+      fs5.rmSync(tmp, { force: true });
+    } catch {
+    }
+  }
+}
+function tryReadDailySummary(dir, date, jsonlFile, task, now, windowMs) {
+  const summaryFile = path5.join(dir, `summary-${date}.json`);
+  if (!fs5.existsSync(summaryFile) || !fs5.existsSync(jsonlFile))
+    return null;
+  try {
+    const parsed = JSON.parse(read(summaryFile, MAX_SUMMARY_BYTES));
+    if (parsed.schema !== DAILY_SUMMARY_SCHEMA || parsed.day !== date || !parsed.tasks || typeof parsed.tasks !== "object")
+      return null;
+    const stat = fs5.lstatSync(jsonlFile);
+    if (!stat.isFile() || stat.size !== parsed.jsonlBytes)
+      return null;
+    if (parsed.minAtMs !== void 0 && parsed.maxAtMs !== void 0) {
+      if (now - parsed.maxAtMs < 0 || now - parsed.minAtMs > windowMs)
+        return null;
+    }
+    return parsed.tasks[task] ?? {};
+  } catch {
+    return null;
+  }
 }
 function replacement(file, role, task, now) {
   if (file === false)
@@ -1343,25 +1513,61 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
     for (let i = 0; i <= summary.windowDays; i++) {
       const date = new Date(now - i * day).toISOString().slice(0, 10);
       const file = path5.join(dir, (index ? "trace-" : "events-") + date + ".jsonl");
+      if (!recentExpansionsOnly) {
+        const fastBucket = tryReadDailySummary(dir, date, file, task, now, summary.windowDays * day);
+        if (fastBucket !== null) {
+          if (fastBucket.incomplete)
+            summary.incomplete = true;
+          if (fastBucket.unknownExpansionCost) {
+            unknownExpansionCost = true;
+            if (!Object.hasOwn(config, "compression"))
+              summary.incomplete = true;
+          }
+          for (const role of ["recall", "impact", "compression", "protection", "verification"]) {
+            const entries = fastBucket[role];
+            if (!entries)
+              continue;
+            for (const [metric, n] of Object.entries(entries)) {
+              if (role === "compression" && metric === "expandedChars" && unknownExpansionCost)
+                continue;
+              try {
+                add(role, metric, n);
+              } catch {
+                if (role === "compression" && metric === "expandedChars") {
+                  unknownExpansionCost = true;
+                  summary.incomplete = true;
+                  if (signals.compression.counts)
+                    delete signals.compression.counts.expandedChars;
+                } else {
+                  summary.incomplete = true;
+                }
+              }
+            }
+          }
+          if (unknownExpansionCost && signals.compression.counts)
+            delete signals.compression.counts.expandedChars;
+          continue;
+        }
+      }
       if (!fs5.existsSync(file))
         continue;
       try {
-        for (const line of read(file, 1048576).split("\n")) {
+        forEachJsonlLine(file, (line) => {
           if (!line)
-            continue;
+            return;
           try {
             const event = JSON.parse(line);
             const m = event.metrics;
             const age = now - Date.parse(event.at);
             if (event.schema !== "craft.trace.v1" || m?.task_hash !== task || !(age >= 0 && age <= summary.windowDays * day))
-              continue;
+              return;
             if (typeof event.eventId === "string") {
               const key = JSON.stringify([event.plugin, event.eventId]);
               const previous = seen.get(key);
               if (previous !== void 0) {
                 if (previous !== line)
                   summary.incomplete = true;
-                continue;
+                return;
               }
               seen.set(key, line);
             }
@@ -1370,7 +1576,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
                 add("compression", "advised", 1);
               }
               if (event.plugin !== "craft-slim" || event.cmd !== "expand" || event.outcome !== "ok" || typeof event.eventId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(event.eventId) || !valid(m.expanded_chars) || m.expanded_chars === 0)
-                continue;
+                return;
             }
             switch (event.plugin) {
               case "craft-context":
@@ -1416,7 +1622,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
           } catch {
             summary.incomplete = true;
           }
-        }
+        });
       } catch {
         summary.incomplete = true;
       }
@@ -1428,7 +1634,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash4, randomUUID } from "node:crypto";
+import { createHash as createHash4, randomUUID as randomUUID2 } from "node:crypto";
 import fs6 from "node:fs";
 import os3 from "node:os";
 import path6 from "node:path";
@@ -1477,10 +1683,11 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   let removed = 0;
   try {
     for (const name of fs6.readdirSync(dir)) {
-      const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
+      const m = /^(?:(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl|summary-(\d{4}-\d{2}-\d{2})\.json)$/u.exec(name);
       if (!m)
         continue;
-      const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
+      const dayStr = m[1] || m[2];
+      const fileMs = Date.parse(`${dayStr}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
         fs6.rmSync(path6.join(dir, name), { force: true });
         removed += 1;
@@ -1513,7 +1720,7 @@ function recordTrace(input, options = {}) {
   const now = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event = {
-    eventId: randomUUID(),
+    eventId: randomUUID2(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now.toISOString(),
     plugin: input.plugin,
@@ -1529,13 +1736,25 @@ function recordTrace(input, options = {}) {
   const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
   const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
   const line = JSON.stringify(event);
+  const appendedBytes = Buffer.byteLength(`${line}
+`, "utf8");
   const primaryWritten = appendJsonl(primaryDir, `events-${day2}.jsonl`, line, retentionDays, now.getTime());
-  if (primaryWritten)
+  if (primaryWritten) {
+    try {
+      updateDailySummary(primaryDir, day2, primaryWritten, event, appendedBytes);
+    } catch {
+    }
     return { written: true, path: primaryWritten, event };
+  }
   if (fallbackDir) {
     const fallbackWritten = appendJsonl(fallbackDir, `trace-${day2}.jsonl`, line, retentionDays, now.getTime());
-    if (fallbackWritten)
+    if (fallbackWritten) {
+      try {
+        updateDailySummary(fallbackDir, day2, fallbackWritten, event, appendedBytes);
+      } catch {
+      }
       return { written: true, path: fallbackWritten, event };
+    }
   }
   return { written: false, path: null, event };
 }

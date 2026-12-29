@@ -44,6 +44,9 @@ if (!hasWorkflow) {
       }
     } catch { needCore = true; }
   }
+  if (!needCore && (typeof input?.context_usage_pct === "number" || input?.transcript_path || (counts.turns || 0) >= 5)) {
+    needCore = true;
+  }
   if (!needCore && (input?.cwd || input?.workspacePaths?.length) && fs.existsSync(path.join(root, ".git"))) {
     const st = spawnSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8", timeout: 3000, windowsHide: true });
     if (st.status !== 0 || String(st.stdout || "").trim()) needCore = true;

@@ -1948,16 +1948,141 @@ function loadCraftConfig(repoRoot) {
 }
 
 // ../craft-common/craft-common-base/dist/task-signals.js
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash5, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path2 from "node:path";
+import { StringDecoder } from "node:string_decoder";
+var valid = (value) => Number.isSafeInteger(value) && value >= 0;
+var DAILY_SUMMARY_SCHEMA = "craft.trace.daily-summary.v1";
+var MAX_SUMMARY_BYTES = 262144;
+var MAX_STREAM_TRACE_BYTES = 32 * 1024 * 1024;
+function read(file, limit) {
+  if (!path2.isAbsolute(file))
+    throw new Error("Absolute path required");
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.size > limit)
+    throw new Error("Unsupported file");
+  return fs.readFileSync(file, "utf8");
+}
+function applyEventToBucket(bucket, event) {
+  const m = event.metrics ?? {};
+  const bump = (role, metric, n) => {
+    if (typeof n !== "number" || !valid(n))
+      return;
+    const map = bucket[role] ?? {};
+    const next = (map[metric] ?? 0) + n;
+    if (!valid(next)) {
+      bucket.incomplete = true;
+      return;
+    }
+    map[metric] = next;
+    bucket[role] = map;
+  };
+  switch (event.plugin) {
+    case "craft-context":
+      if (event.cmd === "hook-recall")
+        bump("recall", "displayed", m.displayed_count);
+      if (event.cmd === "use")
+        bump("recall", "adoptions", Number(m.adopted === true));
+      break;
+    case "craft-codebase":
+      if (event.cmd === "impact") {
+        bump("impact", "callers", m.callers);
+        bump("impact", "truncated", Number(m.truncated === true));
+      }
+      break;
+    case "craft-slim":
+      if (event.cmd === "expand") {
+        bump("compression", "expansions", 1);
+        if (!bucket.unknownExpansionCost) {
+          const map = bucket.compression;
+          const amount = m.expanded_chars;
+          if (typeof amount === "number" && valid(amount) && valid((map.expandedChars ?? 0) + amount)) {
+            bump("compression", "expandedChars", amount);
+          } else {
+            bucket.unknownExpansionCost = true;
+            delete map.expandedChars;
+          }
+        }
+      }
+      bump("compression", "rawChars", m.raw_chars);
+      bump("compression", "savedChars", m.saved_chars);
+      break;
+    case "craft-datasec":
+      bump("protection", "denials", Number(event.outcome === "denied"));
+      bump("protection", "stopRequests", Number(m.decision === "stop_requested"));
+      bump("protection", "redactions", Number(m.decision === "redacted"));
+      break;
+    case "craft-super-code":
+      if (event.cmd === "verify")
+        bump("verification", event.outcome === "ok" ? "passes" : "failures", 1);
+      break;
+  }
+}
+function updateDailySummary(dir, dayStr, jsonlPath, event, appendedBytes) {
+  const th = typeof event.metrics?.task_hash === "string" ? event.metrics.task_hash : "";
+  const summaryPath = path2.join(dir, `summary-${dayStr}.json`);
+  const jsonlStat = fs.lstatSync(jsonlPath);
+  const invalidate = () => {
+    try {
+      fs.rmSync(summaryPath, { force: true });
+    } catch {
+    }
+  };
+  let data;
+  if (fs.existsSync(summaryPath)) {
+    try {
+      const parsed2 = JSON.parse(read(summaryPath, MAX_SUMMARY_BYTES));
+      if (parsed2.schema === DAILY_SUMMARY_SCHEMA && parsed2.day === dayStr && parsed2.tasks && typeof parsed2.tasks === "object" && jsonlStat.size === parsed2.jsonlBytes + appendedBytes) {
+        data = parsed2;
+      } else {
+        invalidate();
+        return;
+      }
+    } catch {
+      invalidate();
+      return;
+    }
+  } else {
+    if (jsonlStat.size !== appendedBytes)
+      return;
+    data = { schema: DAILY_SUMMARY_SCHEMA, day: dayStr, jsonlBytes: 0, tasks: {} };
+  }
+  const atMs = event.at ? Date.parse(event.at) : NaN;
+  if (Number.isFinite(atMs)) {
+    data.minAtMs = data.minAtMs === void 0 ? atMs : Math.min(data.minAtMs, atMs);
+    data.maxAtMs = data.maxAtMs === void 0 ? atMs : Math.max(data.maxAtMs, atMs);
+  }
+  if (th) {
+    const bucket = data.tasks[th] ?? {};
+    applyEventToBucket(bucket, event);
+    if (Object.keys(bucket).length > 0)
+      data.tasks[th] = bucket;
+  }
+  data.jsonlBytes = jsonlStat.size;
+  const serialized = JSON.stringify(data);
+  if (Buffer.byteLength(serialized) > MAX_SUMMARY_BYTES) {
+    invalidate();
+    return;
+  }
+  const tmp = `${summaryPath}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, serialized, { encoding: "utf8", flag: "wx", mode: 384 });
+    fs.renameSync(tmp, summaryPath);
+  } catch {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+    }
+  }
+}
 function taskHash(root, taskId, group) {
   const scope = group?.trim() ? ["group", group, taskId] : [path2.resolve(root), taskId];
   return createHash5("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash6, randomUUID } from "node:crypto";
+import { createHash as createHash6, randomUUID as randomUUID2 } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path3 from "node:path";
@@ -1997,10 +2122,11 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   let removed = 0;
   try {
     for (const name of fs2.readdirSync(dir)) {
-      const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
+      const m = /^(?:(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl|summary-(\d{4}-\d{2}-\d{2})\.json)$/u.exec(name);
       if (!m)
         continue;
-      const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
+      const dayStr = m[1] || m[2];
+      const fileMs = Date.parse(`${dayStr}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
         fs2.rmSync(path3.join(dir, name), { force: true });
         removed += 1;
@@ -2033,7 +2159,7 @@ function recordTrace(input, options = {}) {
   const now = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event = {
-    eventId: randomUUID(),
+    eventId: randomUUID2(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now.toISOString(),
     plugin: input.plugin,
@@ -2049,13 +2175,25 @@ function recordTrace(input, options = {}) {
   const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
   const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
   const line = JSON.stringify(event);
+  const appendedBytes = Buffer.byteLength(`${line}
+`, "utf8");
   const primaryWritten = appendJsonl(primaryDir, `events-${day}.jsonl`, line, retentionDays, now.getTime());
-  if (primaryWritten)
+  if (primaryWritten) {
+    try {
+      updateDailySummary(primaryDir, day, primaryWritten, event, appendedBytes);
+    } catch {
+    }
     return { written: true, path: primaryWritten, event };
+  }
   if (fallbackDir) {
     const fallbackWritten = appendJsonl(fallbackDir, `trace-${day}.jsonl`, line, retentionDays, now.getTime());
-    if (fallbackWritten)
+    if (fallbackWritten) {
+      try {
+        updateDailySummary(fallbackDir, day, fallbackWritten, event, appendedBytes);
+      } catch {
+      }
       return { written: true, path: fallbackWritten, event };
+    }
   }
   return { written: false, path: null, event };
 }
@@ -2168,7 +2306,7 @@ function wrapUntrustedDocument(blocks, maxTotalChars = 2e4) {
 }
 
 // ../craft-common/craft-common-store-local/dist/paths.js
-import { createHash as createHash7, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash7, randomUUID as randomUUID3 } from "node:crypto";
 import { chmod, mkdir, open, rename, unlink } from "node:fs/promises";
 import { appendFileSync, closeSync as closeSync2, constants as constants2, existsSync as existsSync5, fstatSync as fstatSync2, fsyncSync, linkSync, lstatSync as lstatSync2, mkdirSync, openSync as openSync2, readFileSync as readFileSync3, realpathSync as realpathSync3, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
@@ -2369,7 +2507,7 @@ function ensureProjectStorageDirectory(paths, projectRoot) {
   }
   const mappingPath = join5(directory, "project.json");
   const mapping = { schema_version: 1, ...identity };
-  const temporary = `${mappingPath}.${process.pid}.${randomUUID2()}.tmp`;
+  const temporary = `${mappingPath}.${process.pid}.${randomUUID3()}.tmp`;
   if (!existsSync5(mappingPath)) {
     const handle = openSync2(temporary, "wx", 384);
     try {
@@ -2418,7 +2556,7 @@ async function ensureLayout(paths = craftPaths()) {
 
 // ../craft-common/craft-common-store-local/dist/store.js
 import { closeSync as closeSync4, constants as constants4, existsSync as existsSync10, fstatSync as fstatSync4, fsyncSync as fsyncSync3, lstatSync as lstatSync7, mkdirSync as mkdirSync7, openSync as openSync4, readFileSync as readFileSync6, readdirSync as readdirSync2, realpathSync as realpathSync4, renameSync as renameSync2, statSync as statSync2, unlinkSync as unlinkSync4, writeFileSync as writeFileSync4 } from "node:fs";
-import { createHash as createHash12, randomUUID as randomUUID5 } from "node:crypto";
+import { createHash as createHash12, randomUUID as randomUUID6 } from "node:crypto";
 import { backup, DatabaseSync as DatabaseSync4 } from "node:sqlite";
 import { performance as performance2 } from "node:perf_hooks";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -2625,7 +2763,7 @@ function backupDatabase(source, backupsDir) {
 }
 
 // ../craft-common/craft-common-store-local/dist/content-store.js
-import { createHash as createHash8, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash8, randomUUID as randomUUID4 } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { existsSync as existsSync7, linkSync as linkSync2, lstatSync as lstatSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync4, readdirSync, renameSync, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname as dirname3, isAbsolute as isAbsolute3, join as join7, relative as relative2, resolve as resolve4, sep as sep2 } from "node:path";
@@ -2818,7 +2956,7 @@ var MarkdownContentStore = class {
         throw error;
     }
     const raw = this.serialize(this.manifest(input, digest2), input.body);
-    const temporary = `${path10}.${randomUUID3()}.tmp`;
+    const temporary = `${path10}.${randomUUID4()}.tmp`;
     writeFileSync2(temporary, raw, { encoding: "utf8", mode: 384, flag: "wx" });
     try {
       try {
@@ -2852,7 +2990,7 @@ var MarkdownContentStore = class {
     if (!lstatSync3(dirname3(target)).isDirectory())
       throw new Error("Content migration destination directory must be regular");
     const raw = readFileSync4(ref3.path);
-    const temporary = `${target}.${randomUUID3()}.tmp`;
+    const temporary = `${target}.${randomUUID4()}.tmp`;
     writeFileSync2(temporary, raw, { mode: 384, flag: "wx" });
     try {
       try {
@@ -3152,7 +3290,7 @@ ${body}`;
 };
 
 // ../craft-common/craft-common-store-local/dist/record-files.js
-import { createHash as createHash9, randomUUID as randomUUID4 } from "node:crypto";
+import { createHash as createHash9, randomUUID as randomUUID5 } from "node:crypto";
 import { closeSync as closeSync3, constants as constants3, fstatSync as fstatSync3, fsyncSync as fsyncSync2, linkSync as linkSync3, lstatSync as lstatSync4, mkdirSync as mkdirSync4, openSync as openSync3, readFileSync as readFileSync5, readSync as readSync2, unlinkSync as unlinkSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname4, isAbsolute as isAbsolute4, join as join8, relative as relative3, resolve as resolve5, sep as sep3 } from "node:path";
 var STRING_FIELDS = /* @__PURE__ */ new Set([
@@ -3372,7 +3510,7 @@ var RecordFileStore = class {
   publish(path10, content, cold = false) {
     const target = join8(this.root, path10);
     this.regularDirectory(dirname4(target), true);
-    const temporary = `${target}.${randomUUID4()}.tmp`, fd = openSync3(temporary, "wx", 384);
+    const temporary = `${target}.${randomUUID5()}.tmp`, fd = openSync3(temporary, "wx", 384);
     try {
       try {
         writeFileSync3(fd, content);
@@ -4141,12 +4279,12 @@ var CodebaseShardStore = class {
     const database = this.database(id, true);
     database.exec("BEGIN IMMEDIATE");
     try {
-      const read = database.prepare("SELECT kind,id,version,payload_json,created_at,updated_at FROM records WHERE kind=? AND id=? AND version=?");
+      const read2 = database.prepare("SELECT kind,id,version,payload_json,created_at,updated_at FROM records WHERE kind=? AND id=? AND version=?");
       const insert = database.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)");
       for (const row of rows) {
         if (!CODEBASE_GRAPH_KINDS.has(row.kind) || row.id !== id)
           throw new Error("Codebase migration record has a different owner");
-        const current = read.get(row.kind, row.id, row.version);
+        const current = read2.get(row.kind, row.id, row.version);
         if (current) {
           if (JSON.stringify(this.logicalRow(current)) !== JSON.stringify(this.logicalRow(row)))
             throw new Error("Codebase migration record conflicts with shard");
@@ -4936,7 +5074,7 @@ var CraftStore = class {
         throw new Error(`${domain} migration backup identity conflict`);
       return;
     }
-    const temporary = `${target}.${process.pid}.${randomUUID5()}.tmp`;
+    const temporary = `${target}.${process.pid}.${randomUUID6()}.tmp`;
     try {
       fileOps.write(temporary, content, { flag: "wx", mode: 384 });
       fileOps.rename(temporary, target);
@@ -5386,17 +5524,17 @@ var CraftStore = class {
   }
   readProjectTraceSnapshot(operation) {
     const sources = [...new Set([this.#projectAliasSource, this.projectLifecycleSource()].filter((source) => source !== null))];
-    const read = (index) => {
+    const read2 = (index) => {
       const source = sources[index];
       if (!source)
         return this.readSnapshot(operation);
       if (!source.readSnapshot)
         throw new Error("Partial Trace scans require snapshot-capable project authorities");
-      return source.readSnapshot(() => read(index + 1));
+      return source.readSnapshot(() => read2(index + 1));
     };
-    return read(0);
+    return read2(0);
   }
-  scanProjectTraceStores(read) {
+  scanProjectTraceStores(read2) {
     if (!this.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='trace_project_owners'").get())
       return { values: [], omitted: [], omittedCount: 0 };
     const statement = this.database.prepare("SELECT MIN(trace_id) trace_id,project_id,root FROM trace_project_owners WHERE ? IS NULL OR root > ? OR (root = ? AND project_id > ?) GROUP BY root,project_id ORDER BY root,project_id LIMIT 256");
@@ -5405,7 +5543,7 @@ var CraftStore = class {
     const scanGroup = (group2) => {
       try {
         const shards = new Set(group2.map((owner) => this.traceStore(owner.trace_id)));
-        values.push(read(shards.values().next().value));
+        values.push(read2(shards.values().next().value));
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const projectIds = group2.map((owner) => owner.project_id);
@@ -5729,11 +5867,11 @@ var CraftStore = class {
     const roots = this.projectRoots(scopeId);
     if (roots.length !== 1)
       throw new Error("Interaction authority project unavailable");
-    const token = randomUUID5(), db = new DatabaseSync4(file);
+    const token = randomUUID6(), db = new DatabaseSync4(file);
     try {
       db.exec("PRAGMA busy_timeout=0; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS authority (id INTEGER PRIMARY KEY CHECK(id=1), registration TEXT NOT NULL, revision TEXT NOT NULL, generation TEXT NOT NULL, pending INTEGER NOT NULL, phase TEXT NOT NULL)");
       db.exec("BEGIN IMMEDIATE");
-      db.prepare("INSERT INTO authority(id,registration,revision,generation,pending,phase) VALUES(1,?,?,?,1,'bootstrap') ON CONFLICT(id) DO UPDATE SET registration=excluded.registration,revision=excluded.revision,generation=excluded.generation,pending=1,phase='bootstrap'").run(token, randomUUID5(), randomUUID5());
+      db.prepare("INSERT INTO authority(id,registration,revision,generation,pending,phase) VALUES(1,?,?,?,1,'bootstrap') ON CONFLICT(id) DO UPDATE SET registration=excluded.registration,revision=excluded.revision,generation=excluded.generation,pending=1,phase='bootstrap'").run(token, randomUUID6(), randomUUID6());
       db.exec("COMMIT");
       this.create("interaction_authority_registration", id, { scope: { kind: "project", id: scopeId }, token, root: roots[0] });
       db.exec("BEGIN IMMEDIATE");
@@ -5873,8 +6011,8 @@ var CraftStore = class {
         throw new Error("Interaction authority pending state changed");
       if (this.find("interaction_authority_receipt", revision, void 0, false))
         throw new Error("Committed authority mutation must use receipt recovery");
-      const next = randomUUID5();
-      db.prepare("UPDATE authority SET revision=?,generation=?,pending=0,phase='stable' WHERE id=1 AND registration=? AND revision=? AND pending=1").run(next, randomUUID5(), registration.token, revision);
+      const next = randomUUID6();
+      db.prepare("UPDATE authority SET revision=?,generation=?,pending=0,phase='stable' WHERE id=1 AND registration=? AND revision=? AND pending=1").run(next, randomUUID6(), registration.token, revision);
       db.exec("COMMIT");
       return { status: "resolved", authorization: "caller_declared_current_state", previous_revision: revision, content_stored: false };
     } catch (error) {
@@ -6006,7 +6144,7 @@ var CraftStore = class {
       throw new Error("Interaction authority unavailable");
     const lifecycle = this.acquireLearningLifecycle(scope.id);
     const db = new DatabaseSync4(file);
-    const token = randomUUID5();
+    const token = randomUUID6();
     try {
       db.exec("PRAGMA busy_timeout=0; PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
       const row = db.prepare("SELECT pending FROM authority WHERE id=1").get();
@@ -6027,7 +6165,7 @@ var CraftStore = class {
       if (!forceInvalidate && (equivalentAlias || equivalentIdentity))
         db.prepare("UPDATE authority SET revision=?,pending=1,phase='mutation' WHERE id=1").run(token);
       else
-        db.prepare("UPDATE authority SET revision=?,generation=?,pending=1,phase='mutation' WHERE id=1").run(token, randomUUID5());
+        db.prepare("UPDATE authority SET revision=?,generation=?,pending=1,phase='mutation' WHERE id=1").run(token, randomUUID6());
       db.exec("COMMIT");
       this.#learningMutationDepth++;
       try {
@@ -8257,7 +8395,7 @@ var CraftStore = class {
         if (JSON.stringify(this.memoryScope(kind, { ...clean, id })) !== JSON.stringify(scope))
           throw new Error("Memory record cannot change storage scope");
         const target = this.memoryDatabase(scope, domain).database;
-        const recordId = `${id}:revision:${randomUUID5()}`;
+        const recordId = `${id}:revision:${randomUUID6()}`;
         this.transactionOn(target, () => {
           const exists = target.prepare("SELECT 1 present FROM records WHERE kind=? AND id=? AND version=?").get(kind, pointer.recordId ?? id, version2);
           if (!exists)
@@ -8776,7 +8914,7 @@ var CraftStore = class {
     if (migrationRootStat.isSymbolicLink() || !migrationRootStat.isDirectory()) {
       throw new Error("Storage migration backup path must use regular directories");
     }
-    const backupDirectory = join11(migrationRoot, `${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/gu, "-")}-${randomUUID5()}`);
+    const backupDirectory = join11(migrationRoot, `${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/gu, "-")}-${randomUUID6()}`);
     mkdirSync7(backupDirectory, { mode: 448 });
     const sources = /* @__PURE__ */ new Map();
     for (const move of moves) {
@@ -9021,7 +9159,7 @@ var CraftStore = class {
 };
 
 // ../craft-common/craft-common-log/dist/telemetry.js
-import { createHash as createHash13, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash13, randomUUID as randomUUID7 } from "node:crypto";
 var SAFE_KEY = /^(?:reason_code|database_(?:role|phase)|busy_timeout_ms|waited_ms|retryable|(?:[a-z][a-z0-9_]*_)?(?:id|digest|count|bytes|duration_ms|status|stage|provider|model|unit|cost_usd|input_tokens|output_tokens|name))$/u;
 var SECRET2 = /(?:api[_-]?key|authorization|cookie|password|secret|token)\s*[:=]/iu;
 function required(value, field) {
@@ -9077,7 +9215,7 @@ function telemetryEvent(input) {
     throw new Error("occurred_at must be an ISO timestamp");
   return {
     schema: "craft.telemetry.v1",
-    event_id: required(input.event_id ?? `evt_${randomUUID6()}`, "event_id"),
+    event_id: required(input.event_id ?? `evt_${randomUUID7()}`, "event_id"),
     signal: input.signal,
     capability_id: required(input.capability_id, "capability_id"),
     operation: required(input.operation, "operation"),
@@ -9132,11 +9270,11 @@ import { verify as verifySignature2 } from "node:crypto";
 import { verify as verifySignature } from "node:crypto";
 
 // ../craft-common/craft-common-log/dist/cost-ledger.js
-import { randomUUID as randomUUID7 } from "node:crypto";
+import { randomUUID as randomUUID8 } from "node:crypto";
 
 // ../craft-common/craft-common-log/dist/operation.js
 import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
-import { randomUUID as randomUUID8 } from "node:crypto";
+import { randomUUID as randomUUID9 } from "node:crypto";
 var contextKey = /* @__PURE__ */ Symbol.for("craft.operation.context");
 var processState2 = globalThis;
 var context = processState2[contextKey] ??= new AsyncLocalStorage2();
@@ -9218,7 +9356,7 @@ function currentOperation(store) {
 }
 function observeOperation(store, component, operation, input, run, options = {}) {
   const parent = currentOperation(store);
-  const spanId = `span_${randomUUID8()}`, traceId = options.traceId ?? parent?.traceId ?? `sdk_${randomUUID8()}`;
+  const spanId = `span_${randomUUID9()}`, traceId = options.traceId ?? parent?.traceId ?? `sdk_${randomUUID9()}`;
   const active = {
     store,
     traceId,
@@ -12949,7 +13087,7 @@ import { lstatSync as lstatSync10, readFileSync as readFileSync9 } from "node:fs
 import { isAbsolute as isAbsolute9, relative as relative8, resolve as resolve11 } from "node:path";
 
 // craft-codebase/project-graph-store.ts
-import { createHash as createHash20, randomUUID as randomUUID9 } from "node:crypto";
+import { createHash as createHash20, randomUUID as randomUUID10 } from "node:crypto";
 import { closeSync as closeSync6, existsSync as existsSync14, fsyncSync as fsyncSync4, linkSync as linkSync4, lstatSync as lstatSync9, mkdirSync as mkdirSync10, openSync as openSync6, readFileSync as readFileSync8, unlinkSync as unlinkSync5, writeFileSync as writeFileSync7 } from "node:fs";
 import { join as join17 } from "node:path";
 var GRAPH_RECORD_ID = /^codebase_(?:shard|edge_route)_[A-Za-z0-9_-]{1,128}$/u;
@@ -12977,7 +13115,7 @@ var ProjectGraphStore = class {
       if (stableDigest(this.read(id)) !== stableDigest(record2)) throw new Error("Project Codebase graph record integrity failure");
       return false;
     }
-    const temporary = `${path10}.${process.pid}.${randomUUID9()}.tmp`;
+    const temporary = `${path10}.${process.pid}.${randomUUID10()}.tmp`;
     const fd = openSync6(temporary, "wx", 384);
     try {
       try {

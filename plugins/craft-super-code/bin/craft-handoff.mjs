@@ -959,7 +959,7 @@ function observe(root, task) {
   task.lastCommitAt = git(wt, "log", "-1", "--format=%cI");
   task.dirtyCount = git(wt, "status", "--porcelain", "--untracked-files=all", "-z").split("\0").filter(Boolean).length;
   const tmp = resolveRuntimeTmpDir(wt);
-  const read2 = (name) => {
+  const read3 = (name) => {
     try {
       const file = name + ".json";
       const runtime = path6.join(tmp, file);
@@ -974,15 +974,15 @@ function observe(root, task) {
       return {};
     }
   };
-  const gate = read2("task-gate");
+  const gate = read3("task-gate");
   if (gate.taskId && gate.branch === task.branch) {
     task.gateId = text(gate.taskId);
     task.delivery = text(gate.deliveryStatus);
-    const state = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/u.test(gate.taskId) ? read2(`tasks/${gate.taskId}/state`) : {};
+    const state = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/u.test(gate.taskId) ? read3(`tasks/${gate.taskId}/state`) : {};
     if (!task.progress) task.progress = text(state.planSummary);
     if (!task.next && Array.isArray(state.acceptanceItems)) task.next = text(state.acceptanceItems.join(", "));
-    const verify = read2("verify-last");
-    const review = read2("review-last");
+    const verify = read3("verify-last");
+    const review = read3("review-last");
     if (verify.taskId === gate.taskId && verify.planHash === gate.planHash) {
       task.verification = verify.ok === true ? "pass" : "fail";
       task.verifiedAt = text(verify.at);
@@ -1231,16 +1231,141 @@ import { parseArgs } from "node:util";
 import { execFileSync as execFileSync2 } from "node:child_process";
 
 // ../craft-common/craft-common-base/dist/task-signals.js
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash5, randomUUID as randomUUID3 } from "node:crypto";
 import fs8 from "node:fs";
 import path8 from "node:path";
+import { StringDecoder } from "node:string_decoder";
+var valid = (value) => Number.isSafeInteger(value) && value >= 0;
+var DAILY_SUMMARY_SCHEMA = "craft.trace.daily-summary.v1";
+var MAX_SUMMARY_BYTES = 262144;
+var MAX_STREAM_TRACE_BYTES = 32 * 1024 * 1024;
+function read(file, limit) {
+  if (!path8.isAbsolute(file))
+    throw new Error("Absolute path required");
+  const stat3 = fs8.lstatSync(file);
+  if (!stat3.isFile() || stat3.size > limit)
+    throw new Error("Unsupported file");
+  return fs8.readFileSync(file, "utf8");
+}
+function applyEventToBucket(bucket, event2) {
+  const m = event2.metrics ?? {};
+  const bump = (role, metric, n) => {
+    if (typeof n !== "number" || !valid(n))
+      return;
+    const map = bucket[role] ?? {};
+    const next = (map[metric] ?? 0) + n;
+    if (!valid(next)) {
+      bucket.incomplete = true;
+      return;
+    }
+    map[metric] = next;
+    bucket[role] = map;
+  };
+  switch (event2.plugin) {
+    case "craft-context":
+      if (event2.cmd === "hook-recall")
+        bump("recall", "displayed", m.displayed_count);
+      if (event2.cmd === "use")
+        bump("recall", "adoptions", Number(m.adopted === true));
+      break;
+    case "craft-codebase":
+      if (event2.cmd === "impact") {
+        bump("impact", "callers", m.callers);
+        bump("impact", "truncated", Number(m.truncated === true));
+      }
+      break;
+    case "craft-slim":
+      if (event2.cmd === "expand") {
+        bump("compression", "expansions", 1);
+        if (!bucket.unknownExpansionCost) {
+          const map = bucket.compression;
+          const amount = m.expanded_chars;
+          if (typeof amount === "number" && valid(amount) && valid((map.expandedChars ?? 0) + amount)) {
+            bump("compression", "expandedChars", amount);
+          } else {
+            bucket.unknownExpansionCost = true;
+            delete map.expandedChars;
+          }
+        }
+      }
+      bump("compression", "rawChars", m.raw_chars);
+      bump("compression", "savedChars", m.saved_chars);
+      break;
+    case "craft-datasec":
+      bump("protection", "denials", Number(event2.outcome === "denied"));
+      bump("protection", "stopRequests", Number(m.decision === "stop_requested"));
+      bump("protection", "redactions", Number(m.decision === "redacted"));
+      break;
+    case "craft-super-code":
+      if (event2.cmd === "verify")
+        bump("verification", event2.outcome === "ok" ? "passes" : "failures", 1);
+      break;
+  }
+}
+function updateDailySummary(dir, dayStr, jsonlPath, event2, appendedBytes) {
+  const th = typeof event2.metrics?.task_hash === "string" ? event2.metrics.task_hash : "";
+  const summaryPath = path8.join(dir, `summary-${dayStr}.json`);
+  const jsonlStat = fs8.lstatSync(jsonlPath);
+  const invalidate = () => {
+    try {
+      fs8.rmSync(summaryPath, { force: true });
+    } catch {
+    }
+  };
+  let data;
+  if (fs8.existsSync(summaryPath)) {
+    try {
+      const parsed = JSON.parse(read(summaryPath, MAX_SUMMARY_BYTES));
+      if (parsed.schema === DAILY_SUMMARY_SCHEMA && parsed.day === dayStr && parsed.tasks && typeof parsed.tasks === "object" && jsonlStat.size === parsed.jsonlBytes + appendedBytes) {
+        data = parsed;
+      } else {
+        invalidate();
+        return;
+      }
+    } catch {
+      invalidate();
+      return;
+    }
+  } else {
+    if (jsonlStat.size !== appendedBytes)
+      return;
+    data = { schema: DAILY_SUMMARY_SCHEMA, day: dayStr, jsonlBytes: 0, tasks: {} };
+  }
+  const atMs = event2.at ? Date.parse(event2.at) : NaN;
+  if (Number.isFinite(atMs)) {
+    data.minAtMs = data.minAtMs === void 0 ? atMs : Math.min(data.minAtMs, atMs);
+    data.maxAtMs = data.maxAtMs === void 0 ? atMs : Math.max(data.maxAtMs, atMs);
+  }
+  if (th) {
+    const bucket = data.tasks[th] ?? {};
+    applyEventToBucket(bucket, event2);
+    if (Object.keys(bucket).length > 0)
+      data.tasks[th] = bucket;
+  }
+  data.jsonlBytes = jsonlStat.size;
+  const serialized = JSON.stringify(data);
+  if (Buffer.byteLength(serialized) > MAX_SUMMARY_BYTES) {
+    invalidate();
+    return;
+  }
+  const tmp = `${summaryPath}.${randomUUID3()}.tmp`;
+  try {
+    fs8.writeFileSync(tmp, serialized, { encoding: "utf8", flag: "wx", mode: 384 });
+    fs8.renameSync(tmp, summaryPath);
+  } catch {
+    try {
+      fs8.rmSync(tmp, { force: true });
+    } catch {
+    }
+  }
+}
 function taskHash(root, taskId, group) {
   const scope = group?.trim() ? ["group", group, taskId] : [path8.resolve(root), taskId];
   return createHash5("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash6, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash6, randomUUID as randomUUID4 } from "node:crypto";
 import fs9 from "node:fs";
 import os4 from "node:os";
 import path9 from "node:path";
@@ -1280,10 +1405,11 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   let removed = 0;
   try {
     for (const name of fs9.readdirSync(dir)) {
-      const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
+      const m = /^(?:(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl|summary-(\d{4}-\d{2}-\d{2})\.json)$/u.exec(name);
       if (!m)
         continue;
-      const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
+      const dayStr = m[1] || m[2];
+      const fileMs = Date.parse(`${dayStr}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
         fs9.rmSync(path9.join(dir, name), { force: true });
         removed += 1;
@@ -1316,7 +1442,7 @@ function recordTrace(input, options = {}) {
   const now2 = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event2 = {
-    eventId: randomUUID3(),
+    eventId: randomUUID4(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now2.toISOString(),
     plugin: input.plugin,
@@ -1332,13 +1458,25 @@ function recordTrace(input, options = {}) {
   const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
   const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
   const line = JSON.stringify(event2);
+  const appendedBytes = Buffer.byteLength(`${line}
+`, "utf8");
   const primaryWritten = appendJsonl(primaryDir, `events-${day}.jsonl`, line, retentionDays, now2.getTime());
-  if (primaryWritten)
+  if (primaryWritten) {
+    try {
+      updateDailySummary(primaryDir, day, primaryWritten, event2, appendedBytes);
+    } catch {
+    }
     return { written: true, path: primaryWritten, event: event2 };
+  }
   if (fallbackDir) {
     const fallbackWritten = appendJsonl(fallbackDir, `trace-${day}.jsonl`, line, retentionDays, now2.getTime());
-    if (fallbackWritten)
+    if (fallbackWritten) {
+      try {
+        updateDailySummary(fallbackDir, day, fallbackWritten, event2, appendedBytes);
+      } catch {
+      }
       return { written: true, path: fallbackWritten, event: event2 };
+    }
   }
   return { written: false, path: null, event: event2 };
 }
@@ -2041,13 +2179,13 @@ function normalizeTokens(record) {
   const {
     input_tokens: input,
     output_tokens: output,
-    cache_read_tokens: read2,
+    cache_read_tokens: read3,
     cache_write_tokens: write,
     reasoning_tokens: reasoning
   } = rawTokens(record.usage);
   const separateCache = record.host === "claude";
-  const totalInput = separateCache ? sum(input, read2, write) : input;
-  const cached = write === null ? read2 : sum(read2, write);
+  const totalInput = separateCache ? sum(input, read3, write) : input;
+  const cached = write === null ? read3 : sum(read3, write);
   const uncached = separateCache ? input : input === null || cached === null ? null : count(input - cached);
   const visibleOnly = record.outputKind === "visible";
   const totalOutput = visibleOnly ? sum(output, reasoning) : output;
@@ -2055,7 +2193,7 @@ function normalizeTokens(record) {
   return {
     total_input_tokens: totalInput,
     uncached_input_tokens: uncached,
-    cache_read_tokens: read2,
+    cache_read_tokens: read3,
     cache_write_tokens: write,
     total_output_tokens: totalOutput,
     reasoning_tokens: reasoning,
@@ -2103,14 +2241,14 @@ function load2(root, taskId, fp) {
   const binding = hash([task.taskId, task.planHash, task.planVersion, fp.branch, fp.headSha, fp.scope, fp.digest]);
   const existing = fs19.existsSync(file) ? JSON.parse(fs19.readFileSync(file, "utf8")) : {};
   const data = existing.binding === binding ? existing : { binding };
-  const read2 = (kind) => {
+  const read3 = (kind) => {
     const receipt = readTaskEvidence(root, kind, state);
     if (kind === "verify" && fp.scope === "commit" && receipt?.cleanHead !== fp.headSha) return null;
     return receipt?.diffHash === fp.digest && !receipt.mutatedDuringRun ? receipt : null;
   };
-  const verify = read2("verify");
-  const review = read2("review");
-  const evidence = hash([verify, review, read2("coverage"), data.rows, data.author]);
+  const verify = read3("verify");
+  const review = read3("review");
+  const evidence = hash([verify, review, read3("coverage"), data.rows, data.author]);
   return { items, file, data, verify, review, evidence, managed: task.lifecycle };
 }
 function testMentioned(root, commands, test) {
@@ -2431,7 +2569,7 @@ function lifecyclePlan(checks, files) {
     conditional: stage === "learn" || stage === "retro" && !high
   }));
 }
-function read(root, file) {
+function read2(root, file) {
   const target2 = safePath(root, file);
   const stat3 = fs23.lstatSync(target2, { throwIfNoEntry: false });
   if (!stat3) return {};
@@ -2442,8 +2580,8 @@ function inspectStages(root, dir, task, fp, receipts, product) {
   const plan = lifecyclePlan(task.checks, task.scopeFiles);
   const high = plan.some((r) => r.stage === "audit");
   const file = path20.join(dir, "stages.json");
-  const saved = read(dir, file);
-  const correction = read(dir, path20.join(dir, "correction.json"));
+  const saved = read2(dir, file);
+  const correction = read2(dir, path20.join(dir, "correction.json"));
   const reasons = [.../* @__PURE__ */ new Set([
     ...task.retrospective ?? [],
     ...correction.plan === task.planHash ? ["correction"] : [],
@@ -3092,10 +3230,10 @@ function accept(env, ticket, cwd, owner, host) {
 }
 
 // craft-super-code/scripts/craft-handoff.mjs
-import { randomUUID as randomUUID4 } from "node:crypto";
+import { randomUUID as randomUUID5 } from "node:crypto";
 import { spawnSync as spawnSync8 } from "node:child_process";
-import fs30 from "node:fs";
-import path27 from "node:path";
+import fs31 from "node:fs";
+import path28 from "node:path";
 import { fileURLToPath as fileURLToPath6 } from "node:url";
 
 // craft-super-code/scripts/craft-loop.mjs
@@ -4351,6 +4489,288 @@ if (invokedDirectly3) {
   process.exitCode = main4();
 }
 
+// shared/host-adapter.mjs
+import fs30 from "node:fs";
+import os8 from "node:os";
+import path27 from "node:path";
+var INITIAL_TAIL_BYTES = 64 * 1024;
+var MAX_TAIL_BYTES = 4 * 1024 * 1024;
+function positiveInt(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+function shellQuoteSingle(text3) {
+  return `'${String(text3).replace(/'/gu, `'"'"'`)}'`;
+}
+function readTailJsonlUsage(transcriptPath, extractUsage, options = {}) {
+  if (!transcriptPath || typeof transcriptPath !== "string") {
+    return { tokens: null, capacity: null, parseErrors: 0, windowBytes: 0, error: "missing_path" };
+  }
+  const initialBytes = positiveInt(options.initialBytes, INITIAL_TAIL_BYTES);
+  const maxBytes = Math.max(initialBytes, positiveInt(options.maxBytes, MAX_TAIL_BYTES));
+  let fd;
+  try {
+    fd = fs30.openSync(transcriptPath, "r");
+    const size = fs30.fstatSync(fd).size;
+    if (size === 0) {
+      return { tokens: null, capacity: null, parseErrors: 0, windowBytes: 0, error: null };
+    }
+    let windowBytes = Math.min(size, initialBytes);
+    let parseErrors = 0;
+    while (true) {
+      const start = Math.max(0, size - windowBytes);
+      const length = size - start;
+      const buf = Buffer.alloc(length);
+      fs30.readSync(fd, buf, 0, length, start);
+      let text3 = buf.toString("utf8");
+      if (start > 0) {
+        const firstNewline = text3.indexOf("\n");
+        if (firstNewline === -1) {
+          if (windowBytes >= size || windowBytes >= maxBytes) {
+            return { tokens: null, capacity: null, parseErrors: parseErrors + 1, windowBytes, error: "line_exceeds_window" };
+          }
+          windowBytes = Math.min(size, maxBytes, windowBytes * 4);
+          continue;
+        }
+        text3 = text3.slice(firstNewline + 1);
+      }
+      const lines2 = text3.split("\n");
+      parseErrors = 0;
+      for (let i = lines2.length - 1; i >= 0; i -= 1) {
+        const line = lines2[i].trim();
+        if (!line) continue;
+        let entry;
+        try {
+          entry = JSON.parse(line);
+        } catch {
+          parseErrors += 1;
+          continue;
+        }
+        const extracted = extractUsage(entry);
+        if (extracted && typeof extracted.tokens === "number" && Number.isFinite(extracted.tokens)) {
+          return {
+            tokens: extracted.tokens,
+            capacity: typeof extracted.capacity === "number" && extracted.capacity > 0 ? extracted.capacity : null,
+            parseErrors,
+            windowBytes,
+            error: null
+          };
+        }
+      }
+      if (start === 0 || windowBytes >= maxBytes) {
+        return { tokens: null, capacity: null, parseErrors, windowBytes, error: parseErrors > 0 ? "parse_errors" : null };
+      }
+      windowBytes = Math.min(size, maxBytes, windowBytes * 4);
+    }
+  } catch (err) {
+    return { tokens: null, capacity: null, parseErrors: 0, windowBytes: 0, error: err?.code || "read_error" };
+  } finally {
+    if (fd !== void 0) {
+      try {
+        fs30.closeSync(fd);
+      } catch {
+      }
+    }
+  }
+}
+function extractClaudeUsage(entry) {
+  const u = entry?.message?.usage;
+  if (!u || typeof u.input_tokens !== "number") return null;
+  const tokens = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+  return { tokens, capacity: null };
+}
+function extractCodexUsage(entry) {
+  const payload = entry?.payload;
+  if (!payload || typeof payload !== "object") return null;
+  if (entry.type === "event_msg" && payload.type === "token_count" && payload.info && typeof payload.info === "object") {
+    const u = payload.info.last_token_usage || payload.info.total_token_usage;
+    if (u && typeof u.input_tokens === "number") {
+      const tokens = u.input_tokens;
+      const capacity = typeof payload.info.model_context_window === "number" ? payload.info.model_context_window : null;
+      return { tokens, capacity };
+    }
+  }
+  if (entry.type === "token_usage_record" && payload.usage && typeof payload.usage.input_tokens === "number") {
+    return { tokens: payload.usage.input_tokens, capacity: null };
+  }
+  return null;
+}
+function extractAntigravityUsage(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const src = entry.usage && typeof entry.usage === "object" ? entry.usage : entry.usageMetadata && typeof entry.usageMetadata === "object" ? entry.usageMetadata : entry;
+  const inputTokens = src.input_tokens ?? src.promptTokenCount;
+  if (typeof inputTokens !== "number" || !Number.isFinite(inputTokens)) return null;
+  const cacheRead = typeof (src.cache_read_tokens ?? src.cachedContentTokenCount ?? src.cache_read_input_tokens) === "number" ? src.cache_read_tokens ?? src.cachedContentTokenCount ?? src.cache_read_input_tokens : 0;
+  const cacheWrite = typeof (src.cache_write_tokens ?? src.cache_creation_input_tokens) === "number" ? src.cache_write_tokens ?? src.cache_creation_input_tokens : 0;
+  const tokens = src.input_tokens !== void 0 ? inputTokens + cacheRead + cacheWrite : Math.max(inputTokens, cacheRead);
+  const capacity = typeof (src.context_window_size ?? entry.context_window_size) === "number" ? src.context_window_size ?? entry.context_window_size : null;
+  return { tokens, capacity };
+}
+function locateCodexTranscript(sessionId, env = process.env) {
+  if (!sessionId) return null;
+  const base = env.CODEX_HOME || path27.join(os8.homedir(), ".codex");
+  const sessionsDir = path27.join(base, "sessions");
+  if (!fs30.existsSync(sessionsDir)) return null;
+  const safeId = String(sessionId).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const exactRe = new RegExp(`(?:^|[-_.])${safeId}(?:\\.|[-_]|$)`, "u");
+  const queue = [sessionsDir];
+  let visited = 0;
+  let newestMatch = null;
+  let newestMtime = -1;
+  while (queue.length > 0 && visited < 120) {
+    const dir = queue.pop();
+    let entries;
+    try {
+      entries = fs30.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const dirs = entries.filter((e) => e.isDirectory()).sort((a, b) => a.name.localeCompare(b.name));
+    const files = entries.filter((e) => e.isFile() && e.name.endsWith(".jsonl")).sort((a, b) => b.name.localeCompare(a.name));
+    for (const ent of dirs) {
+      queue.push(path27.join(dir, ent.name));
+    }
+    for (const ent of files) {
+      visited += 1;
+      if (visited > 120) break;
+      if (!exactRe.test(ent.name)) continue;
+      const full = path27.join(dir, ent.name);
+      try {
+        const mtime = fs30.statSync(full).mtimeMs;
+        if (mtime > newestMtime) {
+          newestMtime = mtime;
+          newestMatch = full;
+        }
+      } catch {
+      }
+    }
+  }
+  return newestMatch;
+}
+function locateAntigravityTranscript(conversationId, env = process.env) {
+  if (!conversationId || /[\\/]/u.test(conversationId) || conversationId.includes("..")) return null;
+  const roots = env.ANTIGRAVITY_DATA_DIR ? [path27.join(env.ANTIGRAVITY_DATA_DIR, "brain")] : [
+    path27.join(os8.homedir(), ".gemini", "antigravity-cli", "brain"),
+    path27.join(os8.homedir(), ".gemini", "antigravity", "brain"),
+    path27.join(os8.homedir(), ".gemini", "antigravity-ide", "brain")
+  ];
+  for (const root of roots) {
+    const candidate = path27.join(root, conversationId, ".system_generated", "logs", "transcript.jsonl");
+    if (fs30.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+function resolveUsagePct(tokens, capacity, source, diagnostic) {
+  if (tokens === null || !capacity || capacity <= 0) {
+    return { pct: null, tokens, capacity: capacity || null, source, diagnostic };
+  }
+  return { pct: tokens / capacity * 100, tokens, capacity, source, diagnostic };
+}
+var ADAPTERS = /* @__PURE__ */ new Map();
+function registerHostAdapter(adapter) {
+  if (!adapter || typeof adapter.id !== "string" || !adapter.id.trim()) {
+    throw new Error("Host adapter requires a non-empty id");
+  }
+  ADAPTERS.set(adapter.id.toLowerCase(), Object.freeze({ ...adapter, id: adapter.id.toLowerCase() }));
+}
+registerHostAdapter({
+  id: "claude",
+  detect(input, env = process.env) {
+    return Boolean(env.CLAUDE_PLUGIN_ROOT || env.CLAUDECODE || input?.context_window?.context_window_size);
+  },
+  sessionId(input, env = process.env) {
+    return env.SC_SESSION_ID || input?.session_id || input?.sessionId || "";
+  },
+  rolloverAction() {
+    return "/craft-super-code:craft-rollover";
+  },
+  buildResumeCommand(promptOneLine, model = "") {
+    const m = model ? ` --model ${shellQuoteSingle(model)}` : "";
+    return `claude${m} ${shellQuoteSingle(promptOneLine)}`;
+  },
+  readContextUsage(input, env = process.env, options = {}) {
+    if (typeof input?.context_usage_pct === "number" && Number.isFinite(input.context_usage_pct)) {
+      return { pct: input.context_usage_pct, tokens: null, capacity: null, source: "explicit", diagnostic: null };
+    }
+    const capacity = positiveInt(input?.context_window?.context_window_size, positiveInt(env.SC_CONTEXT_WINDOW_TOKENS, 0));
+    if (!input?.transcript_path || !capacity) {
+      return { pct: null, tokens: null, capacity: capacity || null, source: "claude_unavailable", diagnostic: null };
+    }
+    const tail = readTailJsonlUsage(input.transcript_path, extractClaudeUsage, options);
+    return resolveUsagePct(tail.tokens, tail.capacity || capacity, "claude_transcript", tail.error);
+  }
+});
+registerHostAdapter({
+  id: "codex",
+  detect(input, env = process.env) {
+    return Boolean(!env.CLAUDE_PLUGIN_ROOT && !env.CLAUDECODE && (env.CODEX_SANDBOX || env.CODEX_THREAD_ID || env.CODEX_HOME));
+  },
+  sessionId(input, env = process.env) {
+    return env.SC_SESSION_ID || input?.session_id || env.CODEX_THREAD_ID || "";
+  },
+  rolloverAction() {
+    return "$craft-rollover";
+  },
+  buildResumeCommand(promptOneLine, model = "") {
+    const m = model ? ` -m ${shellQuoteSingle(model)}` : "";
+    return `codex${m} ${shellQuoteSingle(promptOneLine)}`;
+  },
+  readContextUsage(input, env = process.env, options = {}) {
+    if (typeof input?.context_usage_pct === "number" && Number.isFinite(input.context_usage_pct)) {
+      return { pct: input.context_usage_pct, tokens: null, capacity: null, source: "explicit", diagnostic: null };
+    }
+    const session = this.sessionId(input, env);
+    const tp = input?.transcript_path || locateCodexTranscript(session, env);
+    if (!tp) return { pct: null, tokens: null, capacity: null, source: "codex_unavailable", diagnostic: null };
+    const tail = readTailJsonlUsage(tp, extractCodexUsage, options);
+    const capacity = tail.capacity || positiveInt(input?.context_window?.context_window_size, positiveInt(env.SC_CONTEXT_WINDOW_TOKENS, 2e5));
+    return resolveUsagePct(tail.tokens, capacity, "codex_transcript", tail.error);
+  }
+});
+registerHostAdapter({
+  id: "antigravity",
+  detect(input, env = process.env) {
+    if (input?.hookEventName || input?.conversationId || input?.toolCall || typeof input?.terminationReason === "string") {
+      return true;
+    }
+    if (input?.hook_event_name || env.CLAUDECODE || env.CLAUDE_PLUGIN_ROOT || env.CODEX_THREAD_ID || env.CODEX_SANDBOX) {
+      return false;
+    }
+    return Boolean(env.ANTIGRAVITY_DATA_DIR || env.PLUGIN_DATA);
+  },
+  sessionId(input, env = process.env) {
+    return env.SC_SESSION_ID || input?.conversationId || input?.session_id || "";
+  },
+  rolloverAction() {
+    return "/craft-rollover";
+  },
+  buildResumeCommand(promptOneLine, model = "") {
+    const m = model ? ` --model ${shellQuoteSingle(model)}` : "";
+    return `agy${m} -i ${shellQuoteSingle(promptOneLine)}`;
+  },
+  readContextUsage(input, env = process.env, options = {}) {
+    if (typeof input?.context_usage_pct === "number" && Number.isFinite(input.context_usage_pct)) {
+      return { pct: input.context_usage_pct, tokens: null, capacity: null, source: "explicit", diagnostic: null };
+    }
+    const convId = input?.conversationId || input?.session_id || "";
+    const tp = input?.transcript_path || locateAntigravityTranscript(convId, env);
+    if (!tp) return { pct: null, tokens: null, capacity: null, source: "antigravity_unavailable", diagnostic: null };
+    const tail = readTailJsonlUsage(tp, extractAntigravityUsage, options);
+    const capacity = tail.capacity || positiveInt(input?.context_window?.context_window_size, positiveInt(env.SC_CONTEXT_WINDOW_TOKENS, 1e6));
+    return resolveUsagePct(tail.tokens, capacity, "antigravity_transcript", tail.error);
+  }
+});
+function buildAllResumeCommands(promptText, model = "") {
+  const oneLine = String(promptText || "").replace(/\n+/gu, " ");
+  const commands = {};
+  for (const adapter of ADAPTERS.values()) {
+    if (typeof adapter.buildResumeCommand === "function") {
+      commands[adapter.id] = adapter.buildResumeCommand(oneLine, model);
+    }
+  }
+  return commands;
+}
+
 // craft-super-code/scripts/craft-handoff.mjs
 var PASSTHROUGH_COMMANDS = /* @__PURE__ */ new Set(["generate", "validate", "resume", "clear"]);
 var VALID_HOSTS = /* @__PURE__ */ new Set(["auto", "antigravity", "claude", "codex", "human"]);
@@ -4364,8 +4784,8 @@ var HUMAN_MANUAL_STEPS = Object.freeze([
 ]);
 function collectMultiRepoSummary(root, repoNames) {
   return repoNames.map((name) => {
-    const dir = path27.isAbsolute(name) ? name : path27.resolve(root, name);
-    if (!fs30.existsSync(dir)) return { repo: name, exists: false, branch: "", head: "", dirty: 0, verify: "missing", coverage: "missing", review: "missing" };
+    const dir = path28.isAbsolute(name) ? name : path28.resolve(root, name);
+    if (!fs31.existsSync(dir)) return { repo: name, exists: false, branch: "", head: "", dirty: 0, verify: "missing", coverage: "missing", review: "missing" };
     const git2 = (args) => {
       const r = spawnSync8("git", args, { cwd: dir, encoding: "utf8", timeout: 3e3, windowsHide: true });
       return r.status === 0 ? r.stdout.trim() : "";
@@ -4436,20 +4856,11 @@ function buildRolloverPrompt(relPath, sourceSession = "") {
   lines2.push("\u4EA4\u63A5\u53EA\u4F5C\u53C2\u8003\uFF0C\u5148\u8BFB\u78C1\u76D8\u6700\u65B0\u6587\u4EF6\u548C git diff\uFF0C\u6838\u5BF9\u4EFB\u52A1\u3001HEAD\u3001\u79DF\u7EA6\u4E0E\u6388\u6743\u3002\u65E7\u9A8C\u8BC1\u7ED3\u679C\u4E0D\u4EE3\u8868\u5F53\u524D\u5DEE\u5F02\u5DF2\u901A\u8FC7\u3002\u65E0\u51B2\u7A81\u518D\u6309\u4E0B\u4E00\u6B65\uFF08Next\uFF09\u63A8\u8FDB\u3002");
   return lines2.join("\n");
 }
-function shellQuoteSingle(text3) {
+function shellQuoteSingle2(text3) {
   return `'${String(text3).replace(/'/gu, `'"'"'`)}'`;
 }
 function buildResumeCommands(promptText, model = "") {
-  const oneLine = promptText.replace(/\n+/gu, " ");
-  const quoted = shellQuoteSingle(oneLine);
-  const agModel = model ? ` --model ${shellQuoteSingle(model)}` : "";
-  const clModel = model ? ` --model ${shellQuoteSingle(model)}` : "";
-  const cxModel = model ? ` -m ${shellQuoteSingle(model)}` : "";
-  return {
-    antigravity: `agy${agModel} -i ${quoted}`,
-    claude: `claude${clModel} ${quoted}`,
-    codex: `codex${cxModel} ${quoted}`
-  };
+  return buildAllResumeCommands(promptText, model);
 }
 function buildRichMarkdownHandoff({ root, snapshot: snapshot2, multiRepo, focus, skills, markdown }) {
   const sanitizer = new Sanitizer(EXTENDED_RULES, (name) => `[REDACTED_${name.toUpperCase()}]`);
@@ -4475,12 +4886,12 @@ ${body}
 }
 async function runRollover(options, deps = {}) {
   const started = performance.now();
-  const root = path27.resolve(options.root);
+  const root = path28.resolve(options.root);
   const env = deps.env || process.env;
   const fetchFn = deps.fetch || fetch;
   const hostPref = options.host || "auto";
   const multiRepo = Array.isArray(options.repos) && options.repos.length > 0 ? collectMultiRepoSummary(root, options.repos) : [];
-  if (!fs30.existsSync(root) || !fs30.statSync(root).isDirectory()) {
+  if (!fs31.existsSync(root) || !fs31.statSync(root).isDirectory()) {
     return { exitCode: 2, ok: false, message: "Invalid workspace" };
   }
   let targetHost = hostPref;
@@ -4520,7 +4931,7 @@ async function runRollover(options, deps = {}) {
     if (!sourceSession) throw Error("Managed lease requires --from-session ID");
     checkOwner(root, sourceSession);
   }
-  const rawMarkdown = options.markdownFile ? fs30.readFileSync(path27.resolve(root, options.markdownFile), "utf8") : options.markdown;
+  const rawMarkdown = options.markdownFile ? fs31.readFileSync(path28.resolve(root, options.markdownFile), "utf8") : options.markdown;
   let content;
   let briefPath;
   if (rawMarkdown) {
@@ -4555,17 +4966,17 @@ ${repoLine}
     }
   }
   if (options.brief) return { exitCode: 0, ok: true, content, briefPath };
-  const workspaceRoot = fs30.realpathSync(options.workspace || sessionWorkspace(env, sourceSession, root));
-  const activeRoot = fs30.realpathSync(root);
-  const roots = fs30.existsSync(path27.join(root, ".git")) ? [root] : [];
-  for (const name of options.repos || []) roots.push(path27.resolve(root, name));
+  const workspaceRoot = fs31.realpathSync(options.workspace || sessionWorkspace(env, sourceSession, root));
+  const activeRoot = fs31.realpathSync(root);
+  const roots = fs31.existsSync(path28.join(root, ".git")) ? [root] : [];
+  for (const name of options.repos || []) roots.push(path28.resolve(root, name));
   const repositories = options.dryRun ? [] : inventory(roots, sourceSession);
   const observed = repositories.filter((r) => r.readOnlyLease);
   if (observed.some((r) => r.root === activeRoot)) throw Error("Lease changed: reclaim the active task before handoff");
   const scope = digest(JSON.stringify([workspaceRoot, activeRoot, taskId, state.taskId, sourceSession])).slice(0, 24);
-  const ticket = randomUUID4();
-  const handoffDir = path27.join(resolveProjectAnchor(workspaceRoot).worktreeDir, "handoff", scope);
-  const relPath = rolloverPath(workspaceRoot, path27.join(handoffDir, `${ticket}.md`));
+  const ticket = randomUUID5();
+  const handoffDir = path28.join(resolveProjectAnchor(workspaceRoot).worktreeDir, "handoff", scope);
+  const relPath = rolloverPath(workspaceRoot, path28.join(handoffDir, `${ticket}.md`));
   const hasLease = Boolean(taskId || repositories.some((r) => r.taskId || r.readOnlyLease));
   let promptText = hasLease ? buildRolloverPrompt(relPath, sourceSession) + `
 \u5148\u53EA\u8BFB\u68C0\u67E5\u3002\u4F7F\u7528 craft-rollover \u5728\u539F\u5DE5\u4F5C\u533A\u6267\u884C craft-handoff rollover --accept ${ticket} --from-session \u65B0\u4F1A\u8BDD\u5B9E\u9645ID --json\u3002\u6210\u529F\u540E\u6309\u8FD4\u56DE\u7684 activeRoot \u548C repositories \u590D\u6838\u5E76\u7EE7\u7EED\uFF0C\u5931\u8D25\u505C\u6B62\u5199\u5165\u3002\u4EA4\u63A5\u4E0D\u589E\u52A0\u6388\u6743\u3002` : buildRolloverPrompt(relPath, sourceSession);
@@ -4576,7 +4987,7 @@ ${repoLine}
   }
   const forHuman = targetHost === HUMAN_HOST;
   const resumeCommands = forHuman ? {} : buildResumeCommands(promptText, options.model);
-  const prefix = "cd " + shellQuoteSingle(workspaceRoot) + " && SC_HANDOFF_FILE=" + shellQuoteSingle(relPath) + " ";
+  const prefix = "cd " + shellQuoteSingle2(workspaceRoot) + " && SC_HANDOFF_FILE=" + shellQuoteSingle2(relPath) + " ";
   for (const key of Object.keys(resumeCommands)) resumeCommands[key] = prefix + resumeCommands[key];
   const manualSteps = forHuman ? [...HUMAN_MANUAL_STEPS] : void 0;
   if (forHuman) {
@@ -4589,7 +5000,7 @@ ${HUMAN_MANUAL_STEPS.map((step, i) => `${i + 1}. ${step}`).join("\n")}
 `;
     promptText = `\u8BF7\u5148\u8BFB\u53D6 ${relPath} \u4EA4\u63A5\u6E05\u5355\uFF0C\u6309\u300C\u4EBA\u5DE5\u63A5\u7BA1\u300D\u4E00\u8282\u9010\u6761\u6267\u884C\u3002\u672C\u4EFB\u52A1\u7531\u7528\u6237\u672C\u4EBA\u63A5\u624B\uFF0C\u4E0D\u8F6C\u4EA4\u4EFB\u4F55 agent\u3002`;
   }
-  const title = options.title || `Handoff rollover (${path27.basename(root)})`;
+  const title = options.title || `Handoff rollover (${path28.basename(root)})`;
   const lsAddress = env.ANTIGRAVITY_LS_ADDRESS || "";
   const csrfToken = env.ANTIGRAVITY_CSRF_TOKEN || "";
   const projectId = env.ANTIGRAVITY_PROJECT_ID || "";
@@ -4598,10 +5009,10 @@ ${HUMAN_MANUAL_STEPS.map((step, i) => `${i + 1}. ${step}`).join("\n")}
     recordTrace({ plugin: "craft-super-code", cmd: "handoff-rollover", outcome: "ok", durationMs: performance.now() - started, repoRoot: root, metrics: { mode: "dry_run", antigravity_ready: antigravityReady, repos: multiRepo.length } }, { env });
     return { exitCode: 0, ok: true, mode: "dry_run", handoffPath: relPath, sourceSession, title, prompt: promptText, antigravityReady, resumeCommands, ...manualSteps ? { targetHost, manualSteps } : {}, ...multiRepo.length > 0 ? { multiRepo } : {} };
   }
-  fs30.mkdirSync(handoffDir, { recursive: true, mode: 448 });
+  fs31.mkdirSync(handoffDir, { recursive: true, mode: 448 });
   const file = relPath;
   atomic(file, content);
-  if (fs30.readFileSync(file, "utf8") !== content) throw Error("Handoff readback failed");
+  if (fs31.readFileSync(file, "utf8") !== content) throw Error("Handoff readback failed");
   const context = { title, workspaceRoot, activeRoot, repositories, ticket };
   issue(env, ticket, { ...context, sourceSession, handoffPath: relPath, hash: digest(content) });
   if (options.launch && targetHost === "antigravity" && antigravityReady && !hasLease) {
@@ -4731,7 +5142,7 @@ ${result.prompt}
   }
   return result.exitCode;
 }
-var invokedDirectly4 = Boolean(process.argv[1]) && fs30.existsSync(process.argv[1]) && fs30.realpathSync(process.argv[1]) === fileURLToPath6(import.meta.url) && path27.basename(process.argv[1]) === "craft-handoff.mjs";
+var invokedDirectly4 = Boolean(process.argv[1]) && fs31.existsSync(process.argv[1]) && fs31.realpathSync(process.argv[1]) === fileURLToPath6(import.meta.url) && path28.basename(process.argv[1]) === "craft-handoff.mjs";
 if (invokedDirectly4) {
   process.exitCode = await main5();
 }

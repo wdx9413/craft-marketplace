@@ -7,9 +7,10 @@ import { parseArgs } from "node:util";
 import { execFileSync } from "node:child_process";
 
 // ../craft-common/craft-common-base/dist/task-signals.js
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 var fields = {
   recall: ["displayed", "adoptions"],
   impact: ["callers", "truncated"],
@@ -20,6 +21,10 @@ var fields = {
 };
 var day = 864e5;
 var valid = (value) => Number.isSafeInteger(value) && value >= 0;
+var DAILY_SUMMARY_SCHEMA = "craft.trace.daily-summary.v1";
+var MAX_SUMMARY_BYTES = 262144;
+var MAX_STREAM_TRACE_BYTES = 32 * 1024 * 1024;
+var STREAM_CHUNK_BYTES = 65536;
 function read(file, limit) {
   if (!path.isAbsolute(file))
     throw new Error("Absolute path required");
@@ -27,6 +32,171 @@ function read(file, limit) {
   if (!stat3.isFile() || stat3.size > limit)
     throw new Error("Unsupported file");
   return fs.readFileSync(file, "utf8");
+}
+function forEachJsonlLine(file, onLine) {
+  if (!path.isAbsolute(file))
+    throw new Error("Absolute path required");
+  const stat3 = fs.lstatSync(file);
+  if (!stat3.isFile() || stat3.size > MAX_STREAM_TRACE_BYTES)
+    throw new Error("Unsupported file");
+  const fd = fs.openSync(file, "r");
+  try {
+    const buf = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
+    const decoder = new StringDecoder("utf8");
+    let carry = "";
+    let offset = 0;
+    while (offset < stat3.size) {
+      const toRead = Math.min(STREAM_CHUNK_BYTES, stat3.size - offset);
+      const bytesRead = fs.readSync(fd, buf, 0, toRead, offset);
+      if (bytesRead <= 0)
+        break;
+      offset += bytesRead;
+      const chunk = carry + decoder.write(buf.subarray(0, bytesRead));
+      const lines2 = chunk.split("\n");
+      carry = lines2.pop() ?? "";
+      for (const line of lines2) {
+        if (line)
+          onLine(line);
+      }
+    }
+    carry += decoder.end();
+    if (carry)
+      onLine(carry);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+function applyEventToBucket(bucket, event2) {
+  const m = event2.metrics ?? {};
+  const bump = (role, metric, n) => {
+    if (typeof n !== "number" || !valid(n))
+      return;
+    const map = bucket[role] ?? {};
+    const next = (map[metric] ?? 0) + n;
+    if (!valid(next)) {
+      bucket.incomplete = true;
+      return;
+    }
+    map[metric] = next;
+    bucket[role] = map;
+  };
+  switch (event2.plugin) {
+    case "craft-context":
+      if (event2.cmd === "hook-recall")
+        bump("recall", "displayed", m.displayed_count);
+      if (event2.cmd === "use")
+        bump("recall", "adoptions", Number(m.adopted === true));
+      break;
+    case "craft-codebase":
+      if (event2.cmd === "impact") {
+        bump("impact", "callers", m.callers);
+        bump("impact", "truncated", Number(m.truncated === true));
+      }
+      break;
+    case "craft-slim":
+      if (event2.cmd === "expand") {
+        bump("compression", "expansions", 1);
+        if (!bucket.unknownExpansionCost) {
+          const map = bucket.compression;
+          const amount = m.expanded_chars;
+          if (typeof amount === "number" && valid(amount) && valid((map.expandedChars ?? 0) + amount)) {
+            bump("compression", "expandedChars", amount);
+          } else {
+            bucket.unknownExpansionCost = true;
+            delete map.expandedChars;
+          }
+        }
+      }
+      bump("compression", "rawChars", m.raw_chars);
+      bump("compression", "savedChars", m.saved_chars);
+      break;
+    case "craft-datasec":
+      bump("protection", "denials", Number(event2.outcome === "denied"));
+      bump("protection", "stopRequests", Number(m.decision === "stop_requested"));
+      bump("protection", "redactions", Number(m.decision === "redacted"));
+      break;
+    case "craft-super-code":
+      if (event2.cmd === "verify")
+        bump("verification", event2.outcome === "ok" ? "passes" : "failures", 1);
+      break;
+  }
+}
+function updateDailySummary(dir, dayStr, jsonlPath, event2, appendedBytes) {
+  const th = typeof event2.metrics?.task_hash === "string" ? event2.metrics.task_hash : "";
+  const summaryPath = path.join(dir, `summary-${dayStr}.json`);
+  const jsonlStat = fs.lstatSync(jsonlPath);
+  const invalidate = () => {
+    try {
+      fs.rmSync(summaryPath, { force: true });
+    } catch {
+    }
+  };
+  let data;
+  if (fs.existsSync(summaryPath)) {
+    try {
+      const parsed = JSON.parse(read(summaryPath, MAX_SUMMARY_BYTES));
+      if (parsed.schema === DAILY_SUMMARY_SCHEMA && parsed.day === dayStr && parsed.tasks && typeof parsed.tasks === "object" && jsonlStat.size === parsed.jsonlBytes + appendedBytes) {
+        data = parsed;
+      } else {
+        invalidate();
+        return;
+      }
+    } catch {
+      invalidate();
+      return;
+    }
+  } else {
+    if (jsonlStat.size !== appendedBytes)
+      return;
+    data = { schema: DAILY_SUMMARY_SCHEMA, day: dayStr, jsonlBytes: 0, tasks: {} };
+  }
+  const atMs = event2.at ? Date.parse(event2.at) : NaN;
+  if (Number.isFinite(atMs)) {
+    data.minAtMs = data.minAtMs === void 0 ? atMs : Math.min(data.minAtMs, atMs);
+    data.maxAtMs = data.maxAtMs === void 0 ? atMs : Math.max(data.maxAtMs, atMs);
+  }
+  if (th) {
+    const bucket = data.tasks[th] ?? {};
+    applyEventToBucket(bucket, event2);
+    if (Object.keys(bucket).length > 0)
+      data.tasks[th] = bucket;
+  }
+  data.jsonlBytes = jsonlStat.size;
+  const serialized = JSON.stringify(data);
+  if (Buffer.byteLength(serialized) > MAX_SUMMARY_BYTES) {
+    invalidate();
+    return;
+  }
+  const tmp = `${summaryPath}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, serialized, { encoding: "utf8", flag: "wx", mode: 384 });
+    fs.renameSync(tmp, summaryPath);
+  } catch {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+    }
+  }
+}
+function tryReadDailySummary(dir, date, jsonlFile, task, now2, windowMs2) {
+  const summaryFile = path.join(dir, `summary-${date}.json`);
+  if (!fs.existsSync(summaryFile) || !fs.existsSync(jsonlFile))
+    return null;
+  try {
+    const parsed = JSON.parse(read(summaryFile, MAX_SUMMARY_BYTES));
+    if (parsed.schema !== DAILY_SUMMARY_SCHEMA || parsed.day !== date || !parsed.tasks || typeof parsed.tasks !== "object")
+      return null;
+    const stat3 = fs.lstatSync(jsonlFile);
+    if (!stat3.isFile() || stat3.size !== parsed.jsonlBytes)
+      return null;
+    if (parsed.minAtMs !== void 0 && parsed.maxAtMs !== void 0) {
+      if (now2 - parsed.maxAtMs < 0 || now2 - parsed.minAtMs > windowMs2)
+        return null;
+    }
+    return parsed.tasks[task] ?? {};
+  } catch {
+    return null;
+  }
 }
 function replacement(file, role, task, now2) {
   if (file === false)
@@ -96,25 +266,61 @@ function collectSignals(root, taskId, dirs, providers, now2, usage3, group, rece
     for (let i = 0; i <= summary.windowDays; i++) {
       const date = new Date(now2 - i * day).toISOString().slice(0, 10);
       const file = path.join(dir, (index ? "trace-" : "events-") + date + ".jsonl");
+      if (!recentExpansionsOnly) {
+        const fastBucket = tryReadDailySummary(dir, date, file, task, now2, summary.windowDays * day);
+        if (fastBucket !== null) {
+          if (fastBucket.incomplete)
+            summary.incomplete = true;
+          if (fastBucket.unknownExpansionCost) {
+            unknownExpansionCost = true;
+            if (!Object.hasOwn(config, "compression"))
+              summary.incomplete = true;
+          }
+          for (const role of ["recall", "impact", "compression", "protection", "verification"]) {
+            const entries = fastBucket[role];
+            if (!entries)
+              continue;
+            for (const [metric, n] of Object.entries(entries)) {
+              if (role === "compression" && metric === "expandedChars" && unknownExpansionCost)
+                continue;
+              try {
+                add(role, metric, n);
+              } catch {
+                if (role === "compression" && metric === "expandedChars") {
+                  unknownExpansionCost = true;
+                  summary.incomplete = true;
+                  if (signals.compression.counts)
+                    delete signals.compression.counts.expandedChars;
+                } else {
+                  summary.incomplete = true;
+                }
+              }
+            }
+          }
+          if (unknownExpansionCost && signals.compression.counts)
+            delete signals.compression.counts.expandedChars;
+          continue;
+        }
+      }
       if (!fs.existsSync(file))
         continue;
       try {
-        for (const line of read(file, 1048576).split("\n")) {
+        forEachJsonlLine(file, (line) => {
           if (!line)
-            continue;
+            return;
           try {
             const event2 = JSON.parse(line);
             const m = event2.metrics;
             const age = now2 - Date.parse(event2.at);
             if (event2.schema !== "craft.trace.v1" || m?.task_hash !== task || !(age >= 0 && age <= summary.windowDays * day))
-              continue;
+              return;
             if (typeof event2.eventId === "string") {
               const key2 = JSON.stringify([event2.plugin, event2.eventId]);
               const previous = seen.get(key2);
               if (previous !== void 0) {
                 if (previous !== line)
                   summary.incomplete = true;
-                continue;
+                return;
               }
               seen.set(key2, line);
             }
@@ -123,7 +329,7 @@ function collectSignals(root, taskId, dirs, providers, now2, usage3, group, rece
                 add("compression", "advised", 1);
               }
               if (event2.plugin !== "craft-slim" || event2.cmd !== "expand" || event2.outcome !== "ok" || typeof event2.eventId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(event2.eventId) || !valid(m.expanded_chars) || m.expanded_chars === 0)
-                continue;
+                return;
             }
             switch (event2.plugin) {
               case "craft-context":
@@ -169,7 +375,7 @@ function collectSignals(root, taskId, dirs, providers, now2, usage3, group, rece
           } catch {
             summary.incomplete = true;
           }
-        }
+        });
       } catch {
         summary.incomplete = true;
       }
@@ -181,7 +387,7 @@ function collectSignals(root, taskId, dirs, providers, now2, usage3, group, rece
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash2, randomUUID } from "node:crypto";
+import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -230,10 +436,11 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   let removed = 0;
   try {
     for (const name of fs2.readdirSync(dir)) {
-      const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
+      const m = /^(?:(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl|summary-(\d{4}-\d{2}-\d{2})\.json)$/u.exec(name);
       if (!m)
         continue;
-      const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
+      const dayStr = m[1] || m[2];
+      const fileMs = Date.parse(`${dayStr}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
         fs2.rmSync(path2.join(dir, name), { force: true });
         removed += 1;
@@ -266,7 +473,7 @@ function recordTrace(input, options = {}) {
   const now2 = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event2 = {
-    eventId: randomUUID(),
+    eventId: randomUUID2(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now2.toISOString(),
     plugin: input.plugin,
@@ -282,13 +489,25 @@ function recordTrace(input, options = {}) {
   const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
   const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
   const line = JSON.stringify(event2);
+  const appendedBytes = Buffer.byteLength(`${line}
+`, "utf8");
   const primaryWritten = appendJsonl(primaryDir, `events-${day2}.jsonl`, line, retentionDays, now2.getTime());
-  if (primaryWritten)
+  if (primaryWritten) {
+    try {
+      updateDailySummary(primaryDir, day2, primaryWritten, event2, appendedBytes);
+    } catch {
+    }
     return { written: true, path: primaryWritten, event: event2 };
+  }
   if (fallbackDir) {
     const fallbackWritten = appendJsonl(fallbackDir, `trace-${day2}.jsonl`, line, retentionDays, now2.getTime());
-    if (fallbackWritten)
+    if (fallbackWritten) {
+      try {
+        updateDailySummary(fallbackDir, day2, fallbackWritten, event2, appendedBytes);
+      } catch {
+      }
       return { written: true, path: fallbackWritten, event: event2 };
+    }
   }
   return { written: false, path: null, event: event2 };
 }
@@ -1429,7 +1648,7 @@ function readEvidence(root, file, limit) {
 // craft-super-code/scripts/lib/worktree-snapshot.mjs
 import fs10 from "node:fs";
 import path9 from "node:path";
-import { createHash as createHash4, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash4, randomUUID as randomUUID3 } from "node:crypto";
 import { execFileSync as execFileSync3 } from "node:child_process";
 var digest = (data) => createHash4("sha256").update(data).digest("hex");
 function git(root, ...args) {
@@ -1448,7 +1667,7 @@ function directory(parent, name, create = true) {
   return dir;
 }
 function atomic(file, data) {
-  const temp = `${file}.${randomUUID2()}`;
+  const temp = `${file}.${randomUUID3()}`;
   fs10.writeFileSync(temp, data, { flag: "wx", mode: 384, flush: true });
   fs10.renameSync(temp, file);
 }
@@ -5215,7 +5434,7 @@ function protectedBranch(config, branch) {
 import path25 from "node:path";
 import os7 from "node:os";
 import fs28 from "node:fs";
-import { randomUUID as randomUUID3 } from "node:crypto";
+import { randomUUID as randomUUID4 } from "node:crypto";
 var now = () => (/* @__PURE__ */ new Date()).toISOString();
 var text2 = (value) => sensitive(String(value)) ? "[redacted]" : String(value || "").replace(/[\r\n\x00-\x1f]+/gu, " ").trim().slice(0, 320);
 var active = (tasks, branch) => tasks.find((t) => t.branch === branch && !t.archivedAt);
@@ -5263,7 +5482,7 @@ function isPidAlive(pid) {
   }
 }
 function acquireLock(lock) {
-  const token2 = `${process.pid}:${Date.now()}:${randomUUID3().slice(0, 8)}`;
+  const token2 = `${process.pid}:${Date.now()}:${randomUUID4().slice(0, 8)}`;
   let lastError;
   for (let attempt = 0; attempt <= LOCK_RETRIES; attempt += 1) {
     try {
@@ -5334,7 +5553,7 @@ function event(task, kind) {
 }
 function fresh(root, branch, worktreePath, opts) {
   const head = git(root, "rev-parse", "--verify", `refs/heads/${branch}`);
-  const taskId = `task-${randomUUID3().slice(0, 12)}`;
+  const taskId = `task-${randomUUID4().slice(0, 12)}`;
   return {
     taskId,
     branch,
@@ -5461,8 +5680,8 @@ function hookTask(root, input, kind, env = process.env, protectedBranches = []) 
 }
 
 // craft-super-code/hooks/stop-gate.mjs
-import fs52 from "node:fs";
-import path48 from "node:path";
+import fs53 from "node:fs";
+import path49 from "node:path";
 import { fileURLToPath as fileURLToPath13 } from "node:url";
 
 // craft-super-code/scripts/lib/assurance.mjs
@@ -10737,8 +10956,8 @@ function deliveryGuard(root, taskId, owner = process.env.SC_SESSION_ID) {
 }
 
 // craft-super-code/hooks/context-monitor.mjs
-import fs49 from "node:fs";
-import path45 from "node:path";
+import fs50 from "node:fs";
+import path46 from "node:path";
 
 // craft-super-code/scripts/lib/rollover.mjs
 import fs48 from "node:fs";
@@ -10746,47 +10965,319 @@ import path44 from "node:path";
 
 // craft-super-code/hooks/context-monitor.mjs
 import { fileURLToPath as fileURLToPath10 } from "node:url";
+
+// shared/host-adapter.mjs
+import fs49 from "node:fs";
+import os13 from "node:os";
+import path45 from "node:path";
+var INITIAL_TAIL_BYTES = 64 * 1024;
+var MAX_TAIL_BYTES = 4 * 1024 * 1024;
+function positiveInt(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+function shellQuoteSingle(text3) {
+  return `'${String(text3).replace(/'/gu, `'"'"'`)}'`;
+}
+function readTailJsonlUsage(transcriptPath, extractUsage, options = {}) {
+  if (!transcriptPath || typeof transcriptPath !== "string") {
+    return { tokens: null, capacity: null, parseErrors: 0, windowBytes: 0, error: "missing_path" };
+  }
+  const initialBytes = positiveInt(options.initialBytes, INITIAL_TAIL_BYTES);
+  const maxBytes = Math.max(initialBytes, positiveInt(options.maxBytes, MAX_TAIL_BYTES));
+  let fd;
+  try {
+    fd = fs49.openSync(transcriptPath, "r");
+    const size = fs49.fstatSync(fd).size;
+    if (size === 0) {
+      return { tokens: null, capacity: null, parseErrors: 0, windowBytes: 0, error: null };
+    }
+    let windowBytes = Math.min(size, initialBytes);
+    let parseErrors = 0;
+    while (true) {
+      const start = Math.max(0, size - windowBytes);
+      const length = size - start;
+      const buf = Buffer.alloc(length);
+      fs49.readSync(fd, buf, 0, length, start);
+      let text3 = buf.toString("utf8");
+      if (start > 0) {
+        const firstNewline = text3.indexOf("\n");
+        if (firstNewline === -1) {
+          if (windowBytes >= size || windowBytes >= maxBytes) {
+            return { tokens: null, capacity: null, parseErrors: parseErrors + 1, windowBytes, error: "line_exceeds_window" };
+          }
+          windowBytes = Math.min(size, maxBytes, windowBytes * 4);
+          continue;
+        }
+        text3 = text3.slice(firstNewline + 1);
+      }
+      const lines2 = text3.split("\n");
+      parseErrors = 0;
+      for (let i = lines2.length - 1; i >= 0; i -= 1) {
+        const line = lines2[i].trim();
+        if (!line) continue;
+        let entry;
+        try {
+          entry = JSON.parse(line);
+        } catch {
+          parseErrors += 1;
+          continue;
+        }
+        const extracted = extractUsage(entry);
+        if (extracted && typeof extracted.tokens === "number" && Number.isFinite(extracted.tokens)) {
+          return {
+            tokens: extracted.tokens,
+            capacity: typeof extracted.capacity === "number" && extracted.capacity > 0 ? extracted.capacity : null,
+            parseErrors,
+            windowBytes,
+            error: null
+          };
+        }
+      }
+      if (start === 0 || windowBytes >= maxBytes) {
+        return { tokens: null, capacity: null, parseErrors, windowBytes, error: parseErrors > 0 ? "parse_errors" : null };
+      }
+      windowBytes = Math.min(size, maxBytes, windowBytes * 4);
+    }
+  } catch (err) {
+    return { tokens: null, capacity: null, parseErrors: 0, windowBytes: 0, error: err?.code || "read_error" };
+  } finally {
+    if (fd !== void 0) {
+      try {
+        fs49.closeSync(fd);
+      } catch {
+      }
+    }
+  }
+}
+function extractClaudeUsage(entry) {
+  const u = entry?.message?.usage;
+  if (!u || typeof u.input_tokens !== "number") return null;
+  const tokens = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+  return { tokens, capacity: null };
+}
+function extractCodexUsage(entry) {
+  const payload = entry?.payload;
+  if (!payload || typeof payload !== "object") return null;
+  if (entry.type === "event_msg" && payload.type === "token_count" && payload.info && typeof payload.info === "object") {
+    const u = payload.info.last_token_usage || payload.info.total_token_usage;
+    if (u && typeof u.input_tokens === "number") {
+      const tokens = u.input_tokens;
+      const capacity = typeof payload.info.model_context_window === "number" ? payload.info.model_context_window : null;
+      return { tokens, capacity };
+    }
+  }
+  if (entry.type === "token_usage_record" && payload.usage && typeof payload.usage.input_tokens === "number") {
+    return { tokens: payload.usage.input_tokens, capacity: null };
+  }
+  return null;
+}
+function extractAntigravityUsage(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const src = entry.usage && typeof entry.usage === "object" ? entry.usage : entry.usageMetadata && typeof entry.usageMetadata === "object" ? entry.usageMetadata : entry;
+  const inputTokens = src.input_tokens ?? src.promptTokenCount;
+  if (typeof inputTokens !== "number" || !Number.isFinite(inputTokens)) return null;
+  const cacheRead = typeof (src.cache_read_tokens ?? src.cachedContentTokenCount ?? src.cache_read_input_tokens) === "number" ? src.cache_read_tokens ?? src.cachedContentTokenCount ?? src.cache_read_input_tokens : 0;
+  const cacheWrite = typeof (src.cache_write_tokens ?? src.cache_creation_input_tokens) === "number" ? src.cache_write_tokens ?? src.cache_creation_input_tokens : 0;
+  const tokens = src.input_tokens !== void 0 ? inputTokens + cacheRead + cacheWrite : Math.max(inputTokens, cacheRead);
+  const capacity = typeof (src.context_window_size ?? entry.context_window_size) === "number" ? src.context_window_size ?? entry.context_window_size : null;
+  return { tokens, capacity };
+}
+function locateCodexTranscript(sessionId, env = process.env) {
+  if (!sessionId) return null;
+  const base = env.CODEX_HOME || path45.join(os13.homedir(), ".codex");
+  const sessionsDir = path45.join(base, "sessions");
+  if (!fs49.existsSync(sessionsDir)) return null;
+  const safeId = String(sessionId).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const exactRe = new RegExp(`(?:^|[-_.])${safeId}(?:\\.|[-_]|$)`, "u");
+  const queue = [sessionsDir];
+  let visited = 0;
+  let newestMatch = null;
+  let newestMtime = -1;
+  while (queue.length > 0 && visited < 120) {
+    const dir = queue.pop();
+    let entries;
+    try {
+      entries = fs49.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const dirs = entries.filter((e) => e.isDirectory()).sort((a, b) => a.name.localeCompare(b.name));
+    const files2 = entries.filter((e) => e.isFile() && e.name.endsWith(".jsonl")).sort((a, b) => b.name.localeCompare(a.name));
+    for (const ent of dirs) {
+      queue.push(path45.join(dir, ent.name));
+    }
+    for (const ent of files2) {
+      visited += 1;
+      if (visited > 120) break;
+      if (!exactRe.test(ent.name)) continue;
+      const full = path45.join(dir, ent.name);
+      try {
+        const mtime = fs49.statSync(full).mtimeMs;
+        if (mtime > newestMtime) {
+          newestMtime = mtime;
+          newestMatch = full;
+        }
+      } catch {
+      }
+    }
+  }
+  return newestMatch;
+}
+function locateAntigravityTranscript(conversationId, env = process.env) {
+  if (!conversationId || /[\\/]/u.test(conversationId) || conversationId.includes("..")) return null;
+  const roots = env.ANTIGRAVITY_DATA_DIR ? [path45.join(env.ANTIGRAVITY_DATA_DIR, "brain")] : [
+    path45.join(os13.homedir(), ".gemini", "antigravity-cli", "brain"),
+    path45.join(os13.homedir(), ".gemini", "antigravity", "brain"),
+    path45.join(os13.homedir(), ".gemini", "antigravity-ide", "brain")
+  ];
+  for (const root of roots) {
+    const candidate = path45.join(root, conversationId, ".system_generated", "logs", "transcript.jsonl");
+    if (fs49.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+function resolveUsagePct(tokens, capacity, source, diagnostic) {
+  if (tokens === null || !capacity || capacity <= 0) {
+    return { pct: null, tokens, capacity: capacity || null, source, diagnostic };
+  }
+  return { pct: tokens / capacity * 100, tokens, capacity, source, diagnostic };
+}
+var ADAPTERS = /* @__PURE__ */ new Map();
+function registerHostAdapter(adapter) {
+  if (!adapter || typeof adapter.id !== "string" || !adapter.id.trim()) {
+    throw new Error("Host adapter requires a non-empty id");
+  }
+  ADAPTERS.set(adapter.id.toLowerCase(), Object.freeze({ ...adapter, id: adapter.id.toLowerCase() }));
+}
+function getHostAdapter(id) {
+  return ADAPTERS.get(String(id || "").toLowerCase()) || null;
+}
+registerHostAdapter({
+  id: "claude",
+  detect(input, env = process.env) {
+    return Boolean(env.CLAUDE_PLUGIN_ROOT || env.CLAUDECODE || input?.context_window?.context_window_size);
+  },
+  sessionId(input, env = process.env) {
+    return env.SC_SESSION_ID || input?.session_id || input?.sessionId || "";
+  },
+  rolloverAction() {
+    return "/craft-super-code:craft-rollover";
+  },
+  buildResumeCommand(promptOneLine, model = "") {
+    const m = model ? ` --model ${shellQuoteSingle(model)}` : "";
+    return `claude${m} ${shellQuoteSingle(promptOneLine)}`;
+  },
+  readContextUsage(input, env = process.env, options = {}) {
+    if (typeof input?.context_usage_pct === "number" && Number.isFinite(input.context_usage_pct)) {
+      return { pct: input.context_usage_pct, tokens: null, capacity: null, source: "explicit", diagnostic: null };
+    }
+    const capacity = positiveInt(input?.context_window?.context_window_size, positiveInt(env.SC_CONTEXT_WINDOW_TOKENS, 0));
+    if (!input?.transcript_path || !capacity) {
+      return { pct: null, tokens: null, capacity: capacity || null, source: "claude_unavailable", diagnostic: null };
+    }
+    const tail = readTailJsonlUsage(input.transcript_path, extractClaudeUsage, options);
+    return resolveUsagePct(tail.tokens, tail.capacity || capacity, "claude_transcript", tail.error);
+  }
+});
+registerHostAdapter({
+  id: "codex",
+  detect(input, env = process.env) {
+    return Boolean(!env.CLAUDE_PLUGIN_ROOT && !env.CLAUDECODE && (env.CODEX_SANDBOX || env.CODEX_THREAD_ID || env.CODEX_HOME));
+  },
+  sessionId(input, env = process.env) {
+    return env.SC_SESSION_ID || input?.session_id || env.CODEX_THREAD_ID || "";
+  },
+  rolloverAction() {
+    return "$craft-rollover";
+  },
+  buildResumeCommand(promptOneLine, model = "") {
+    const m = model ? ` -m ${shellQuoteSingle(model)}` : "";
+    return `codex${m} ${shellQuoteSingle(promptOneLine)}`;
+  },
+  readContextUsage(input, env = process.env, options = {}) {
+    if (typeof input?.context_usage_pct === "number" && Number.isFinite(input.context_usage_pct)) {
+      return { pct: input.context_usage_pct, tokens: null, capacity: null, source: "explicit", diagnostic: null };
+    }
+    const session = this.sessionId(input, env);
+    const tp = input?.transcript_path || locateCodexTranscript(session, env);
+    if (!tp) return { pct: null, tokens: null, capacity: null, source: "codex_unavailable", diagnostic: null };
+    const tail = readTailJsonlUsage(tp, extractCodexUsage, options);
+    const capacity = tail.capacity || positiveInt(input?.context_window?.context_window_size, positiveInt(env.SC_CONTEXT_WINDOW_TOKENS, 2e5));
+    return resolveUsagePct(tail.tokens, capacity, "codex_transcript", tail.error);
+  }
+});
+registerHostAdapter({
+  id: "antigravity",
+  detect(input, env = process.env) {
+    if (input?.hookEventName || input?.conversationId || input?.toolCall || typeof input?.terminationReason === "string") {
+      return true;
+    }
+    if (input?.hook_event_name || env.CLAUDECODE || env.CLAUDE_PLUGIN_ROOT || env.CODEX_THREAD_ID || env.CODEX_SANDBOX) {
+      return false;
+    }
+    return Boolean(env.ANTIGRAVITY_DATA_DIR || env.PLUGIN_DATA);
+  },
+  sessionId(input, env = process.env) {
+    return env.SC_SESSION_ID || input?.conversationId || input?.session_id || "";
+  },
+  rolloverAction() {
+    return "/craft-rollover";
+  },
+  buildResumeCommand(promptOneLine, model = "") {
+    const m = model ? ` --model ${shellQuoteSingle(model)}` : "";
+    return `agy${m} -i ${shellQuoteSingle(promptOneLine)}`;
+  },
+  readContextUsage(input, env = process.env, options = {}) {
+    if (typeof input?.context_usage_pct === "number" && Number.isFinite(input.context_usage_pct)) {
+      return { pct: input.context_usage_pct, tokens: null, capacity: null, source: "explicit", diagnostic: null };
+    }
+    const convId = input?.conversationId || input?.session_id || "";
+    const tp = input?.transcript_path || locateAntigravityTranscript(convId, env);
+    if (!tp) return { pct: null, tokens: null, capacity: null, source: "antigravity_unavailable", diagnostic: null };
+    const tail = readTailJsonlUsage(tp, extractAntigravityUsage, options);
+    const capacity = tail.capacity || positiveInt(input?.context_window?.context_window_size, positiveInt(env.SC_CONTEXT_WINDOW_TOKENS, 1e6));
+    return resolveUsagePct(tail.tokens, capacity, "antigravity_transcript", tail.error);
+  }
+});
+function resolveHostAdapter(input = {}, options = {}) {
+  const env = options.env || process.env;
+  if (options.host) {
+    const explicit = getHostAdapter(options.host);
+    if (explicit) return explicit;
+  }
+  for (const preferred of ["antigravity", "codex", "claude"]) {
+    const adapter = ADAPTERS.get(preferred);
+    if (adapter && adapter.detect(input, env)) return adapter;
+  }
+  for (const adapter of ADAPTERS.values()) {
+    if (!["antigravity", "codex", "claude"].includes(adapter.id) && adapter.detect(input, env)) return adapter;
+  }
+  return ADAPTERS.get("claude");
+}
+
+// craft-super-code/hooks/context-monitor.mjs
 var inject = (message) => ({ injectSteps: [{ systemMessage: { systemMessage: "\u4EC5\u5728\u672C\u8F6E\u6700\u7EC8\u56DE\u590D\u672B\u5C3E\u63D0\u793A\uFF0C\u4E0D\u8981\u542F\u52A8\u4F1A\u8BDD\u3002" + message } }] });
 var COMPACTIONS = 3;
 var FALLBACK_TURNS = 40;
-function lastUsageTokens(transcriptPath) {
-  const fd = fs49.openSync(transcriptPath, "r");
-  try {
-    const size = fs49.fstatSync(fd).size;
-    const start = Math.max(0, size - 65536);
-    const buf = Buffer.alloc(size - start);
-    fs49.readSync(fd, buf, 0, buf.length, start);
-    const lines2 = buf.toString("utf8").split("\n");
-    for (let i = lines2.length - 1; i >= 0; i -= 1) {
-      const line = lines2[i].trim();
-      if (!line) continue;
-      let entry;
-      try {
-        entry = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      const u = entry?.message?.usage;
-      if (u && typeof u.input_tokens === "number") {
-        return (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
-      }
-    }
-    return null;
-  } finally {
-    fs49.closeSync(fd);
+var HIGH_USAGE_THRESHOLD_PCT = 75;
+var DEFAULT_REWARN_DELTA_PCT = 20;
+var DEFAULT_REWARN_TURNS = 8;
+function readContextUsage(input, options, env) {
+  const adapter = resolveHostAdapter(input, { host: options.host, env });
+  if (typeof input.context_usage_pct === "number" && Number.isFinite(input.context_usage_pct)) {
+    return { adapter, reading: { pct: input.context_usage_pct, tokens: null, capacity: null, source: "explicit", diagnostic: null } };
   }
-}
-function contextUsagePct(input, options) {
-  if (typeof input.context_usage_pct === "number") return input.context_usage_pct;
-  if (!(options.stop || input.hook_event_name === "PostCompact")) return null;
-  const capacity = input.context_window?.context_window_size;
-  if (!input.transcript_path || typeof capacity !== "number" || capacity <= 0) return null;
-  try {
-    const tokens = lastUsageTokens(input.transcript_path);
-    return tokens === null ? null : tokens / capacity * 100;
-  } catch {
-    return null;
+  const onBoundary = Boolean(options.stop || input.hook_event_name === "PostCompact" || input.hookEventName === "PreInvocation" && input.invocationNum === 0);
+  if (!onBoundary) {
+    return { adapter, reading: { pct: null, tokens: null, capacity: null, source: "skipped", diagnostic: null } };
   }
+  const reading = adapter.readContextUsage(input, env);
+  if (reading.diagnostic && reading.diagnostic !== "missing_path") {
+    process.stderr.write(`[craft] context usage diagnostic (${adapter.id}/${reading.source}): ${reading.diagnostic}
+`);
+  }
+  return { adapter, reading };
 }
 function handleContextMonitor(input, options = {}) {
   const env = options.env || process.env;
@@ -10800,12 +11291,12 @@ function handleContextMonitor(input, options = {}) {
   try {
     const event2 = post ? toolEvent(input) : "";
     const dir = rolloverDir(env);
-    const file = path45.join(dir, digest(session) + ".json");
-    const fileExists = fs49.existsSync(file);
+    const file = path46.join(dir, digest(session) + ".json");
+    const fileExists = fs50.existsSync(file);
     if (post && !event2 && !fileExists) return {};
-    const counts = fileExists ? JSON.parse(fs49.readFileSync(file, "utf8")) : { compact: 0, turns: 0 };
+    const counts = fileExists ? JSON.parse(fs50.readFileSync(file, "utf8")) : { compact: 0, turns: 0 };
     if (post && !counts.pending && !event2) return {};
-    const root = path45.resolve(options.root || input.cwd || input.workspacePaths?.[0] || process.cwd());
+    const root = path46.resolve(options.root || input.cwd || input.workspacePaths?.[0] || process.cwd());
     const state = options.state || readTaskState(root, { taskId: env.SC_TASK_ID });
     const task = state.task;
     const request = submit || preview ? parseRequest(input.prompt || input.lastUserInput) : {};
@@ -10814,7 +11305,7 @@ function handleContextMonitor(input, options = {}) {
       const key2 = digest(JSON.stringify([root, task.taskId, task.planHash, message]));
       if (counts.lastHint === key2) return true;
       counts.lastHint = key2;
-      fs49.mkdirSync(dir, { recursive: true, mode: 448 });
+      fs50.mkdirSync(dir, { recursive: true, mode: 448 });
       atomic(file, JSON.stringify(counts));
       return false;
     };
@@ -10847,7 +11338,7 @@ function handleContextMonitor(input, options = {}) {
         const category2 = request.fresh ? "switchShown" : "driftShown";
         if (counts[category2]) return {};
         counts[category2] = true;
-        fs49.mkdirSync(dir, { recursive: true, mode: 448 });
+        fs50.mkdirSync(dir, { recursive: true, mode: 448 });
         atomic(file, JSON.stringify(counts));
         const message = request.fresh ? "\u72EC\u7ACB\u9700\u6C42\u5EFA\u8BAE\u5F00\u7A7A\u767D\u4F1A\u8BDD\uFF0C\u4E0D\u7EE7\u627F\u4E0A\u4E00\u4EFB\u52A1\u7684\u4EA4\u63A5\u548C\u6388\u6743\u3002\u82E5\u4ECD\u662F\u539F\u4EFB\u52A1\u53EF\u7EE7\u7EED\u3002" : "\u5EFA\u8BAE\u6838\u5BF9\u6700\u65B0\u5DEE\u5F02\u548C\u7528\u6237\u7EA6\u675F\uFF0C\u6536\u5C3E\u540E\u53EF\u8F93\u5165\u300C\u51C6\u5907\u4EA4\u63A5\u300D\u5728\u65B0\u4F1A\u8BDD\u7EE7\u7EED\u3002";
         return preview ? inject(message) : { systemMessage: message };
@@ -10873,34 +11364,75 @@ function handleContextMonitor(input, options = {}) {
       }
     }
     if (finished) return {};
-    if (counts.shown && !compact) return {};
+    const { adapter, reading } = readContextUsage(input, options, env);
+    const usagePct = reading.pct;
+    const deltaStep = /^[1-9]\d{0,2}$/u.test(String(env.SC_ROLLOVER_DELTA_PCT || "")) ? Number(env.SC_ROLLOVER_DELTA_PCT) : DEFAULT_REWARN_DELTA_PCT;
+    const remindTurns = /^[1-9]\d{0,2}$/u.test(String(env.SC_ROLLOVER_REMIND_TURNS || "")) ? Number(env.SC_ROLLOVER_REMIND_TURNS) : DEFAULT_REWARN_TURNS;
     if (compact) {
       delete counts.lastHint;
       counts.compact++;
+      if (usagePct === null || usagePct < HIGH_USAGE_THRESHOLD_PCT) {
+        delete counts.high;
+        delete counts.lastWarnedPct;
+        delete counts.lastWarnedTurn;
+      }
     } else if (options.stop) {
       if (input.turn_id && input.turn_id === counts.lastTurn) return {};
       counts.lastTurn = input.turn_id;
       counts.turns++;
     }
-    const usagePct = contextUsagePct(input, options);
-    if (usagePct !== null && usagePct >= 75) counts.high = true;
+    let rewarnHigh = false;
+    if (usagePct !== null) {
+      counts.lastPct = Math.round(usagePct);
+      if (usagePct >= HIGH_USAGE_THRESHOLD_PCT) {
+        counts.high = true;
+        if (counts.shown || typeof counts.lastWarnedPct === "number") {
+          if (typeof counts.lastWarnedPct !== "number") {
+            rewarnHigh = true;
+          } else {
+            const prevTurn = typeof counts.lastWarnedTurn === "number" ? counts.lastWarnedTurn : 0;
+            if (usagePct >= counts.lastWarnedPct + deltaStep || options.stop && counts.turns - prevTurn >= remindTurns) {
+              rewarnHigh = true;
+            }
+          }
+        }
+      } else {
+        delete counts.high;
+        delete counts.lastWarnedPct;
+        delete counts.lastWarnedTurn;
+      }
+    }
+    if (counts.shown && !counts.pending && !compact && !rewarnHigh && !options.signal) {
+      if (usagePct !== null || options.stop) {
+        fs50.mkdirSync(dir, { recursive: true, mode: 448 });
+        atomic(file, JSON.stringify(counts));
+      }
+      return {};
+    }
     if (options.signal) counts.signal = options.signal;
     const threshold = /^[1-9]\d{0,2}$/u.test(env.SC_ROLLOVER_AFTER) ? Number(env.SC_ROLLOVER_AFTER) : COMPACTIONS;
-    const due = counts.next != null ? counts.compact >= counts.next : counts.signal || counts.high || counts.compact >= threshold || counts.compact === 0 && counts.turns + Number(preview) >= FALLBACK_TURNS;
+    const due = Boolean(counts.pending) || rewarnHigh || (counts.next != null ? counts.compact >= counts.next || Boolean(counts.high && counts.lastWarnedPct == null) : counts.signal || counts.high || counts.compact >= threshold || counts.compact === 0 && counts.turns + Number(preview) >= FALLBACK_TURNS);
     if (preview && !due) return {};
-    counts.shown = due && !compact && !(options.stop && options.host === "antigravity");
-    counts.pending = Boolean(due && !counts.shown);
-    if (counts.shown) counts.next = counts.compact + 2;
-    fs49.mkdirSync(dir, { recursive: true, mode: 448 });
+    const willShow = due && !compact && !(options.stop && adapter.id === "antigravity");
+    counts.shown = willShow || Boolean(counts.shown && !compact && !due);
+    counts.pending = Boolean(due && !willShow);
+    if (willShow) {
+      counts.next = counts.compact + 2;
+      if (counts.high) {
+        counts.lastWarnedPct = usagePct !== null ? Math.round(usagePct) : HIGH_USAGE_THRESHOLD_PCT;
+        counts.lastWarnedTurn = counts.turns;
+      }
+    }
+    fs50.mkdirSync(dir, { recursive: true, mode: 448 });
     atomic(file, JSON.stringify(counts));
-    if (!counts.shown) return {};
+    if (!willShow) return {};
     let reason = counts.compact ? `\u5DF2\u538B\u7F29 ${counts.compact} \u6B21` : `\u5DF2\u5B8C\u6210 ${counts.turns} \u8F6E\u5BF9\u8BDD`;
-    if (counts.high) reason = "\u4E0A\u4E0B\u6587\u5360\u7528\u8F83\u9AD8";
+    if (counts.high) reason = usagePct !== null ? `\u4E0A\u4E0B\u6587\u5360\u7528\u8F83\u9AD8\uFF08\u7EA6 ${Math.round(usagePct)}%\uFF09` : "\u4E0A\u4E0B\u6587\u5360\u7528\u8F83\u9AD8";
     if (counts.signal) reason = counts.signal;
     const advice = reason + "\u3002\u540C\u4E00\u4EFB\u52A1\u4ECD\u6709\u5F85\u529E\u65F6\uFF0C\u5728\u672C\u8F6E\u5B89\u5168\u505C\u987F\u70B9\u81EA\u52A8\u8C03\u7528 craft-rollover \u51C6\u5907\u4EA4\u63A5\uFF0C\u4F7F\u7528\u5BBF\u4E3B\u4EA4\u4E92\u9009\u9879\u63D0\u4F9B\u300C\u6362\u4E2A\u4F1A\u8BDD\u7EE7\u7EED\u300D\u300C\u7EE7\u7EED\u5F53\u524D\u4F1A\u8BDD\u300D\u300C\u67E5\u770B\u4EA4\u63A5\u8BE6\u60C5\u300D\u3002\u53EA\u6709\u7528\u6237\u9009\u62E9\u6362\u4F1A\u8BDD\u624D\u542F\u52A8\u3002\u5DF2\u5B8C\u6210\u3001\u72EC\u7ACB\u65B0\u9700\u6C42\u6216\u6B63\u5728\u4EA4\u63A5\u65F6\u8DF3\u8FC7\u3002";
     if (preview) return inject(advice);
     if (post || submit) return { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: advice } };
-    const action = options.host === "codex" ? "$craft-rollover" : "/craft-super-code:craft-rollover";
+    const action = adapter.rolloverAction();
     return { systemMessage: `${reason}\u3002\u56DE\u590D\u300C\u6362\u4E2A\u4F1A\u8BDD\u7EE7\u7EED\u300D\u5373\u53EF\u4EA4\u63A5\uFF0C\u6216\u7528 ${action} \u67E5\u770B\u8BE6\u60C5\u3002` };
   } catch (error) {
     process.stderr.write("[craft] context advice unavailable: " + error.message + "\n");
@@ -10927,20 +11459,22 @@ async function runContextMonitorCli({ stdin = process.stdin, stdout = process.st
   stdout.write(`${JSON.stringify(processRawContextMonitor(raw, host ? { host } : {}))}
 `);
 }
-var invokedDirectly7 = Boolean(process.argv[1]) && fs49.existsSync(process.argv[1]) && fs49.realpathSync(process.argv[1]) === fileURLToPath10(import.meta.url) && path45.basename(process.argv[1]) === "context-monitor.mjs";
+var invokedDirectly7 = Boolean(process.argv[1]) && fs50.existsSync(process.argv[1]) && fs50.realpathSync(process.argv[1]) === fileURLToPath10(import.meta.url) && path46.basename(process.argv[1]) === "context-monitor.mjs";
 if (invokedDirectly7) {
   await runContextMonitorCli();
 }
 
 // craft-super-code/hooks/quality-gate.mjs
-import fs51 from "node:fs";
-import path47 from "node:path";
+import { createHash as createHash18 } from "node:crypto";
+import { spawn } from "node:child_process";
+import fs52 from "node:fs";
+import path48 from "node:path";
 import { fileURLToPath as fileURLToPath12 } from "node:url";
 import { parseArgs as parseArgs9 } from "node:util";
 
 // craft-super-code/scripts/quality-gates.mjs
-import fs50 from "node:fs";
-import path46 from "node:path";
+import fs51 from "node:fs";
+import path47 from "node:path";
 import { parseArgs as parseArgs8 } from "node:util";
 import { fileURLToPath as fileURLToPath11 } from "node:url";
 var MODES = ["fast", "full", "docs"];
@@ -10979,7 +11513,7 @@ function runQualityChecks({ root, mode, timeout, report: report2, deadline = Inf
     commands: results,
     skipped
   };
-  if (report2) writeJson(path46.resolve(report2), result);
+  if (report2) writeJson(path47.resolve(report2), result);
   return result;
 }
 function formatQualityReport(report2) {
@@ -11010,12 +11544,12 @@ function main8() {
     help: { type: "boolean", short: "h" }
   } });
   if (values.help) return console.log(USAGE);
-  const root = path46.resolve(values.root ?? process.cwd());
+  const root = path47.resolve(values.root ?? process.cwd());
   const mode = values.mode ?? "all";
   const timeout = Number(values.timeout ?? 12e4);
   if (!Number.isSafeInteger(timeout) || timeout < 1e3) throw new Error("--timeout must be an integer >= 1000");
-  if (!fs50.existsSync(root) || !fs50.statSync(root).isDirectory()) throw new Error("project root not found");
-  const policy = readJson(values.policy ?? path46.join(root, ".super-code", "policy.json"));
+  if (!fs51.existsSync(root) || !fs51.statSync(root).isDirectory()) throw new Error("project root not found");
+  const policy = readJson(values.policy ?? path47.join(root, ".super-code", "policy.json"));
   if (!policy?.checks) throw new Error("no checks found in policy\nRun: node scripts/init-policy.mjs --dir . --detect");
   const selected = selectChecks(policy.checks, mode);
   if (!values.check && selected.commands.length) throw new Error("untrusted_configuration: review policy.checks and pass --check for a manual or CI run");
@@ -11023,7 +11557,7 @@ function main8() {
   console.log(values.json ? JSON.stringify(report2, null, 2) : formatQualityReport(report2));
   process.exitCode = report2.ok ? 0 : 1;
 }
-if (path46.basename(process.argv[1] || "") === "quality-gates.mjs" && path46.resolve(process.argv[1]) === fileURLToPath11(import.meta.url)) {
+if (path47.basename(process.argv[1] || "") === "quality-gates.mjs" && path47.resolve(process.argv[1]) === fileURLToPath11(import.meta.url)) {
   try {
     main8();
   } catch (error) {
@@ -11035,22 +11569,53 @@ ${USAGE}`);
 
 // craft-super-code/hooks/quality-gate.mjs
 var GATE_TIMEOUT_MS = 12e4;
-var USAGE2 = `quality-gate.mjs \u2014 Stop \u8D28\u91CF\u95E8
-\u7528\u6CD5\uFF1Anode hooks/quality-gate.mjs [JSON \u6216\u6587\u4EF6\u8DEF\u5F84] [--root DIR] [--json] [--help]
-\u9ED8\u8BA4\u4ECE stdin \u8BFB\u53D6\u3002SC_QUALITY_GATE_MODE=fast|full|docs|all\uFF0CSC_QUALITY_GATE_ENABLED=false \u7981\u7528\u3002`;
-function decideQualityGate(root, env = process.env, timeout = GATE_TIMEOUT_MS) {
-  const policyPath = path47.join(root, ".super-code", "policy.json");
+var DEFAULT_CACHE_TTL_MS = 30 * 6e4;
+var USAGE2 = `quality-gate.mjs \u2014 Stop \u8D28\u91CF\u95E8\uFF08\u9ED8\u8BA4\u6309\u5B8C\u6574\u5DE5\u4F5C\u6811\u6307\u7EB9\u590D\u7528\u7F13\u5B58\u62A5\u544A\uFF0C--full \u5F3A\u5236\u540C\u6B65\u91CD\u8DD1\uFF09
+\u7528\u6CD5\uFF1Anode hooks/quality-gate.mjs [JSON \u6216\u6587\u4EF6\u8DEF\u5F84] [--root DIR] [--full] [--json] [--help]
+\u9ED8\u8BA4\u4ECE stdin \u8BFB\u53D6\u3002SC_QUALITY_GATE_MODE=fast|full|docs|all\uFF0CSC_QUALITY_GATE_CACHE=auto|off\uFF0CSC_QUALITY_GATE_ASYNC=true\uFF0CSC_QUALITY_GATE_ENABLED=false \u7981\u7528\u3002`;
+function workspaceQualityFingerprint(root, mode, checksDigest) {
+  if (!fs52.existsSync(path48.join(root, ".git"))) return null;
+  const fp = computeTargetFingerprint(root, { scope: "workspace" });
+  if (!fp?.ok || !fp.digest) return null;
+  return "sha256:" + createHash18("sha256").update(JSON.stringify({ head: fp.headSha, treeDigest: fp.digest, mode, checksDigest })).digest("hex");
+}
+function readCachedQualityReport(reportPath, expectedFingerprint, env) {
+  if (!expectedFingerprint || !fs52.existsSync(reportPath)) return null;
+  try {
+    const stat3 = fs52.lstatSync(reportPath);
+    if (!stat3.isFile() || stat3.size > 4 * 1024 * 1024) return null;
+    const cached = JSON.parse(fs52.readFileSync(reportPath, "utf8"));
+    if (cached?.schema !== "super-code.quality.v1" || cached.cache_fingerprint !== expectedFingerprint) return null;
+    const ttl = Number(env.SC_QUALITY_GATE_CACHE_TTL_MS || DEFAULT_CACHE_TTL_MS);
+    const maxAge = Number.isFinite(ttl) && ttl > 0 ? ttl : DEFAULT_CACHE_TTL_MS;
+    const age = Date.now() - Date.parse(cached.generated_at);
+    if (!Number.isFinite(age) || age < 0 || age > maxAge) return null;
+    return cached;
+  } catch {
+    return null;
+  }
+}
+function formatBlockResult(result) {
+  const output = wrapUntrustedBlock("quality-gate-output", formatQualityReport(result).slice(-800), { source: "command-output" });
+  const reason = `\u8D28\u91CF\u95E8\u672A\u901A\u8FC7\uFF08\u9000\u51FA\u7801 1\uFF09\u3002
+${wrapUntrustedDocument([output])}
+\u91CD\u4FEE\u8981\u6C42\uFF1A\u8FD0\u884C craft-verify \u6216\u4F7F\u7528\u63D2\u4EF6\u7684 rework.mjs start --root . --gate quality --reason 'quality gate failed' --command 'craft-verify' --exit-code 1\uFF0C\u4FEE\u590D\u540E\u8DD1 verify \u95ED\u73AF\u3002`;
+  return { decision: "block", reason };
+}
+function decideQualityGate(root, env = process.env, timeout = GATE_TIMEOUT_MS, options = {}) {
+  const policyPath = path48.join(root, ".super-code", "policy.json");
   const inactive = { continue: true, reason: "\u9879\u76EE\u672A\u63A5\u5165\u8D28\u91CF\u95E8\uFF08checks \u7F3A\u5931\u6216\u65E0 fast/full \u547D\u4EE4\uFF09" };
-  if (!fs51.existsSync(policyPath)) return inactive;
+  if (!fs52.existsSync(policyPath)) return inactive;
   if (String(env.SC_QUALITY_GATE_ENABLED).trim().toLowerCase() === "false") return { continue: true, reason: "\u8D28\u91CF\u95E8\u5DF2\u7981\u7528" };
   let checks;
   try {
-    checks = JSON.parse(fs51.readFileSync(policyPath, "utf8"))?.checks;
+    checks = JSON.parse(fs52.readFileSync(policyPath, "utf8"))?.checks;
   } catch {
     return { continue: true, reason: "policy.json \u65E0\u6CD5\u8BFB\u53D6\uFF0C\u672A\u6267\u884C\u8D28\u91CF\u95E8" };
   }
   if (!checks) return inactive;
   const mode = String(env.SC_QUALITY_GATE_MODE || "all").trim();
+  const forceFull = Boolean(options.full) || String(env.SC_QUALITY_GATE_CACHE || "").trim().toLowerCase() === "off";
   try {
     const selected = selectChecks(checks, mode);
     if (!selected.commands.length || !selectChecks(checks, "all").commands.some((item) => item.mode !== "docs")) return inactive;
@@ -11063,14 +11628,45 @@ function decideQualityGate(root, env = process.env, timeout = GATE_TIMEOUT_MS) {
 ` + wrapUntrustedDocument([block]);
       return { continue: true, systemMessage };
     }
-    const report2 = path47.join(resolveRuntimeTmpDir(root, { dataDir }), "quality-report.json");
+    const report2 = path48.join(resolveRuntimeTmpDir(root, { dataDir }), "quality-report.json");
+    const fingerprint2 = workspaceQualityFingerprint(root, mode, digest3);
+    if (!forceFull) {
+      const cached = readCachedQualityReport(report2, fingerprint2, env);
+      if (cached) {
+        return cached.ok ? { continue: true } : formatBlockResult(cached);
+      }
+      if (String(env.SC_QUALITY_GATE_ASYNC || "").trim().toLowerCase() === "true") {
+        try {
+          const selfDir = path48.dirname(fileURLToPath12(import.meta.url));
+          const runnerScript = path48.join(selfDir, "quality-gate.mjs");
+          if (fs52.existsSync(runnerScript)) {
+            const child = spawn(process.execPath, [runnerScript, "--root", root, "--full", JSON.stringify({ hook_event_name: "Stop", cwd: root })], {
+              cwd: root,
+              env: { ...env, SC_QUALITY_GATE_ASYNC: "false" },
+              detached: true,
+              stdio: "ignore",
+              windowsHide: true
+            });
+            child.unref();
+            return { continue: true, systemMessage: "quality-gate: \u7F13\u5B58\u672A\u547D\u4E2D\uFF0C\u5DF2\u540E\u53F0\u5F02\u6B65\u6267\u884C\u8D28\u91CF\u95E8\uFF0C\u4E0B\u8F6E\u8BFB\u53D6\u7ED3\u679C\u3002" };
+          }
+        } catch {
+        }
+      }
+    }
     const result = runQualityChecks({ root, mode, timeout, deadline: Date.now() + timeout, report: report2 }, selected);
+    if (fingerprint2) {
+      try {
+        const enriched = { ...result, cache_fingerprint: fingerprint2 };
+        fs52.mkdirSync(path48.dirname(report2), { recursive: true, mode: 448 });
+        const tmp = `${report2}.${process.pid}.tmp`;
+        fs52.writeFileSync(tmp, JSON.stringify(enriched, null, 2) + "\n", { mode: 384 });
+        fs52.renameSync(tmp, report2);
+      } catch {
+      }
+    }
     if (result.ok) return { continue: true };
-    const output = wrapUntrustedBlock("quality-gate-output", formatQualityReport(result).slice(-800), { source: "command-output" });
-    const reason = `\u8D28\u91CF\u95E8\u672A\u901A\u8FC7\uFF08\u9000\u51FA\u7801 1\uFF09\u3002
-${wrapUntrustedDocument([output])}
-\u91CD\u4FEE\u8981\u6C42\uFF1A\u8FD0\u884C craft-verify \u6216\u4F7F\u7528\u63D2\u4EF6\u7684 rework.mjs start --root . --gate quality --reason 'quality gate failed' --command 'craft-verify' --exit-code 1\uFF0C\u4FEE\u590D\u540E\u8DD1 verify \u95ED\u73AF\u3002`;
-    return { decision: "block", reason };
+    return formatBlockResult(result);
   } catch {
     return { continue: true, systemMessage: "\u8D28\u91CF\u95E8\u6267\u884C\u5F02\u5E38\u6216\u8D85\u65F6\uFF0C\u672A\u786E\u8BA4\u901A\u8FC7\uFF0C\u8BF7\u68C0\u67E5\u6A21\u5F0F\u5E76\u624B\u52A8\u590D\u6838\u3002" };
   }
@@ -11078,13 +11674,14 @@ ${wrapUntrustedDocument([output])}
 async function main9() {
   const { values, positionals } = parseArgs9({ allowPositionals: true, options: {
     root: { type: "string" },
+    full: { type: "boolean" },
     json: { type: "boolean" },
     help: { type: "boolean", short: "h" }
   } });
   if (values.help) return console.log(USAGE2);
   const arg = positionals[0]?.trim();
   let raw = "";
-  if (arg) raw = arg.startsWith("{") ? arg : fs51.readFileSync(arg, "utf8");
+  if (arg) raw = arg.startsWith("{") ? arg : fs52.readFileSync(arg, "utf8");
   else if (!process.stdin.isTTY) {
     process.stdin.setEncoding("utf8");
     for await (const chunk of process.stdin) raw += chunk;
@@ -11095,11 +11692,11 @@ async function main9() {
   } catch {
     return console.log('{"continue":true}');
   }
-  const root = path47.resolve(values.root || input?.cwd || process.env.SC_ROOT || process.cwd());
-  const decision = input?.hook_event_name === "Stop" ? decideQualityGate(root) : { continue: true };
+  const root = path48.resolve(values.root || input?.cwd || process.env.SC_ROOT || process.cwd());
+  const decision = input?.hook_event_name === "Stop" ? decideQualityGate(root, process.env, GATE_TIMEOUT_MS, { full: values.full === true }) : { continue: true };
   console.log(JSON.stringify(decision));
 }
-if (path47.basename(process.argv[1] || "") === "quality-gate.mjs" && path47.resolve(process.argv[1]) === fileURLToPath12(import.meta.url)) {
+if (path48.basename(process.argv[1] || "") === "quality-gate.mjs" && path48.resolve(process.argv[1]) === fileURLToPath12(import.meta.url)) {
   main9().catch(() => {
     console.error(USAGE2);
     process.exitCode = 2;
@@ -11117,16 +11714,16 @@ function decideStopGate(input, options = {}) {
   if (String(env.SC_STOP_GATE || "").trim().toLowerCase() === "off") return allow();
   if (isAntigravity && input?.terminationReason && input.terminationReason !== "NO_TOOL_CALL") return allow();
   const started = performance.now();
-  const root = path48.resolve(input?.cwd || options.root || (Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : "") || process.cwd());
+  const root = path49.resolve(input?.cwd || options.root || (Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : "") || process.cwd());
   const host = isAntigravity ? "antigravity" : options.host;
   const maxRework = Math.max(1, Number(env.SC_MAX_REWORK_ROUNDS || DEFAULT_MAX_REWORK_ROUNDS));
   const state = readTaskState(root, { taskId: env.SC_TASK_ID, nowMs });
   const identity = { taskId: state.taskId };
   const session = ownerFor(input, env);
   const hasLoopFile = Boolean(readLoopState(root));
-  const hasVerifyFile = fs52.existsSync(findRuntimeFile(root, "verify-last.json"));
-  const hasBreakerFile = fs52.existsSync(findRuntimeFile(root, "circuit-breaker.json")) || fs52.existsSync(findRuntimeFile(root, "verify-strikes.json"));
-  const hasExistingBrief = Boolean(session && env.SC_CONTINUITY !== "off" && fs52.existsSync(briefFile(root, state, session, env)));
+  const hasVerifyFile = fs53.existsSync(findRuntimeFile(root, "verify-last.json"));
+  const hasBreakerFile = fs53.existsSync(findRuntimeFile(root, "circuit-breaker.json")) || fs53.existsSync(findRuntimeFile(root, "verify-strikes.json"));
+  const hasExistingBrief = Boolean(session && env.SC_CONTINUITY !== "off" && fs53.existsSync(briefFile(root, state, session, env)));
   const activeWorkflow = Boolean(state.exists || env.SC_TASK_ID || hasLoopFile || hasVerifyFile || hasBreakerFile || hasExistingBrief);
   const snapshot2 = input?.cwd || input?.workspacePaths?.length || options.root ? collectSnapshot(root) : null;
   const hasDirty = Boolean(snapshot2 && snapshot2.uncommitted !== "(clean)" && snapshot2.uncommitted !== "unavailable");
@@ -11243,7 +11840,7 @@ async function runStopGateCli({ stdin = process.stdin, stdout = process.stdout, 
   stdout.write(`${JSON.stringify(processRawStopGate(raw, { host }))}
 `);
 }
-var invokedDirectly8 = Boolean(process.argv[1]) && fs52.existsSync(process.argv[1]) && fs52.realpathSync(process.argv[1]) === fileURLToPath13(import.meta.url) && path48.basename(process.argv[1]) === "stop-gate.mjs";
+var invokedDirectly8 = Boolean(process.argv[1]) && fs53.existsSync(process.argv[1]) && fs53.realpathSync(process.argv[1]) === fileURLToPath13(import.meta.url) && path49.basename(process.argv[1]) === "stop-gate.mjs";
 if (invokedDirectly8) {
   const hostIdx = process.argv.indexOf("--host");
   const host = hostIdx >= 0 ? process.argv[hostIdx + 1] : void 0;

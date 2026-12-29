@@ -270,16 +270,141 @@ import { parseArgs } from "node:util";
 import { execFileSync as execFileSync2 } from "node:child_process";
 
 // ../craft-common/craft-common-base/dist/task-signals.js
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
 import fs3 from "node:fs";
 import path3 from "node:path";
+import { StringDecoder } from "node:string_decoder";
+var valid = (value) => Number.isSafeInteger(value) && value >= 0;
+var DAILY_SUMMARY_SCHEMA = "craft.trace.daily-summary.v1";
+var MAX_SUMMARY_BYTES = 262144;
+var MAX_STREAM_TRACE_BYTES = 32 * 1024 * 1024;
+function read(file, limit) {
+  if (!path3.isAbsolute(file))
+    throw new Error("Absolute path required");
+  const stat3 = fs3.lstatSync(file);
+  if (!stat3.isFile() || stat3.size > limit)
+    throw new Error("Unsupported file");
+  return fs3.readFileSync(file, "utf8");
+}
+function applyEventToBucket(bucket, event2) {
+  const m = event2.metrics ?? {};
+  const bump = (role, metric, n) => {
+    if (typeof n !== "number" || !valid(n))
+      return;
+    const map = bucket[role] ?? {};
+    const next = (map[metric] ?? 0) + n;
+    if (!valid(next)) {
+      bucket.incomplete = true;
+      return;
+    }
+    map[metric] = next;
+    bucket[role] = map;
+  };
+  switch (event2.plugin) {
+    case "craft-context":
+      if (event2.cmd === "hook-recall")
+        bump("recall", "displayed", m.displayed_count);
+      if (event2.cmd === "use")
+        bump("recall", "adoptions", Number(m.adopted === true));
+      break;
+    case "craft-codebase":
+      if (event2.cmd === "impact") {
+        bump("impact", "callers", m.callers);
+        bump("impact", "truncated", Number(m.truncated === true));
+      }
+      break;
+    case "craft-slim":
+      if (event2.cmd === "expand") {
+        bump("compression", "expansions", 1);
+        if (!bucket.unknownExpansionCost) {
+          const map = bucket.compression;
+          const amount = m.expanded_chars;
+          if (typeof amount === "number" && valid(amount) && valid((map.expandedChars ?? 0) + amount)) {
+            bump("compression", "expandedChars", amount);
+          } else {
+            bucket.unknownExpansionCost = true;
+            delete map.expandedChars;
+          }
+        }
+      }
+      bump("compression", "rawChars", m.raw_chars);
+      bump("compression", "savedChars", m.saved_chars);
+      break;
+    case "craft-datasec":
+      bump("protection", "denials", Number(event2.outcome === "denied"));
+      bump("protection", "stopRequests", Number(m.decision === "stop_requested"));
+      bump("protection", "redactions", Number(m.decision === "redacted"));
+      break;
+    case "craft-super-code":
+      if (event2.cmd === "verify")
+        bump("verification", event2.outcome === "ok" ? "passes" : "failures", 1);
+      break;
+  }
+}
+function updateDailySummary(dir, dayStr, jsonlPath, event2, appendedBytes) {
+  const th = typeof event2.metrics?.task_hash === "string" ? event2.metrics.task_hash : "";
+  const summaryPath = path3.join(dir, `summary-${dayStr}.json`);
+  const jsonlStat = fs3.lstatSync(jsonlPath);
+  const invalidate = () => {
+    try {
+      fs3.rmSync(summaryPath, { force: true });
+    } catch {
+    }
+  };
+  let data;
+  if (fs3.existsSync(summaryPath)) {
+    try {
+      const parsed = JSON.parse(read(summaryPath, MAX_SUMMARY_BYTES));
+      if (parsed.schema === DAILY_SUMMARY_SCHEMA && parsed.day === dayStr && parsed.tasks && typeof parsed.tasks === "object" && jsonlStat.size === parsed.jsonlBytes + appendedBytes) {
+        data = parsed;
+      } else {
+        invalidate();
+        return;
+      }
+    } catch {
+      invalidate();
+      return;
+    }
+  } else {
+    if (jsonlStat.size !== appendedBytes)
+      return;
+    data = { schema: DAILY_SUMMARY_SCHEMA, day: dayStr, jsonlBytes: 0, tasks: {} };
+  }
+  const atMs = event2.at ? Date.parse(event2.at) : NaN;
+  if (Number.isFinite(atMs)) {
+    data.minAtMs = data.minAtMs === void 0 ? atMs : Math.min(data.minAtMs, atMs);
+    data.maxAtMs = data.maxAtMs === void 0 ? atMs : Math.max(data.maxAtMs, atMs);
+  }
+  if (th) {
+    const bucket = data.tasks[th] ?? {};
+    applyEventToBucket(bucket, event2);
+    if (Object.keys(bucket).length > 0)
+      data.tasks[th] = bucket;
+  }
+  data.jsonlBytes = jsonlStat.size;
+  const serialized = JSON.stringify(data);
+  if (Buffer.byteLength(serialized) > MAX_SUMMARY_BYTES) {
+    invalidate();
+    return;
+  }
+  const tmp = `${summaryPath}.${randomUUID2()}.tmp`;
+  try {
+    fs3.writeFileSync(tmp, serialized, { encoding: "utf8", flag: "wx", mode: 384 });
+    fs3.renameSync(tmp, summaryPath);
+  } catch {
+    try {
+      fs3.rmSync(tmp, { force: true });
+    } catch {
+    }
+  }
+}
 function taskHash(root, taskId, group) {
   const scope = group?.trim() ? ["group", group, taskId] : [path3.resolve(root), taskId];
   return createHash3("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash4, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash4, randomUUID as randomUUID3 } from "node:crypto";
 import fs4 from "node:fs";
 import os from "node:os";
 import path4 from "node:path";
@@ -319,10 +444,11 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   let removed = 0;
   try {
     for (const name of fs4.readdirSync(dir)) {
-      const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
+      const m = /^(?:(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl|summary-(\d{4}-\d{2}-\d{2})\.json)$/u.exec(name);
       if (!m)
         continue;
-      const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
+      const dayStr = m[1] || m[2];
+      const fileMs = Date.parse(`${dayStr}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
         fs4.rmSync(path4.join(dir, name), { force: true });
         removed += 1;
@@ -355,7 +481,7 @@ function recordTrace(input, options = {}) {
   const now2 = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event2 = {
-    eventId: randomUUID2(),
+    eventId: randomUUID3(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now2.toISOString(),
     plugin: input.plugin,
@@ -371,13 +497,25 @@ function recordTrace(input, options = {}) {
   const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
   const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
   const line = JSON.stringify(event2);
+  const appendedBytes = Buffer.byteLength(`${line}
+`, "utf8");
   const primaryWritten = appendJsonl(primaryDir, `events-${day}.jsonl`, line, retentionDays, now2.getTime());
-  if (primaryWritten)
+  if (primaryWritten) {
+    try {
+      updateDailySummary(primaryDir, day, primaryWritten, event2, appendedBytes);
+    } catch {
+    }
     return { written: true, path: primaryWritten, event: event2 };
+  }
   if (fallbackDir) {
     const fallbackWritten = appendJsonl(fallbackDir, `trace-${day}.jsonl`, line, retentionDays, now2.getTime());
-    if (fallbackWritten)
+    if (fallbackWritten) {
+      try {
+        updateDailySummary(fallbackDir, day, fallbackWritten, event2, appendedBytes);
+      } catch {
+      }
       return { written: true, path: fallbackWritten, event: event2 };
+    }
   }
   return { written: false, path: null, event: event2 };
 }
@@ -1784,13 +1922,13 @@ function normalizeTokens(record) {
   const {
     input_tokens: input,
     output_tokens: output,
-    cache_read_tokens: read2,
+    cache_read_tokens: read3,
     cache_write_tokens: write,
     reasoning_tokens: reasoning
   } = rawTokens(record.usage);
   const separateCache = record.host === "claude";
-  const totalInput = separateCache ? sum(input, read2, write) : input;
-  const cached = write === null ? read2 : sum(read2, write);
+  const totalInput = separateCache ? sum(input, read3, write) : input;
+  const cached = write === null ? read3 : sum(read3, write);
   const uncached = separateCache ? input : input === null || cached === null ? null : count(input - cached);
   const visibleOnly = record.outputKind === "visible";
   const totalOutput = visibleOnly ? sum(output, reasoning) : output;
@@ -1798,7 +1936,7 @@ function normalizeTokens(record) {
   return {
     total_input_tokens: totalInput,
     uncached_input_tokens: uncached,
-    cache_read_tokens: read2,
+    cache_read_tokens: read3,
     cache_write_tokens: write,
     total_output_tokens: totalOutput,
     reasoning_tokens: reasoning,
@@ -1846,14 +1984,14 @@ function load(root, taskId, fp) {
   const binding = hash([task.taskId, task.planHash, task.planVersion, fp.branch, fp.headSha, fp.scope, fp.digest]);
   const existing = fs17.existsSync(file) ? JSON.parse(fs17.readFileSync(file, "utf8")) : {};
   const data = existing.binding === binding ? existing : { binding };
-  const read2 = (kind) => {
+  const read3 = (kind) => {
     const receipt = readTaskEvidence(root, kind, state);
     if (kind === "verify" && fp.scope === "commit" && receipt?.cleanHead !== fp.headSha) return null;
     return receipt?.diffHash === fp.digest && !receipt.mutatedDuringRun ? receipt : null;
   };
-  const verify = read2("verify");
-  const review = read2("review");
-  const evidence = hash([verify, review, read2("coverage"), data.rows, data.author]);
+  const verify = read3("verify");
+  const review = read3("review");
+  const evidence = hash([verify, review, read3("coverage"), data.rows, data.author]);
   return { items, file, data, verify, review, evidence, managed: task.lifecycle };
 }
 function testMentioned(root, commands, test) {
@@ -2174,7 +2312,7 @@ function lifecyclePlan(checks, files) {
     conditional: stage === "learn" || stage === "retro" && !high
   }));
 }
-function read(root, file) {
+function read2(root, file) {
   const target2 = safePath(root, file);
   const stat3 = fs21.lstatSync(target2, { throwIfNoEntry: false });
   if (!stat3) return {};
@@ -2185,8 +2323,8 @@ function inspectStages(root, dir, task, fp, receipts, product) {
   const plan = lifecyclePlan(task.checks, task.scopeFiles);
   const high = plan.some((r) => r.stage === "audit");
   const file = path18.join(dir, "stages.json");
-  const saved = read(dir, file);
-  const correction = read(dir, path18.join(dir, "correction.json"));
+  const saved = read2(dir, file);
+  const correction = read2(dir, path18.join(dir, "correction.json"));
   const reasons = [.../* @__PURE__ */ new Set([
     ...task.retrospective ?? [],
     ...correction.plan === task.planHash ? ["correction"] : [],
@@ -4354,7 +4492,7 @@ function protectedBranch(config, branch) {
 import path25 from "node:path";
 import os7 from "node:os";
 import fs28 from "node:fs";
-import { randomUUID as randomUUID3 } from "node:crypto";
+import { randomUUID as randomUUID4 } from "node:crypto";
 var now = () => (/* @__PURE__ */ new Date()).toISOString();
 var text2 = (value) => sensitive(String(value)) ? "[redacted]" : String(value || "").replace(/[\r\n\x00-\x1f]+/gu, " ").trim().slice(0, 320);
 var active = (tasks, branch) => tasks.find((t) => t.branch === branch && !t.archivedAt);
@@ -4396,7 +4534,7 @@ function isPidAlive(pid) {
   }
 }
 function acquireLock(lock) {
-  const token = `${process.pid}:${Date.now()}:${randomUUID3().slice(0, 8)}`;
+  const token = `${process.pid}:${Date.now()}:${randomUUID4().slice(0, 8)}`;
   let lastError;
   for (let attempt = 0; attempt <= LOCK_RETRIES; attempt += 1) {
     try {
@@ -4467,7 +4605,7 @@ function event(task, kind) {
 }
 function fresh(root, branch, worktreePath, opts) {
   const head = git(root, "rev-parse", "--verify", `refs/heads/${branch}`);
-  const taskId = `task-${randomUUID3().slice(0, 12)}`;
+  const taskId = `task-${randomUUID4().slice(0, 12)}`;
   return {
     taskId,
     branch,
@@ -4501,7 +4639,7 @@ function observe(root, task) {
   task.lastCommitAt = git(wt, "log", "-1", "--format=%cI");
   task.dirtyCount = git(wt, "status", "--porcelain", "--untracked-files=all", "-z").split("\0").filter(Boolean).length;
   const tmp = resolveRuntimeTmpDir(wt);
-  const read2 = (name) => {
+  const read3 = (name) => {
     try {
       const file = name + ".json";
       const runtime = path25.join(tmp, file);
@@ -4516,15 +4654,15 @@ function observe(root, task) {
       return {};
     }
   };
-  const gate = read2("task-gate");
+  const gate = read3("task-gate");
   if (gate.taskId && gate.branch === task.branch) {
     task.gateId = text2(gate.taskId);
     task.delivery = text2(gate.deliveryStatus);
-    const state = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/u.test(gate.taskId) ? read2(`tasks/${gate.taskId}/state`) : {};
+    const state = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/u.test(gate.taskId) ? read3(`tasks/${gate.taskId}/state`) : {};
     if (!task.progress) task.progress = text2(state.planSummary);
     if (!task.next && Array.isArray(state.acceptanceItems)) task.next = text2(state.acceptanceItems.join(", "));
-    const verify = read2("verify-last");
-    const review = read2("review-last");
+    const verify = read3("verify-last");
+    const review = read3("review-last");
     if (verify.taskId === gate.taskId && verify.planHash === gate.planHash) {
       task.verification = verify.ok === true ? "pass" : "fail";
       task.verifiedAt = text2(verify.at);

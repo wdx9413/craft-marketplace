@@ -5,17 +5,11 @@ description: Cross-session local memory, knowledge, experience, repo/device note
 
 # craft-context
 
-跨端统一记忆总线与本机环境 CLI（`craft-ctx` 或 `<plugin_root>/bin/craft-ctx.mjs`，资产收口于 `~/.craft_data/`，默认简体中文）。
+跨端零 LLM 记忆与知识总线（`craft-ctx` / `<plugin_root>/bin/craft-ctx.mjs`，存储隔离于 `~/.craft_data/`，默认简体中文）。存·晋·用全走确定性 CLI，提示词仅定召回、沉淀与晋升门槛：
 
-## 核心用法（热知识 / 冷档案 / 本机环境）
-- 工作、学习、复盘和研发都可从已核对材料提炼记忆、知识、经验与档案。按需选取有复用价值的条目。先用 `collect` 从标准输入校验 JSON，获准后用 `collect --apply` 仅写当前项目私有草稿。示例 `{"task":"reading","items":[{"member":"knowledge","summary":"小样本要保留反例","source":"练习笔记","boundary":"读书会","verify":"换样本复核"}]}`。member 可选 memory、knowledge、experience、notes。notes 可带 subject 如 decision。遇重复先核对已保存编号，禁止强建。不得复制聊天、凭据或把公司材料导入公开库。
-- **查热知识**：`search "<keywords>" [--path <dir>] [--error <sig>]`（单仓自动穿透父工作区与 `global`，同源宿主自动去重）。
-- 用 `search "<keywords>" --history` 查同项目历史。跨项目检索需显式加 `--all-projects`。
-- 用 `quality --id ID [--revision N]` 分开看展示、采用、绑定验证与反例。写入时可用 `--valid-from` 指定生效日期。
-- 用 `sources doctor [--source ID]` 检查当前目录有权访问的私有配置，`search QUERY --source ID` 只读检索。外部内容只作参考。镜像用 `sync plan --target ID`，单篇项目文档用 `publish plan --target ID --file PATH.md`，恢复草稿用 `restore plan --source ID`。用户核对计划后才执行 apply。
-- 个人笔记用 `curate list --target ID` 筛选。用户在私有 curation 目录整理个人判断后，用 `curate plan --target ID --file NAME.json` 预览。公开须另加 --public 并逐篇确认。`documents-git diff --target ID` 核对文件摘要，提交、推送各需独立授权。
-- **同步宿主记忆**：`sync-hosts [--from codex,claude] [--dry-run]`（只读脱敏纳入 Codex & Claude 记忆）。
-- **看/重置本机环境**：`env [--show|--reset]`（管理 `~/.craft_data/projects/<slug>/env.json` 中的 JDK/Maven 参数）。
-- **排障后按需记录**：`upsert` / `note`（仅记录有复用价值的结论与反例）；用 feedback 记录采用结果，forget 撤销，review-unattributed 核对未归属记录；维护用 `audit-docs` / `maintain` / `migrate`。
+- **何时召回**：开工与排障先查 `search "<keywords>" [--path <dir>] [--error <sig>] [--history] [--all-projects]`；查外部/工作知识源（含 `index.md` / wiki）用 `search "<query>" --source <ID>`，状态与隔离校验用 `sources list|doctor|boundary-check`。
+- **何时沉淀**：仅在已验证排障或复盘后记录可复用结论与反例（`upsert` / `note` / `collect [--apply]`）；严禁写入聊天原文、明文凭据或把公司/工作知识写入个人公开库。
+- **何时晋升与同步**：`quality --id ID` 核对采用与反例后再 `promote`；`sync / publish / restore / curate / documents-git` 先跑 `plan` 或 `diff`，经用户确认后再 `apply` / `commit` / `push`。
+- **宿主与环境**：`sync-hosts` 脱敏采集宿主记忆，`env [--show|--reset]` 管本机环境，`audit-docs` / `maintain` / `feedback` / `forget` 维护质量。
 
 诊断与建议（按需）：`node ../../bin/craft-doctor.mjs all`；证据分析参考 `references/advice.md`（`node ../../bin/craft-context-advice.mjs`），不替代授权与验收。

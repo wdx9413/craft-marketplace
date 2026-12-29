@@ -1408,7 +1408,7 @@ function observe(root, task) {
   task.lastCommitAt = git(wt, "log", "-1", "--format=%cI");
   task.dirtyCount = git(wt, "status", "--porcelain", "--untracked-files=all", "-z").split("\0").filter(Boolean).length;
   const tmp = resolveRuntimeTmpDir(wt);
-  const read = (name) => {
+  const read2 = (name) => {
     try {
       const file = name + ".json";
       const runtime = path6.join(tmp, file);
@@ -1423,15 +1423,15 @@ function observe(root, task) {
       return {};
     }
   };
-  const gate = read("task-gate");
+  const gate = read2("task-gate");
   if (gate.taskId && gate.branch === task.branch) {
     task.gateId = text(gate.taskId);
     task.delivery = text(gate.deliveryStatus);
-    const state = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/u.test(gate.taskId) ? read(`tasks/${gate.taskId}/state`) : {};
+    const state = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/u.test(gate.taskId) ? read2(`tasks/${gate.taskId}/state`) : {};
     if (!task.progress) task.progress = text(state.planSummary);
     if (!task.next && Array.isArray(state.acceptanceItems)) task.next = text(state.acceptanceItems.join(", "));
-    const verify = read("verify-last");
-    const review = read("review-last");
+    const verify = read2("verify-last");
+    const review = read2("review-last");
     if (verify.taskId === gate.taskId && verify.planHash === gate.planHash) {
       task.verification = verify.ok === true ? "pass" : "fail";
       task.verifiedAt = text(verify.at);
@@ -1663,16 +1663,141 @@ import { parseArgs } from "node:util";
 import { execFileSync as execFileSync2 } from "node:child_process";
 
 // ../craft-common/craft-common-base/dist/task-signals.js
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash5, randomUUID as randomUUID3 } from "node:crypto";
 import fs8 from "node:fs";
 import path8 from "node:path";
+import { StringDecoder } from "node:string_decoder";
+var valid = (value) => Number.isSafeInteger(value) && value >= 0;
+var DAILY_SUMMARY_SCHEMA = "craft.trace.daily-summary.v1";
+var MAX_SUMMARY_BYTES = 262144;
+var MAX_STREAM_TRACE_BYTES = 32 * 1024 * 1024;
+function read(file, limit) {
+  if (!path8.isAbsolute(file))
+    throw new Error("Absolute path required");
+  const stat3 = fs8.lstatSync(file);
+  if (!stat3.isFile() || stat3.size > limit)
+    throw new Error("Unsupported file");
+  return fs8.readFileSync(file, "utf8");
+}
+function applyEventToBucket(bucket, event2) {
+  const m = event2.metrics ?? {};
+  const bump = (role, metric, n) => {
+    if (typeof n !== "number" || !valid(n))
+      return;
+    const map = bucket[role] ?? {};
+    const next = (map[metric] ?? 0) + n;
+    if (!valid(next)) {
+      bucket.incomplete = true;
+      return;
+    }
+    map[metric] = next;
+    bucket[role] = map;
+  };
+  switch (event2.plugin) {
+    case "craft-context":
+      if (event2.cmd === "hook-recall")
+        bump("recall", "displayed", m.displayed_count);
+      if (event2.cmd === "use")
+        bump("recall", "adoptions", Number(m.adopted === true));
+      break;
+    case "craft-codebase":
+      if (event2.cmd === "impact") {
+        bump("impact", "callers", m.callers);
+        bump("impact", "truncated", Number(m.truncated === true));
+      }
+      break;
+    case "craft-slim":
+      if (event2.cmd === "expand") {
+        bump("compression", "expansions", 1);
+        if (!bucket.unknownExpansionCost) {
+          const map = bucket.compression;
+          const amount = m.expanded_chars;
+          if (typeof amount === "number" && valid(amount) && valid((map.expandedChars ?? 0) + amount)) {
+            bump("compression", "expandedChars", amount);
+          } else {
+            bucket.unknownExpansionCost = true;
+            delete map.expandedChars;
+          }
+        }
+      }
+      bump("compression", "rawChars", m.raw_chars);
+      bump("compression", "savedChars", m.saved_chars);
+      break;
+    case "craft-datasec":
+      bump("protection", "denials", Number(event2.outcome === "denied"));
+      bump("protection", "stopRequests", Number(m.decision === "stop_requested"));
+      bump("protection", "redactions", Number(m.decision === "redacted"));
+      break;
+    case "craft-super-code":
+      if (event2.cmd === "verify")
+        bump("verification", event2.outcome === "ok" ? "passes" : "failures", 1);
+      break;
+  }
+}
+function updateDailySummary(dir, dayStr, jsonlPath, event2, appendedBytes) {
+  const th = typeof event2.metrics?.task_hash === "string" ? event2.metrics.task_hash : "";
+  const summaryPath = path8.join(dir, `summary-${dayStr}.json`);
+  const jsonlStat = fs8.lstatSync(jsonlPath);
+  const invalidate = () => {
+    try {
+      fs8.rmSync(summaryPath, { force: true });
+    } catch {
+    }
+  };
+  let data;
+  if (fs8.existsSync(summaryPath)) {
+    try {
+      const parsed = JSON.parse(read(summaryPath, MAX_SUMMARY_BYTES));
+      if (parsed.schema === DAILY_SUMMARY_SCHEMA && parsed.day === dayStr && parsed.tasks && typeof parsed.tasks === "object" && jsonlStat.size === parsed.jsonlBytes + appendedBytes) {
+        data = parsed;
+      } else {
+        invalidate();
+        return;
+      }
+    } catch {
+      invalidate();
+      return;
+    }
+  } else {
+    if (jsonlStat.size !== appendedBytes)
+      return;
+    data = { schema: DAILY_SUMMARY_SCHEMA, day: dayStr, jsonlBytes: 0, tasks: {} };
+  }
+  const atMs = event2.at ? Date.parse(event2.at) : NaN;
+  if (Number.isFinite(atMs)) {
+    data.minAtMs = data.minAtMs === void 0 ? atMs : Math.min(data.minAtMs, atMs);
+    data.maxAtMs = data.maxAtMs === void 0 ? atMs : Math.max(data.maxAtMs, atMs);
+  }
+  if (th) {
+    const bucket = data.tasks[th] ?? {};
+    applyEventToBucket(bucket, event2);
+    if (Object.keys(bucket).length > 0)
+      data.tasks[th] = bucket;
+  }
+  data.jsonlBytes = jsonlStat.size;
+  const serialized = JSON.stringify(data);
+  if (Buffer.byteLength(serialized) > MAX_SUMMARY_BYTES) {
+    invalidate();
+    return;
+  }
+  const tmp = `${summaryPath}.${randomUUID3()}.tmp`;
+  try {
+    fs8.writeFileSync(tmp, serialized, { encoding: "utf8", flag: "wx", mode: 384 });
+    fs8.renameSync(tmp, summaryPath);
+  } catch {
+    try {
+      fs8.rmSync(tmp, { force: true });
+    } catch {
+    }
+  }
+}
 function taskHash(root, taskId, group) {
   const scope = group?.trim() ? ["group", group, taskId] : [path8.resolve(root), taskId];
   return createHash5("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash6, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash6, randomUUID as randomUUID4 } from "node:crypto";
 import fs9 from "node:fs";
 import os4 from "node:os";
 import path9 from "node:path";
@@ -1712,10 +1837,11 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   let removed = 0;
   try {
     for (const name of fs9.readdirSync(dir)) {
-      const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
+      const m = /^(?:(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl|summary-(\d{4}-\d{2}-\d{2})\.json)$/u.exec(name);
       if (!m)
         continue;
-      const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
+      const dayStr = m[1] || m[2];
+      const fileMs = Date.parse(`${dayStr}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
         fs9.rmSync(path9.join(dir, name), { force: true });
         removed += 1;
@@ -1748,7 +1874,7 @@ function recordTrace(input, options = {}) {
   const now2 = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event2 = {
-    eventId: randomUUID3(),
+    eventId: randomUUID4(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now2.toISOString(),
     plugin: input.plugin,
@@ -1764,13 +1890,25 @@ function recordTrace(input, options = {}) {
   const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
   const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
   const line = JSON.stringify(event2);
+  const appendedBytes = Buffer.byteLength(`${line}
+`, "utf8");
   const primaryWritten = appendJsonl(primaryDir, `events-${day}.jsonl`, line, retentionDays, now2.getTime());
-  if (primaryWritten)
+  if (primaryWritten) {
+    try {
+      updateDailySummary(primaryDir, day, primaryWritten, event2, appendedBytes);
+    } catch {
+    }
     return { written: true, path: primaryWritten, event: event2 };
+  }
   if (fallbackDir) {
     const fallbackWritten = appendJsonl(fallbackDir, `trace-${day}.jsonl`, line, retentionDays, now2.getTime());
-    if (fallbackWritten)
+    if (fallbackWritten) {
+      try {
+        updateDailySummary(fallbackDir, day, fallbackWritten, event2, appendedBytes);
+      } catch {
+      }
       return { written: true, path: fallbackWritten, event: event2 };
+    }
   }
   return { written: false, path: null, event: event2 };
 }
@@ -2373,13 +2511,13 @@ function normalizeTokens(record) {
   const {
     input_tokens: input,
     output_tokens: output,
-    cache_read_tokens: read,
+    cache_read_tokens: read2,
     cache_write_tokens: write,
     reasoning_tokens: reasoning
   } = rawTokens(record.usage);
   const separateCache = record.host === "claude";
-  const totalInput = separateCache ? sum(input, read, write) : input;
-  const cached = write === null ? read : sum(read, write);
+  const totalInput = separateCache ? sum(input, read2, write) : input;
+  const cached = write === null ? read2 : sum(read2, write);
   const uncached = separateCache ? input : input === null || cached === null ? null : count(input - cached);
   const visibleOnly = record.outputKind === "visible";
   const totalOutput = visibleOnly ? sum(output, reasoning) : output;
@@ -2387,7 +2525,7 @@ function normalizeTokens(record) {
   return {
     total_input_tokens: totalInput,
     uncached_input_tokens: uncached,
-    cache_read_tokens: read,
+    cache_read_tokens: read2,
     cache_write_tokens: write,
     total_output_tokens: totalOutput,
     reasoning_tokens: reasoning,

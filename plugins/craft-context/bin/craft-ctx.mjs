@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 
 // craft-context/cli.ts
-import path16 from "node:path";
+import path17 from "node:path";
 import { existsSync as existsSync5, realpathSync as realpathSync3 } from "node:fs";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { createHash as createHash13 } from "node:crypto";
 
 // ../craft-common/craft-common-base/dist/task-signals.js
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 var fields = {
   recall: ["displayed", "adoptions"],
   impact: ["callers", "truncated"],
@@ -20,6 +21,10 @@ var fields = {
 };
 var day = 864e5;
 var valid = (value) => Number.isSafeInteger(value) && value >= 0;
+var DAILY_SUMMARY_SCHEMA = "craft.trace.daily-summary.v1";
+var MAX_SUMMARY_BYTES = 262144;
+var MAX_STREAM_TRACE_BYTES = 32 * 1024 * 1024;
+var STREAM_CHUNK_BYTES = 65536;
 function read(file, limit) {
   if (!path.isAbsolute(file))
     throw new Error("Absolute path required");
@@ -27,6 +32,171 @@ function read(file, limit) {
   if (!stat.isFile() || stat.size > limit)
     throw new Error("Unsupported file");
   return fs.readFileSync(file, "utf8");
+}
+function forEachJsonlLine(file, onLine) {
+  if (!path.isAbsolute(file))
+    throw new Error("Absolute path required");
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.size > MAX_STREAM_TRACE_BYTES)
+    throw new Error("Unsupported file");
+  const fd = fs.openSync(file, "r");
+  try {
+    const buf = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
+    const decoder = new StringDecoder("utf8");
+    let carry = "";
+    let offset = 0;
+    while (offset < stat.size) {
+      const toRead = Math.min(STREAM_CHUNK_BYTES, stat.size - offset);
+      const bytesRead = fs.readSync(fd, buf, 0, toRead, offset);
+      if (bytesRead <= 0)
+        break;
+      offset += bytesRead;
+      const chunk = carry + decoder.write(buf.subarray(0, bytesRead));
+      const lines = chunk.split("\n");
+      carry = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line)
+          onLine(line);
+      }
+    }
+    carry += decoder.end();
+    if (carry)
+      onLine(carry);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+function applyEventToBucket(bucket, event) {
+  const m = event.metrics ?? {};
+  const bump = (role, metric, n) => {
+    if (typeof n !== "number" || !valid(n))
+      return;
+    const map = bucket[role] ?? {};
+    const next = (map[metric] ?? 0) + n;
+    if (!valid(next)) {
+      bucket.incomplete = true;
+      return;
+    }
+    map[metric] = next;
+    bucket[role] = map;
+  };
+  switch (event.plugin) {
+    case "craft-context":
+      if (event.cmd === "hook-recall")
+        bump("recall", "displayed", m.displayed_count);
+      if (event.cmd === "use")
+        bump("recall", "adoptions", Number(m.adopted === true));
+      break;
+    case "craft-codebase":
+      if (event.cmd === "impact") {
+        bump("impact", "callers", m.callers);
+        bump("impact", "truncated", Number(m.truncated === true));
+      }
+      break;
+    case "craft-slim":
+      if (event.cmd === "expand") {
+        bump("compression", "expansions", 1);
+        if (!bucket.unknownExpansionCost) {
+          const map = bucket.compression;
+          const amount = m.expanded_chars;
+          if (typeof amount === "number" && valid(amount) && valid((map.expandedChars ?? 0) + amount)) {
+            bump("compression", "expandedChars", amount);
+          } else {
+            bucket.unknownExpansionCost = true;
+            delete map.expandedChars;
+          }
+        }
+      }
+      bump("compression", "rawChars", m.raw_chars);
+      bump("compression", "savedChars", m.saved_chars);
+      break;
+    case "craft-datasec":
+      bump("protection", "denials", Number(event.outcome === "denied"));
+      bump("protection", "stopRequests", Number(m.decision === "stop_requested"));
+      bump("protection", "redactions", Number(m.decision === "redacted"));
+      break;
+    case "craft-super-code":
+      if (event.cmd === "verify")
+        bump("verification", event.outcome === "ok" ? "passes" : "failures", 1);
+      break;
+  }
+}
+function updateDailySummary(dir, dayStr, jsonlPath, event, appendedBytes) {
+  const th = typeof event.metrics?.task_hash === "string" ? event.metrics.task_hash : "";
+  const summaryPath = path.join(dir, `summary-${dayStr}.json`);
+  const jsonlStat = fs.lstatSync(jsonlPath);
+  const invalidate = () => {
+    try {
+      fs.rmSync(summaryPath, { force: true });
+    } catch {
+    }
+  };
+  let data;
+  if (fs.existsSync(summaryPath)) {
+    try {
+      const parsed = JSON.parse(read(summaryPath, MAX_SUMMARY_BYTES));
+      if (parsed.schema === DAILY_SUMMARY_SCHEMA && parsed.day === dayStr && parsed.tasks && typeof parsed.tasks === "object" && jsonlStat.size === parsed.jsonlBytes + appendedBytes) {
+        data = parsed;
+      } else {
+        invalidate();
+        return;
+      }
+    } catch {
+      invalidate();
+      return;
+    }
+  } else {
+    if (jsonlStat.size !== appendedBytes)
+      return;
+    data = { schema: DAILY_SUMMARY_SCHEMA, day: dayStr, jsonlBytes: 0, tasks: {} };
+  }
+  const atMs = event.at ? Date.parse(event.at) : NaN;
+  if (Number.isFinite(atMs)) {
+    data.minAtMs = data.minAtMs === void 0 ? atMs : Math.min(data.minAtMs, atMs);
+    data.maxAtMs = data.maxAtMs === void 0 ? atMs : Math.max(data.maxAtMs, atMs);
+  }
+  if (th) {
+    const bucket = data.tasks[th] ?? {};
+    applyEventToBucket(bucket, event);
+    if (Object.keys(bucket).length > 0)
+      data.tasks[th] = bucket;
+  }
+  data.jsonlBytes = jsonlStat.size;
+  const serialized = JSON.stringify(data);
+  if (Buffer.byteLength(serialized) > MAX_SUMMARY_BYTES) {
+    invalidate();
+    return;
+  }
+  const tmp = `${summaryPath}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, serialized, { encoding: "utf8", flag: "wx", mode: 384 });
+    fs.renameSync(tmp, summaryPath);
+  } catch {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+    }
+  }
+}
+function tryReadDailySummary(dir, date, jsonlFile, task, now, windowMs) {
+  const summaryFile = path.join(dir, `summary-${date}.json`);
+  if (!fs.existsSync(summaryFile) || !fs.existsSync(jsonlFile))
+    return null;
+  try {
+    const parsed = JSON.parse(read(summaryFile, MAX_SUMMARY_BYTES));
+    if (parsed.schema !== DAILY_SUMMARY_SCHEMA || parsed.day !== date || !parsed.tasks || typeof parsed.tasks !== "object")
+      return null;
+    const stat = fs.lstatSync(jsonlFile);
+    if (!stat.isFile() || stat.size !== parsed.jsonlBytes)
+      return null;
+    if (parsed.minAtMs !== void 0 && parsed.maxAtMs !== void 0) {
+      if (now - parsed.maxAtMs < 0 || now - parsed.minAtMs > windowMs)
+        return null;
+    }
+    return parsed.tasks[task] ?? {};
+  } catch {
+    return null;
+  }
 }
 function replacement(file, role, task, now) {
   if (file === false)
@@ -96,25 +266,61 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
     for (let i = 0; i <= summary.windowDays; i++) {
       const date = new Date(now - i * day).toISOString().slice(0, 10);
       const file = path.join(dir, (index ? "trace-" : "events-") + date + ".jsonl");
+      if (!recentExpansionsOnly) {
+        const fastBucket = tryReadDailySummary(dir, date, file, task, now, summary.windowDays * day);
+        if (fastBucket !== null) {
+          if (fastBucket.incomplete)
+            summary.incomplete = true;
+          if (fastBucket.unknownExpansionCost) {
+            unknownExpansionCost = true;
+            if (!Object.hasOwn(config, "compression"))
+              summary.incomplete = true;
+          }
+          for (const role of ["recall", "impact", "compression", "protection", "verification"]) {
+            const entries = fastBucket[role];
+            if (!entries)
+              continue;
+            for (const [metric, n] of Object.entries(entries)) {
+              if (role === "compression" && metric === "expandedChars" && unknownExpansionCost)
+                continue;
+              try {
+                add(role, metric, n);
+              } catch {
+                if (role === "compression" && metric === "expandedChars") {
+                  unknownExpansionCost = true;
+                  summary.incomplete = true;
+                  if (signals.compression.counts)
+                    delete signals.compression.counts.expandedChars;
+                } else {
+                  summary.incomplete = true;
+                }
+              }
+            }
+          }
+          if (unknownExpansionCost && signals.compression.counts)
+            delete signals.compression.counts.expandedChars;
+          continue;
+        }
+      }
       if (!fs.existsSync(file))
         continue;
       try {
-        for (const line of read(file, 1048576).split("\n")) {
+        forEachJsonlLine(file, (line) => {
           if (!line)
-            continue;
+            return;
           try {
             const event = JSON.parse(line);
             const m = event.metrics;
             const age = now - Date.parse(event.at);
             if (event.schema !== "craft.trace.v1" || m?.task_hash !== task || !(age >= 0 && age <= summary.windowDays * day))
-              continue;
+              return;
             if (typeof event.eventId === "string") {
               const key = JSON.stringify([event.plugin, event.eventId]);
               const previous = seen.get(key);
               if (previous !== void 0) {
                 if (previous !== line)
                   summary.incomplete = true;
-                continue;
+                return;
               }
               seen.set(key, line);
             }
@@ -123,7 +329,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
                 add("compression", "advised", 1);
               }
               if (event.plugin !== "craft-slim" || event.cmd !== "expand" || event.outcome !== "ok" || typeof event.eventId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(event.eventId) || !valid(m.expanded_chars) || m.expanded_chars === 0)
-                continue;
+                return;
             }
             switch (event.plugin) {
               case "craft-context":
@@ -169,7 +375,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
           } catch {
             summary.incomplete = true;
           }
-        }
+        });
       } catch {
         summary.incomplete = true;
       }
@@ -181,7 +387,7 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
 }
 
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash2, randomUUID } from "node:crypto";
+import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
@@ -230,10 +436,11 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
   let removed = 0;
   try {
     for (const name of fs2.readdirSync(dir)) {
-      const m = /^(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl$/u.exec(name);
+      const m = /^(?:(?:events|trace)-(\d{4}-\d{2}-\d{2})\.jsonl|summary-(\d{4}-\d{2}-\d{2})\.json)$/u.exec(name);
       if (!m)
         continue;
-      const fileMs = Date.parse(`${m[1]}T00:00:00.000Z`);
+      const dayStr = m[1] || m[2];
+      const fileMs = Date.parse(`${dayStr}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
         fs2.rmSync(path2.join(dir, name), { force: true });
         removed += 1;
@@ -266,7 +473,7 @@ function recordTrace(input, options = {}) {
   const now = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
   const event = {
-    eventId: randomUUID(),
+    eventId: randomUUID2(),
     schema: CRAFT_TRACE_SCHEMA,
     at: now.toISOString(),
     plugin: input.plugin,
@@ -282,13 +489,25 @@ function recordTrace(input, options = {}) {
   const retentionDays = options.retentionDays ?? (Number.isFinite(envRetention) && envRetention > 0 ? envRetention : DEFAULT_TRACE_RETENTION_DAYS);
   const { primaryDir, fallbackDir } = resolveTraceDirs({ ...options, repoRoot });
   const line = JSON.stringify(event);
+  const appendedBytes = Buffer.byteLength(`${line}
+`, "utf8");
   const primaryWritten = appendJsonl(primaryDir, `events-${day2}.jsonl`, line, retentionDays, now.getTime());
-  if (primaryWritten)
+  if (primaryWritten) {
+    try {
+      updateDailySummary(primaryDir, day2, primaryWritten, event, appendedBytes);
+    } catch {
+    }
     return { written: true, path: primaryWritten, event };
+  }
   if (fallbackDir) {
     const fallbackWritten = appendJsonl(fallbackDir, `trace-${day2}.jsonl`, line, retentionDays, now.getTime());
-    if (fallbackWritten)
+    if (fallbackWritten) {
+      try {
+        updateDailySummary(fallbackDir, day2, fallbackWritten, event, appendedBytes);
+      } catch {
+      }
       return { written: true, path: fallbackWritten, event };
+    }
   }
   return { written: false, path: null, event };
 }
@@ -1126,7 +1345,7 @@ function formatDocsAuditReport(report) {
 
 // craft-context/fs-lock.ts
 import fs6 from "node:fs";
-import { randomUUID as randomUUID2 } from "node:crypto";
+import { randomUUID as randomUUID3 } from "node:crypto";
 import path6 from "node:path";
 var DEFAULT_LOCK_STALE_MS = 10 * 60 * 1e3;
 function isProcessAlive(pid) {
@@ -1167,7 +1386,7 @@ function acquireLockDir(lockDir, options = {}) {
   for (let n = 0; ; n += 1) {
     try {
       fs6.mkdirSync(lockDir, { mode: 448 });
-      const token = randomUUID2();
+      const token = randomUUID3();
       try {
         fs6.writeFileSync(
           path6.join(lockDir, "owner.json"),
@@ -6424,20 +6643,20 @@ function formatSearchResults(res, options = {}) {
 }
 
 // craft-context/document-sources.ts
-import path15 from "node:path";
-import fs13 from "node:fs";
+import path16 from "node:path";
+import fs14 from "node:fs";
 import { parseArgs } from "node:util";
 
 // craft-context/document-layout.ts
-import path14 from "node:path";
-import fs12 from "node:fs";
+import path15 from "node:path";
+import fs13 from "node:fs";
 import { execFileSync as execFileSync4 } from "node:child_process";
 
 // craft-context/document-transport.ts
-import fs11 from "node:fs";
+import fs12 from "node:fs";
 import os5 from "node:os";
-import path12 from "node:path";
-import { createHash as createHash12, randomUUID as randomUUID3 } from "node:crypto";
+import path13 from "node:path";
+import { createHash as createHash12, randomUUID as randomUUID4 } from "node:crypto";
 import { execFileSync as execFileSync2 } from "node:child_process";
 
 // craft-context/remote-documents.ts
@@ -6567,6 +6786,221 @@ async function discoverDav(source, request) {
   return names;
 }
 
+// craft-context/index-provider.ts
+import fs11 from "node:fs";
+import path12 from "node:path";
+var CONTROL_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/u;
+var FENCE_RE = /^ {0,3}(`{3,}|~{3,})/u;
+var MD_LINK_RE = /(!?)\[([^\]]*)\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/gu;
+var REF_DEF_RE = /^ {0,3}\[([^\]]+)\]:[ \t]*<?([^>\s]+)>?(?:[ \t]+(?:"[^"]*"|'[^']*'))?[ \t]*$/u;
+var REF_USE_RE = /(!?)\[([^\]]+)\]\[([^\]]*)\]/gu;
+var WIKILINK_RE = /(!?)\[\[([^\]|#\r\n]+)(?:#[^\]|\r\n]*)?(?:\|[^\]\r\n]*)?\]\]/gu;
+var MAX_INDEX_BYTES = 1024 * 1024;
+var MAX_VISITED_FILES = 4e3;
+var MAX_INDEXED_PAGES = 500;
+function stripFrontmatter(lines) {
+  if (lines[0]?.trim() !== "---") return lines;
+  for (let i = 1; i < lines.length; i += 1) {
+    if (lines[i].trim() === "---") return lines.slice(i + 1);
+  }
+  return lines;
+}
+function visibleIndexLines(text2) {
+  const rawLines = stripFrontmatter(text2.replace(/\r\n?/gu, "\n").split("\n"));
+  const out = [];
+  let fence = "";
+  let inComment = false;
+  for (const line of rawLines) {
+    if (fence) {
+      const closeRe = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`, "u");
+      if (closeRe.test(line)) fence = "";
+      continue;
+    }
+    if (!inComment) {
+      if (line.replace(/\t/gu, "    ").startsWith("    ")) continue;
+      const open = FENCE_RE.exec(line);
+      if (open) {
+        fence = open[1];
+        continue;
+      }
+    }
+    let cleaned = "";
+    let i = 0;
+    while (i < line.length) {
+      if (inComment) {
+        const end = line.indexOf("-->", i);
+        if (end === -1) break;
+        inComment = false;
+        i = end + 3;
+        cleaned += "\0";
+        continue;
+      }
+      if (line.startsWith("<!--", i)) {
+        inComment = true;
+        i += 4;
+        cleaned += "\0";
+        continue;
+      }
+      if (line[i] === "`") {
+        let ticks = 1;
+        while (line[i + ticks] === "`") ticks += 1;
+        const delim = "`".repeat(ticks);
+        const close = line.indexOf(delim, i + ticks);
+        if (close !== -1) {
+          i = close + ticks;
+          cleaned += "\0";
+          continue;
+        }
+      }
+      cleaned += line[i];
+      i += 1;
+    }
+    out.push(cleaned);
+  }
+  return out;
+}
+function extractIndexTargets(indexText) {
+  const lines = visibleIndexLines(indexText);
+  const definitions2 = /* @__PURE__ */ new Map();
+  const contentLines = [];
+  for (const line of lines) {
+    const def = REF_DEF_RE.exec(line);
+    if (def) {
+      const key = def[1].trim().replace(/\s+/gu, " ").toLowerCase();
+      if (key && !key.includes("\0") && def[2] && !definitions2.has(key)) {
+        definitions2.set(key, def[2]);
+      }
+      continue;
+    }
+    contentLines.push(line);
+  }
+  const markdownTargets = [];
+  const wikiSlugs = [];
+  for (const line of contentLines) {
+    for (const m of line.matchAll(MD_LINK_RE)) {
+      if (m[1] === "!") continue;
+      const raw = m[3].replace(/^<|>$/gu, "").trim();
+      if (raw) markdownTargets.push(raw);
+    }
+    for (const m of line.matchAll(REF_USE_RE)) {
+      if (m[1] === "!") continue;
+      const key = (m[3] || m[2]).trim().replace(/\s+/gu, " ").toLowerCase();
+      const target = definitions2.get(key);
+      if (target) markdownTargets.push(target);
+    }
+    for (const m of line.matchAll(WIKILINK_RE)) {
+      if (m[1] === "!") continue;
+      const slug = m[2].trim();
+      if (slug) wikiSlugs.push(slug);
+    }
+  }
+  return { markdownTargets, wikiSlugs };
+}
+function safeRelativeMarkdownPath(rootReal, rawTarget) {
+  if (!rawTarget || CONTROL_RE.test(rawTarget) || rawTarget.startsWith("/") || rawTarget.includes("\\")) return null;
+  if (/^[a-z][a-z0-9+.-]*:/iu.test(rawTarget)) return null;
+  const withoutHash = rawTarget.split("#")[0].split("?")[0];
+  let decoded;
+  try {
+    decoded = decodeURIComponent(withoutHash);
+  } catch {
+    return null;
+  }
+  if (!decoded || CONTROL_RE.test(decoded) || decoded.startsWith("/") || decoded.includes("\\") || /^[a-z][a-z0-9+.-]*:/iu.test(decoded)) {
+    return null;
+  }
+  if (!/\.(?:md|markdown)$/iu.test(decoded)) return null;
+  let current = rootReal;
+  for (const part of decoded.split("/")) {
+    if (!part || part === ".") continue;
+    if (part !== ".." && (part.startsWith(".") || /[\\:*?"<>|\p{Cc}]|[ .]$/u.test(part) || /^(?:con|aux|prn|nul|lpt[1-9]|com[1-9])(?:\.|$)/iu.test(part))) {
+      return null;
+    }
+    if (!fs11.existsSync(current) || !fs11.lstatSync(current).isDirectory()) return null;
+    if (part === "..") {
+      if (current === rootReal) return null;
+      current = path12.dirname(current);
+    } else {
+      current = path12.join(current, part);
+      const st2 = fs11.lstatSync(current, { throwIfNoEntry: false });
+      if (!st2 || st2.isSymbolicLink()) return null;
+    }
+  }
+  const st = fs11.lstatSync(current, { throwIfNoEntry: false });
+  if (!st || !st.isFile() || st.isSymbolicLink() || st.nlink !== 1 || st.size > MAX_INDEX_BYTES) return null;
+  const resolved = fs11.realpathSync.native(current);
+  const rel = path12.relative(rootReal, resolved);
+  if (!rel || rel.length > 440 || path12.isAbsolute(rel) || rel === ".." || rel.startsWith(`..${path12.sep}`)) return null;
+  return rel.split(path12.sep).join("/");
+}
+function buildWikiSlugMap(rootReal) {
+  const bySlug = /* @__PURE__ */ new Map();
+  let visited = 0;
+  function walk(dir, prefix) {
+    for (const entry of fs11.readdirSync(dir, { withFileTypes: true })) {
+      visited += 1;
+      if (visited > MAX_VISITED_FILES) return;
+      if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = path12.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full, rel);
+      } else if (entry.isFile() && /\.(?:md|markdown)$/iu.test(entry.name) && rel.toLowerCase() !== "index.md") {
+        const stem = entry.name.replace(/\.(?:md|markdown)$/iu, "").toLowerCase();
+        const relNoExt = rel.replace(/\.(?:md|markdown)$/iu, "").toLowerCase();
+        for (const key of /* @__PURE__ */ new Set([stem, relNoExt])) {
+          const list = bySlug.get(key) ?? [];
+          list.push(rel);
+          bySlug.set(key, list);
+        }
+      }
+    }
+  }
+  walk(rootReal, "");
+  return bySlug;
+}
+function listIndexedMarkdownPages(baseDir) {
+  const rootStat = fs11.lstatSync(baseDir, { throwIfNoEntry: false });
+  if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error("invalid_index_directory");
+  }
+  const rootReal = fs11.realpathSync.native(baseDir);
+  const indexPath = path12.join(rootReal, "index.md");
+  const indexStat = fs11.lstatSync(indexPath, { throwIfNoEntry: false });
+  if (!indexStat || indexStat.isSymbolicLink() || !indexStat.isFile() || indexStat.size > MAX_INDEX_BYTES) {
+    throw new Error("missing_or_invalid_index_md");
+  }
+  const indexText = fs11.readFileSync(indexPath, "utf8").replace(/^\uFEFF/u, "");
+  const { markdownTargets, wikiSlugs } = extractIndexTargets(indexText);
+  const seen = /* @__PURE__ */ new Set();
+  const pages = [];
+  const pushPage = (rel) => {
+    if (rel.toLowerCase() === "index.md" || seen.has(rel) || pages.length >= MAX_INDEXED_PAGES) return;
+    seen.add(rel);
+    pages.push(rel);
+  };
+  for (const target of markdownTargets) {
+    const rel = safeRelativeMarkdownPath(rootReal, target);
+    if (rel) pushPage(rel);
+  }
+  if (wikiSlugs.length > 0) {
+    const slugMap = buildWikiSlugMap(rootReal);
+    for (const slug of wikiSlugs) {
+      if (CONTROL_RE.test(slug) || slug.includes("\\") || slug.includes("..")) continue;
+      const direct = safeRelativeMarkdownPath(rootReal, /\.(?:md|markdown)$/iu.test(slug) ? slug : `${slug}.md`);
+      if (direct) {
+        pushPage(direct);
+        continue;
+      }
+      const matches = slugMap.get(slug.toLowerCase());
+      if (matches && matches.length > 0) {
+        for (const rel of matches) pushPage(rel);
+      }
+    }
+  }
+  return pages;
+}
+
 // craft-context/document-transport.ts
 var members = ["knowledge", "experience", "memory", "notes"];
 var maxDocs = 500;
@@ -6603,46 +7037,64 @@ function fileName(name) {
   check(typeof name === "string" && name.length <= 440 && name.split("/").every((part) => part && !part.startsWith(".") && !/[\\:*?"<>|\p{Cc}]|[ .]$/u.test(part) && !/^(?:con|aux|prn|nul|lpt[1-9]|com[1-9])(?:\.|$)/iu.test(part)), "unsafe_document_path");
   return name;
 }
+var ENV_VAR_REF_RE = /\$\{([A-Z_][A-Z0-9_]*)\}/gu;
+function expandPortablePath(location, env = process.env, { deferMissing = false } = {}) {
+  let value = String(location || "").trim();
+  const home = env.HOME || env.USERPROFILE || os5.homedir();
+  if (value === "~") value = home;
+  else if (value.startsWith("~/") || value.startsWith("~\\")) value = path13.join(home, value.slice(2));
+  value = value.replace(ENV_VAR_REF_RE, (match, key) => {
+    const resolved = key === "HOME" || key === "USERPROFILE" ? home : env[key];
+    if (typeof resolved === "string" && resolved.trim().length > 0) return resolved.trim();
+    if (deferMissing) return match;
+    throw new DocumentError("unresolved_portable_path_env");
+  });
+  return value;
+}
+function isAbsoluteOrDeferredEnv(value) {
+  return path13.isAbsolute(value) || /^\$\{[A-Z_][A-Z0-9_]*\}/u.test(value);
+}
 function plainPath(location) {
-  check(path12.isAbsolute(location) && !/^[\\/]{2}/u.test(location), "absolute_path_required");
-  let p = path12.resolve(location);
+  const expanded = expandPortablePath(location);
+  check(path13.isAbsolute(expanded) && !/^[\\/]{2}/u.test(expanded), "absolute_path_required");
+  let p = path13.resolve(expanded);
   while (true) {
-    check(!fs11.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink(), "linked_directory");
-    if (path12.dirname(p) === p) break;
-    p = path12.dirname(p);
+    check(!fs12.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink(), "linked_directory");
+    if (path13.dirname(p) === p) break;
+    p = path13.dirname(p);
   }
-  return path12.resolve(location);
+  return path13.resolve(expanded);
 }
 function within(base, child) {
-  const rel = path12.relative(base, child);
-  return !path12.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path12.sep);
+  const rel = path13.relative(base, child);
+  return !path13.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path13.sep);
 }
 function fileText(file) {
-  const stat = fs11.lstatSync(file, { throwIfNoEntry: false });
+  const stat = fs12.lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return void 0;
   check(stat.isFile() && stat.nlink === 1 && stat.size <= maxBytes, "unsafe_or_oversized_document");
-  const bytes = fs11.readFileSync(file);
+  const bytes = fs12.readFileSync(file);
   check(bytes.length <= maxBytes && !bytes.includes(0), "unsafe_or_oversized_document");
   return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 }
 function projectMarkdown(root, file) {
   check(/\.md$/iu.test(fileName(file)), "markdown_required");
-  const text2 = fileText(plainPath(path12.join(fs11.realpathSync.native(root), file)));
+  const text2 = fileText(plainPath(path13.join(fs12.realpathSync.native(root), file)));
   check(text2 && text2.trim(), "empty_or_missing_markdown");
   return text2;
 }
 function privateRoot() {
-  const data = process.env.CRAFT_DATA_DIR || path12.join(os5.homedir(), ".craft_data");
+  const data = process.env.CRAFT_DATA_DIR || path13.join(os5.homedir(), ".craft_data");
   return plainPath(data);
 }
 function checkConfigOwner(stat, uid) {
   check(uid === void 0 || !(stat.mode & 63) && stat.uid === uid, "private_source_config_required");
 }
 function sources(project) {
-  const config = plainPath(path12.join(privateRoot(), "config", "context-sources.json"));
-  const stat = fs11.lstatSync(config, { throwIfNoEntry: false });
+  const config = plainPath(path13.join(privateRoot(), "config", "context-sources.json"));
+  const stat = fs12.lstatSync(config, { throwIfNoEntry: false });
   if (!stat) return [];
-  check(!within(fs11.realpathSync.native(project), fs11.realpathSync.native(config)), "private_source_config_required");
+  check(!within(fs12.realpathSync.native(project), fs12.realpathSync.native(config)), "private_source_config_required");
   checkConfigOwner(stat, process.getuid?.());
   const raw = parse(fileText(config));
   check(object(raw) && Array.isArray(raw.sources) && raw.sources.length <= 32, "invalid_sources");
@@ -6653,6 +7105,7 @@ function sources(project) {
       "provider",
       "mode",
       "scope",
+      "tier",
       "include",
       "root",
       "folder",
@@ -6681,6 +7134,13 @@ function sources(project) {
     check(typeof s.id === "string" && idPattern.test(s.id) && !seen.has(s.id.toLowerCase()), "invalid_or_duplicate_source_id");
     seen.add(s.id.toLowerCase());
     check(["global", "local"].includes(s.scope) && ["read_only", "mirror", "publish", "curate"].includes(s.mode), "explicit_scope_and_mode_required");
+    check(s.tier === void 0 || ["personal", "work", "company"].includes(s.tier), "invalid_knowledge_tier");
+    if (s.tier === "company" || s.tier === "work") {
+      check(s.format !== "personal_brain" && s.mode !== "curate" && s.publicFolder === void 0, "company_isolation_violation");
+    }
+    if (s.provider === "index_dir") {
+      check(s.mode === "read_only", "index_dir_read_only_required");
+    }
     check(s.format === void 0 || ["markdown", "obsidian", "personal_brain"].includes(s.format), "unsupported_format");
     if (s.format === "personal_brain" || s.mode === "curate") {
       check(s.mode === "curate" && s.format === "personal_brain" && s.provider === "git" && /^local\/craft(?:\/|$)/u.test(s.folder) && !s.fileTemplate, "personal_draft_required");
@@ -6696,14 +7156,20 @@ function sources(project) {
     if (s.gitMode === "commit" || s.gitMode === "push") check(typeof s.branch === "string" && /^[a-zA-Z0-9][\w/-]{0,99}$/u.test(s.branch), "git_branch_required");
     if (s.gitMode === "push") check(typeof s.remote === "string" && idPattern.test(s.remote), "git_remote_required");
     if (s.mode === "publish") check(s.scope === "local", "project_binding_required");
-    if (s.scope === "local") check(typeof s.projectRoot === "string" && path12.isAbsolute(s.projectRoot), "project_binding_required");
+    if (s.scope === "local") {
+      check(typeof s.projectRoot === "string", "project_binding_required");
+      s.projectRoot = expandPortablePath(s.projectRoot, process.env, { deferMissing: true });
+      check(isAbsoluteOrDeferredEnv(s.projectRoot), "project_binding_required");
+    }
     if (s.projectKey !== void 0) check(typeof s.projectKey === "string" && idPattern.test(s.projectKey), "invalid_project_key");
     if (s.mode === "mirror" || s.mode === "curate") check(Array.isArray(s.include) && s.include.length && s.include.every((m) => members.includes(m)), "explicit_members_required");
     if (s.discovery !== void 0) check(s.provider === "webdav" && s.mode === "read_only" && !s.files && ["propfind", "sync-collection"].includes(s.discovery), "invalid_discovery");
     if (s.folderId !== void 0) check(s.provider === "tencent_docs" && s.mode === "publish" && typeof s.folderId === "string" && /^[\w$-]{1,180}$/u.test(s.folderId), "invalid_folder_id");
-    if (s.provider === "local_dir" || s.provider === "git") {
-      check(typeof s.root === "string" && path12.isAbsolute(s.root) && !!s.folder, "absolute_root_and_folder_required");
-      fileName(s.folder);
+    if (s.provider === "local_dir" || s.provider === "index_dir" || s.provider === "git") {
+      check(typeof s.root === "string" && !!s.folder, "absolute_root_and_folder_required");
+      s.root = expandPortablePath(s.root, process.env, { deferMissing: true });
+      check(isAbsoluteOrDeferredEnv(s.root), "absolute_root_and_folder_required");
+      if (!(s.provider === "index_dir" && s.folder === ".")) fileName(s.folder);
     } else {
       check(["http_object", "webdav", "tencent_docs"].includes(s.provider), "unsupported_provider");
       check(typeof s.tokenEnv === "string" && authPattern.test(s.tokenEnv), "invalid_credential_reference");
@@ -6758,31 +7224,31 @@ function tencentText(doc) {
   return { text: lines.join("").trim(), version: String(doc.version) };
 }
 function openSource(source, project, transport) {
-  const current = fs11.realpathSync.native(project);
-  if (source.projectRoot) check(fs11.realpathSync.native(source.projectRoot) === current, "wrong_project");
+  const current = fs12.realpathSync.native(project);
+  if (source.projectRoot) check(fs12.realpathSync.native(plainPath(source.projectRoot)) === current, "wrong_project");
   let bytes = 0;
   const observed = (text2, version = "") => {
     bytes += Buffer.byteLength(text2);
     check(bytes <= maxTotal, "source_budget_exceeded");
     return { text: text2, version, hash: digest3(text2) };
   };
-  if (source.provider === "local_dir" || source.provider === "git") {
-    const root = fs11.realpathSync.native(plainPath(source.root));
-    const base = plainPath(path12.join(root, source.folder));
+  if (source.provider === "local_dir" || source.provider === "index_dir" || source.provider === "git") {
+    const root = fs12.realpathSync.native(plainPath(source.root));
+    const base = source.provider === "index_dir" && source.folder === "." ? root : plainPath(path13.join(root, source.folder));
     const protectedDirs = [current, privateRoot()];
     if (process.env.CRAFT_CTX_GLOBAL_DIR) protectedDirs.push(plainPath(process.env.CRAFT_CTX_GLOBAL_DIR));
     for (const dir of protectedDirs) {
-      const own = fs11.existsSync(dir) ? fs11.realpathSync.native(dir) : dir;
+      const own = fs12.existsSync(dir) ? fs12.realpathSync.native(dir) : dir;
       check(!within(own, base) && !within(base, own), "overlapping_storage");
     }
-    if (fs11.existsSync(base)) check(fs11.statSync(base).isDirectory(), "directory_required");
-    check(fs11.statSync(root).isDirectory(), "directory_required");
+    if (fs12.existsSync(base)) check(fs12.statSync(base).isDirectory(), "directory_required");
+    check(fs12.statSync(root).isDirectory(), "directory_required");
     if (source.provider === "git") {
       const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
       const top = execFileSync2("git", ["-C", root, "rev-parse", "--show-toplevel"], { encoding: "utf8", timeout: 5e3, env, stdio: ["ignore", "pipe", "pipe"] });
-      check(fs11.realpathSync.native(top.trim()) === root, "git_worktree_root_required");
+      check(fs12.realpathSync.native(top.trim()) === root, "git_worktree_root_required");
     }
-    const location = (name) => plainPath(path12.join(base, fileName(name)));
+    const location = (name) => plainPath(path13.join(base, fileName(name)));
     const validate = (name, previous) => {
       const file = location(name);
       const old = fileText(file);
@@ -6795,11 +7261,18 @@ function openSource(source, project, transport) {
         return data === void 0 ? void 0 : observed(data);
       },
       async list() {
+        if (source.provider === "index_dir") {
+          try {
+            return listIndexedMarkdownPages(base);
+          } catch (err) {
+            throw new DocumentError(err instanceof Error ? err.message : "invalid_index_directory");
+          }
+        }
         if (source.files) return source.files;
         const files = [];
         let visited = 0;
         function walk(folder, prefix) {
-          for (const entry of fs11.readdirSync(folder, { withFileTypes: true })) {
+          for (const entry of fs12.readdirSync(folder, { withFileTypes: true })) {
             check(++visited <= 4e3, "source_budget_exceeded");
             if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
             const name = fileName(prefix + entry.name);
@@ -6812,23 +7285,24 @@ function openSource(source, project, transport) {
         return files.sort();
       },
       async write(name, text2, previous) {
+        check(source.provider !== "index_dir", "write_not_permitted");
         check((source.mode === "mirror" || ["publish", "curate"].includes(source.mode) && !previous) && Buffer.byteLength(text2) <= maxBytes, "write_not_permitted");
         const file = validate(name, previous);
-        fs11.mkdirSync(path12.dirname(file), { recursive: true, mode: 448 });
-        const tmp = plainPath(path12.join(path12.dirname(file), `pending-${randomUUID3()}`));
-        fs11.writeFileSync(tmp, text2, { flag: "wx", flush: true, mode: 384 });
+        fs12.mkdirSync(path13.dirname(file), { recursive: true, mode: 448 });
+        const tmp = plainPath(path13.join(path13.dirname(file), `pending-${randomUUID4()}`));
+        fs12.writeFileSync(tmp, text2, { flag: "wx", flush: true, mode: 384 });
         try {
           validate(name, previous);
-          if (previous) fs11.renameSync(tmp, file);
-          else fs11.linkSync(tmp, file);
+          if (previous) fs12.renameSync(tmp, file);
+          else fs12.linkSync(tmp, file);
         } finally {
-          fs11.rmSync(tmp, { force: true });
+          fs12.rmSync(tmp, { force: true });
         }
         check(fileText(file) === text2, "document_readback_failed");
       },
       async remove(name, previous) {
         check(source.mode === "mirror", "write_not_permitted");
-        fs11.unlinkSync(validate(name, previous));
+        fs12.unlinkSync(validate(name, previous));
       }
     };
   }
@@ -6894,11 +7368,11 @@ function openSource(source, project, transport) {
 
 // craft-context/document-git.ts
 import { execFileSync as execFileSync3 } from "node:child_process";
-import path13 from "node:path";
+import path14 from "node:path";
 function registry(source, published) {
   const folder = published ? source.publicFolder : source.folder;
   const identity = digest3(JSON.stringify([source, folder]));
-  const file = plainPath(path13.join(privateRoot(), "document-sync", `git-${identity}.json`));
+  const file = plainPath(path14.join(privateRoot(), "document-sync", `git-${identity}.json`));
   const data = fileText(file);
   const saved = data ? parse(data) : {};
   check(object(saved), "invalid_git_receipt");
@@ -6948,7 +7422,7 @@ function documentsGit(source, action, args) {
   for (const [name, expected] of entries) {
     const rel = `${folder}/${name}`;
     if (!changed.delete(rel)) continue;
-    const text2 = fileText(plainPath(path13.join(source.root, rel)));
+    const text2 = fileText(plainPath(path14.join(source.root, rel)));
     check((text2 === void 0 ? null : digest3(text2)) === expected, "git_content_changed");
     pending.push([rel, expected]);
   }
@@ -7048,9 +7522,9 @@ function eligibleNotes(store, source) {
 }
 function reviewedInput(root, file) {
   check(file && /^[\w-]{1,80}\.json$/u.test(file), "private_curation_file_required");
-  const location = plainPath(path14.join(privateRoot(), "curation", file));
-  const relative4 = path14.relative(fs12.realpathSync.native(root), fs12.realpathSync.native(location));
-  check(path14.isAbsolute(relative4) || relative4.startsWith(".." + path14.sep), "private_curation_file_required");
+  const location = plainPath(path15.join(privateRoot(), "curation", file));
+  const relative4 = path15.relative(fs13.realpathSync.native(root), fs13.realpathSync.native(location));
+  check(path15.isAbsolute(relative4) || relative4.startsWith(".." + path15.sep), "private_curation_file_required");
   const raw = parse(fileText(location));
   check(object(raw) && Object.keys(raw).every((k) => ["key", "title", "created", "due", "tags", "member", "judgment", "source", "counterexample", "review", "entryId", "revision"].includes(k)), "invalid_curation_fields");
   const row = raw;
@@ -7060,21 +7534,21 @@ function reviewedInput(root, file) {
 }
 function duplicateKey(source, file, project, transport) {
   const [library] = source.folder.split("/");
-  const key = path14.posix.basename(file);
-  if (fs12.lstatSync(plainPath(path14.join(source.root, library, key)), { throwIfNoEntry: false })) return true;
+  const key = path15.posix.basename(file);
+  if (fs13.lstatSync(plainPath(path15.join(source.root, library, key)), { throwIfNoEntry: false })) return true;
   const folder = `${library}/craft`;
   if (source.folder !== folder) openSource({ ...source, folder }, project, transport);
-  const base = path14.join(source.root, folder);
-  if (!fs12.lstatSync(base, { throwIfNoEntry: false })) return false;
+  const base = path15.join(source.root, folder);
+  if (!fs13.lstatSync(base, { throwIfNoEntry: false })) return false;
   const pending = [base];
-  const destination = path14.join(source.root, source.folder, file);
+  const destination = path15.join(source.root, source.folder, file);
   let visited = 0;
   while (pending.length) {
     const dir = plainPath(pending.pop());
-    for (const entry of fs12.readdirSync(dir, { withFileTypes: true })) {
+    for (const entry of fs13.readdirSync(dir, { withFileTypes: true })) {
       check(++visited <= 4e3, "source_budget_exceeded");
       check(!entry.isSymbolicLink(), "linked_directory");
-      const next = path14.join(dir, entry.name);
+      const next = path15.join(dir, entry.name);
       if (entry.name === key && next !== destination) return true;
       if (entry.isDirectory()) pending.push(next);
     }
@@ -7213,18 +7687,18 @@ async function snapshot(io, source, store, initialize = false) {
   return { index, remote, rows, conflicts };
 }
 function stateFile(source) {
-  const dir = path15.join(privateRoot(), "document-sync");
-  check(!fs13.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink(), "linked_directory");
-  return path15.join(dir, source.id + ".json");
+  const dir = path16.join(privateRoot(), "document-sync");
+  check(!fs14.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink(), "linked_directory");
+  return path16.join(dir, source.id + ".json");
 }
 function failure(error) {
   return error instanceof DocumentError ? error.message : "source_unavailable";
 }
 async function mirror(store, source, io, args) {
   const priorFile = stateFile(source);
-  const stat = fs13.lstatSync(priorFile, { throwIfNoEntry: false });
+  const stat = fs14.lstatSync(priorFile, { throwIfNoEntry: false });
   check(!stat || stat.isFile() && stat.nlink === 1 && stat.size <= 1024 * 1024, "invalid_sync_receipt");
-  const prior = stat ? parse(fs13.readFileSync(priorFile, "utf8")) : void 0;
+  const prior = stat ? parse(fs14.readFileSync(priorFile, "utf8")) : void 0;
   const sourceKey = digest3(JSON.stringify(source));
   check(!stat || object(prior) && prior.source === sourceKey && Array.isArray(prior.retired), "source_binding_changed");
   const remote = await snapshot(io, source, store, args.initialize);
@@ -7300,7 +7774,7 @@ async function mirror(store, source, io, args) {
   const lock = acquireLockDir(priorFile + ".lock", { retries: 0 });
   const written = [];
   try {
-    const current = fs13.existsSync(priorFile) ? parse(fs13.readFileSync(priorFile, "utf8")) : void 0;
+    const current = fs14.existsSync(priorFile) ? parse(fs14.readFileSync(priorFile, "utf8")) : void 0;
     check(JSON.stringify(current) === JSON.stringify(prior), "receipt_changed");
     const intent = (created) => toJson({
       source: sourceKey,
@@ -7420,7 +7894,7 @@ async function search(store, source, io, query, limit) {
 async function publish(root, source, io, args, input) {
   check(source.mode === "publish" && input && ["plan", "apply"].includes(args.action), "publish_target_and_file_required");
   const original = projectMarkdown(root, input);
-  const title = path15.posix.basename(input).slice(0, -3).replace(/[^\p{L}\p{N}_-]+/gu, "-").slice(0, 64);
+  const title = path16.posix.basename(input).slice(0, -3).replace(/[^\p{L}\p{N}_-]+/gu, "-").slice(0, 64);
   const text2 = renderMarkdown(source, original, title, []);
   check(admissible(text2), "publication_requires_content_review");
   const hash = digest3(text2);
@@ -7442,6 +7916,90 @@ async function publish(root, source, io, args, input) {
   if (!previous) await io.write(file, text2);
   recordGitFiles(source, false, [[file, hash]]);
   return { ...plan, status: "verified" };
+}
+function effectiveTier(source) {
+  if (source.tier) return source.tier;
+  if (source.format === "personal_brain" || source.mode === "curate") return "personal";
+  return "work";
+}
+function canonicalDirForBoundary(rawDir) {
+  const abs = path16.resolve(rawDir);
+  let ancestor = abs;
+  while (!fs14.existsSync(ancestor) && path16.dirname(ancestor) !== ancestor) {
+    ancestor = path16.dirname(ancestor);
+  }
+  let resolved = abs;
+  try {
+    resolved = path16.resolve(fs14.realpathSync.native(ancestor), path16.relative(ancestor, abs));
+  } catch {
+    resolved = abs;
+  }
+  return process.platform === "darwin" || process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+function sourceBasePath(source) {
+  if (!source.root || !source.folder || /\$\{[A-Z_][A-Z0-9_]*\}/u.test(source.root)) return null;
+  try {
+    const raw = source.provider === "index_dir" && source.folder === "." ? path16.resolve(source.root) : path16.resolve(source.root, source.folder);
+    return canonicalDirForBoundary(raw);
+  } catch {
+    return null;
+  }
+}
+function pathsOverlap(a, b) {
+  const relAB = path16.relative(a, b);
+  const relBA = path16.relative(b, a);
+  const aContainsB = relAB === "" || !path16.isAbsolute(relAB) && relAB !== ".." && !relAB.startsWith(".." + path16.sep);
+  const bContainsA = relBA === "" || !path16.isAbsolute(relBA) && relBA !== ".." && !relBA.startsWith(".." + path16.sep);
+  return aContainsB || bContainsA;
+}
+function checkKnowledgeBoundaries(allSources) {
+  const violations = [];
+  const personalDirs = [];
+  const restrictedDirs = [];
+  for (const s of allSources) {
+    const tier = effectiveTier(s);
+    if ((tier === "company" || tier === "work") && (s.format === "personal_brain" || s.mode === "curate" || s.publicFolder)) {
+      violations.push({
+        sourceId: s.id,
+        code: "restricted_tier_personal_export",
+        detail: `tier=${tier} source cannot use personal_brain/curate/publicFolder`
+      });
+    }
+    const base = sourceBasePath(s);
+    if (!base) continue;
+    if (tier === "personal") {
+      personalDirs.push({ id: s.id, dir: base });
+      if (s.provider === "git" && s.root && !/\$\{[A-Z_][A-Z0-9_]*\}/u.test(s.root)) {
+        personalDirs.push({ id: `${s.id}:repo-root`, dir: canonicalDirForBoundary(s.root) });
+      }
+      if (s.publicFolder && s.root && !/\$\{[A-Z_][A-Z0-9_]*\}/u.test(s.root)) {
+        personalDirs.push({ id: `${s.id}:public`, dir: canonicalDirForBoundary(path16.resolve(s.root, s.publicFolder)) });
+      }
+    } else {
+      restrictedDirs.push({ id: s.id, tier, dir: base });
+      if (s.provider === "git" && s.root && !/\$\{[A-Z_][A-Z0-9_]*\}/u.test(s.root)) {
+        restrictedDirs.push({ id: `${s.id}:repo-root`, tier, dir: canonicalDirForBoundary(s.root) });
+      }
+    }
+  }
+  for (const p of personalDirs) {
+    for (const r of restrictedDirs) {
+      if (pathsOverlap(p.dir, r.dir)) {
+        violations.push({
+          sourceId: r.id,
+          otherSourceId: p.id,
+          code: "cross_tier_path_overlap",
+          detail: `${r.tier} source path overlaps personal path (${p.id})`
+        });
+      }
+    }
+  }
+  return {
+    ok: violations.length === 0,
+    checked: allSources.length,
+    tiers: allSources.map((s) => ({ id: s.id, provider: s.provider, mode: s.mode, tier: effectiveTier(s) })),
+    violations
+  };
 }
 var definitions = {
   root: { type: "string" },
@@ -7467,14 +8025,18 @@ async function runDocuments(argv, defaultRoot, transport = fetch) {
   try {
     const { values, positionals } = parseArgs({ args: [...argv], options: definitions, allowPositionals: true });
     const [command, action] = positionals;
-    const root = path15.resolve(values.root || defaultRoot);
+    const root = path16.resolve(values.root || defaultRoot);
     const all = sources(root);
     if (command === "sources") {
-      check(positionals.length === 2 && ["list", "doctor"].includes(action), "expected_list_or_doctor");
+      check(positionals.length === 2 && ["list", "doctor", "boundary-check"].includes(action), "expected_list_doctor_or_boundary_check");
+      if (action === "boundary-check") {
+        const report = checkKnowledgeBoundaries(all);
+        return reply(report, report.ok ? 0 : 1);
+      }
       const selected = values.source === void 0 ? all : all.filter((s) => s.id === values.source);
       check(values.source === void 0 || selected.length > 0, "unknown_source");
       const result2 = selected.map((s) => {
-        const record = { id: s.id, provider: s.provider, scope: s.scope, mode: s.mode };
+        const record = { id: s.id, provider: s.provider, scope: s.scope, mode: s.mode, tier: effectiveTier(s) };
         if (action === "list") return record;
         try {
           openSource(s, root, transport);
@@ -7488,6 +8050,10 @@ async function runDocuments(argv, defaultRoot, transport = fetch) {
     const id = ["sync", "publish", "curate", "documents-git"].includes(command) ? values.target : values.source;
     const source = all.find((s) => s.id === id);
     check(source, "unknown_source");
+    if (["sync", "publish", "curate", "documents-git"].includes(command)) {
+      const boundary = checkKnowledgeBoundaries(all);
+      check(boundary.ok, "company_isolation_violation");
+    }
     const io = openSource(source, root, transport);
     if (command === "documents-git" && positionals.length === 2) {
       if (values.public) {
@@ -7596,7 +8162,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: "Usage: craft-ctx <collect [--apply] < batch.json|env|sync-hosts|review-unattributed|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\nsources list|doctor [--source ID] \xB7 search QUERY --source ID \xB7 quality --id ID [--revision N]\nsync plan|status|conflicts|apply --target ID [--initialize] [--prune] [--plan DIGEST --confirm-share]\nrestore plan|apply --source ID [--plan DIGEST --confirm-import] [--confirm-forget]\npublish plan|apply --file RELATIVE.md --target ID [--plan DIGEST --confirm-share]\ncurate list|plan|apply --target ID [--file INPUT.json] [--public] [--plan DIGEST --confirm-personal [--confirm-public]]\ndocuments-git diff|commit|push --target ID [--public] [--plan DIGEST --confirm-commit|--confirm-push]"
+      output: "Usage: craft-ctx <collect [--apply] < batch.json|env|sync-hosts|review-unattributed|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\nsources list|doctor|boundary-check [--source ID] \xB7 search QUERY --source ID \xB7 quality --id ID [--revision N]\nsync plan|status|conflicts|apply --target ID [--initialize] [--prune] [--plan DIGEST --confirm-share]\nrestore plan|apply --source ID [--plan DIGEST --confirm-import] [--confirm-forget]\npublish plan|apply --file RELATIVE.md --target ID [--plan DIGEST --confirm-share]\ncurate list|plan|apply --target ID [--file INPUT.json] [--public] [--plan DIGEST --confirm-personal [--confirm-public]]\ndocuments-git diff|commit|push --target ID [--public] [--plan DIGEST --confirm-commit|--confirm-push]"
     };
   }
   let root = defaultRoot;
@@ -7739,7 +8305,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
   if (semantic && cmd !== "search") return { exitCode: 2, output: "--semantic only supports search" };
   const started = performance.now();
   const taskMetric = taskId ? {
-    task_hash: createHash13("sha256").update(JSON.stringify([path16.resolve(root), taskId])).digest("hex").slice(0, 24)
+    task_hash: createHash13("sha256").update(JSON.stringify([path17.resolve(root), taskId])).digest("hex").slice(0, 24)
   } : {};
   const store = new CraftContextStore(root, { globalDir });
   if (cmd === "quality") {
