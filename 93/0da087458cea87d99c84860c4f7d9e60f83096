@@ -1,0 +1,19 @@
+scripts/token-budget-check.mjs
+  s_6d4a148ee65d2e::t_a83448745b3e15 3,5-9,16,19-23,39-40,42-43,51,53-54,56,58-67,71-72,76,78-95,101,104-105,114,116-117,121-135,141-145,147,149
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "930da087458cea87d99c84860c4f7d9e60f83096",
+  "prompts": {},
+  "sessions": {
+    "s_6d4a148ee65d2e": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "b9b02824-6098-41ba-8c15-2155c6a1a377",
+        "model": "gemini-4-neon-high"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
