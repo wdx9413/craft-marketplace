@@ -68,8 +68,8 @@ function marketplaceBuild(directory, expected, changed) {
 
 // craft-super-code/scripts/craft-coverage.mjs
 import { execFileSync as execFileSync6 } from "node:child_process";
-import fs24 from "node:fs";
-import path22 from "node:path";
+import fs25 from "node:fs";
+import path23 from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 import { stripTypeScriptTypes } from "node:module";
 
@@ -1924,28 +1924,35 @@ import path20 from "node:path";
 // craft-super-code/scripts/lib/task-state.mjs
 import { spawnSync as spawnSync4 } from "node:child_process";
 import { createHash as createHash13 } from "node:crypto";
+import fs24 from "node:fs";
+import path22 from "node:path";
+
+// craft-super-code/scripts/lib/context-settlement.mjs
 import fs23 from "node:fs";
+import { createRequire } from "node:module";
 import path21 from "node:path";
+
+// craft-super-code/scripts/lib/task-state.mjs
 function meetsThreshold(covered, total, threshold) {
   return total === 0 || covered * 100 / total >= threshold;
 }
 var TASK_STATE_SCHEMA = "super-code.task-state.v1";
 var TASK_TTL_MS = 24 * 60 * 60 * 1e3;
 function readJsonSafe(filePath) {
-  if (!fs23.existsSync(filePath)) return null;
+  if (!fs24.existsSync(filePath)) return null;
   try {
-    const parsed = JSON.parse(fs23.readFileSync(filePath, "utf8"));
+    const parsed = JSON.parse(fs24.readFileSync(filePath, "utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }
 }
 function writeJsonAtomic(filePath, data) {
-  fs23.mkdirSync(path21.dirname(filePath), { recursive: true, mode: 448 });
+  fs24.mkdirSync(path22.dirname(filePath), { recursive: true, mode: 448 });
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs23.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}
+  fs24.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}
 `, { mode: 384, flag: "wx", flush: true });
-  fs23.renameSync(tmpPath, filePath);
+  fs24.renameSync(tmpPath, filePath);
 }
 function sanitizeTaskId(taskId) {
   const id2 = String(taskId ?? "");
@@ -1966,8 +1973,8 @@ function getTaskDir(root, taskId, { deferCreate = false } = {}) {
   const base = resolveRuntimeTmpDir(root, { deferCreate });
   let cursor = base;
   for (const part of ["tasks", sanitizeTaskId(taskId)]) {
-    cursor = path21.join(cursor, part);
-    if (fs23.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
+    cursor = path22.join(cursor, part);
+    if (fs24.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
   }
   return cursor;
 }
@@ -1991,7 +1998,7 @@ function evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs }) {
   return { stale, staleReasons, planChanged, effectiveApproved };
 }
 function readTaskState(root, options = {}) {
-  const resolvedRoot = path21.resolve(root);
+  const resolvedRoot = path22.resolve(root);
   const nowMs = options.nowMs ?? Date.now();
   const ttlMs = options.ttlMs ?? TASK_TTL_MS;
   const currentBranch = options.currentBranch !== void 0 ? options.currentBranch : getCurrentBranch(resolvedRoot);
@@ -1999,13 +2006,13 @@ function readTaskState(root, options = {}) {
   let source = "none";
   let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
   if (taskId) {
-    task = readJsonSafe(path21.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path21.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+    task = readJsonSafe(path22.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path22.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
     if (task) source = "task";
   } else {
     const active = readJsonSafe(findRuntimeFile(resolvedRoot, "active-task.json"));
     if (active && typeof active.taskId === "string" && active.taskId.trim()) {
       taskId = sanitizeTaskId(active.taskId);
-      task = readJsonSafe(path21.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path21.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+      task = readJsonSafe(path22.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path22.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
       if (task) source = "task";
     }
     if (!task) {
@@ -2046,7 +2053,7 @@ function readTaskState(root, options = {}) {
   };
 }
 function recordTaskEvidence(root, kind, receipt, options = {}) {
-  const resolvedRoot = path21.resolve(root);
+  const resolvedRoot = path22.resolve(root);
   const tmpDir = resolveRuntimeTmpDir(resolvedRoot);
   const activeState = readTaskState(resolvedRoot, { taskId: options.taskId });
   const taskId = options.taskId ? sanitizeTaskId(options.taskId) : activeState.taskId;
@@ -2058,15 +2065,15 @@ function recordTaskEvidence(root, kind, receipt, options = {}) {
     ...taskId ? { taskId } : {},
     ...branch ? { branch } : {}
   };
-  writeJsonAtomic(path21.join(tmpDir, `${kind}-last.json`), enriched);
+  writeJsonAtomic(path22.join(tmpDir, `${kind}-last.json`), enriched);
   if (taskId) {
     const taskDir = getTaskDir(resolvedRoot, taskId);
-    const taskFile = path21.join(taskDir, `${kind}-last.json`);
+    const taskFile = path22.join(taskDir, `${kind}-last.json`);
     writeJsonAtomic(taskFile, enriched);
-    const statePath = path21.join(taskDir, "state.json");
+    const statePath = path22.join(taskDir, "state.json");
     const taskState = readJsonSafe(statePath);
     if (taskState) {
-      const evidence = { ...taskState.evidence || {}, [kind]: { path: path21.relative(resolvedRoot, taskFile).replace(/\\/gu, "/"), status: enriched.status || null, diffHash: enriched.diffHash || null, at: enriched.at || (/* @__PURE__ */ new Date()).toISOString() } };
+      const evidence = { ...taskState.evidence || {}, [kind]: { path: path22.relative(resolvedRoot, taskFile).replace(/\\/gu, "/"), status: enriched.status || null, diffHash: enriched.diffHash || null, at: enriched.at || (/* @__PURE__ */ new Date()).toISOString() } };
       const deliveryStatus = kind === "verify" && enriched.exitCode === 3 ? "handed_off" : taskState.deliveryStatus;
       const retrospective = new Set(taskState.retrospective);
       if (receipt.ok === false || receipt.verdict === "FINDINGS") retrospective.add(kind);
@@ -2077,12 +2084,12 @@ function recordTaskEvidence(root, kind, receipt, options = {}) {
   return enriched;
 }
 function readTaskEvidence(root, kind, options = {}) {
-  const resolvedRoot = path21.resolve(root);
+  const resolvedRoot = path22.resolve(root);
   const taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
   if (taskId) {
-    const perTask = readJsonSafe(path21.join(getTaskDir(resolvedRoot, taskId), `${kind}-last.json`));
+    const perTask = readJsonSafe(path22.join(getTaskDir(resolvedRoot, taskId), `${kind}-last.json`));
     if (!perTask) return null;
-    const task = readJsonSafe(path21.join(getTaskDir(resolvedRoot, taskId), "state.json"));
+    const task = readJsonSafe(path22.join(getTaskDir(resolvedRoot, taskId), "state.json"));
     return task?.planHash === perTask.planHash && task?.planVersion === perTask.planVersion && perTask.taskId === taskId ? perTask : null;
   }
   const legacy = readJsonSafe(findRuntimeFile(resolvedRoot, `${kind}-last.json`));
@@ -2323,18 +2330,18 @@ function discoverCoverageReports(root, limit = 60) {
     if (found.length >= limit) return;
     let entries;
     try {
-      entries = fs24.readdirSync(dir, { withFileTypes: true });
+      entries = fs25.readdirSync(dir, { withFileTypes: true });
     } catch {
       return;
     }
     for (const e of entries) {
       if (found.length >= limit) return;
       if (COV_SKIP_DIRS.has(e.name)) continue;
-      const full = path22.join(dir, e.name);
+      const full = path23.join(dir, e.name);
       if (e.isDirectory()) {
         walk(full);
       } else {
-        const rel = normalizePath(path22.relative(root, full));
+        const rel = normalizePath(path23.relative(root, full));
         if (/(?:^|\/)target\/site\/jacoco\/jacoco\.xml$/u.test(rel) || /(?:^|\/)coverage\/lcov\.info$/u.test(rel) || /(?:^|\/)lcov\.info$/u.test(rel) || /(?:^|\/)coverage\.xml$/u.test(rel)) {
           found.push(full);
         }
@@ -2475,8 +2482,8 @@ function addUntrackedFiles(root, changedMap) {
   const out = execFileSync6("git", ["-C", root, "ls-files", "-z", "--others", "--exclude-standard"], { encoding: "utf8" });
   for (const rel of out.split("\0").filter(Boolean)) {
     if (isInternalMetaPath(rel) || !classifyChangedFiles(root, { files: [rel] }).requiresCoverage) continue;
-    const abs = path22.join(root, rel);
-    const totalLines = fs24.readFileSync(abs, "utf8").split(/\r?\n/u).length;
+    const abs = path23.join(root, rel);
+    const totalLines = fs25.readFileSync(abs, "utf8").split(/\r?\n/u).length;
     const set = /* @__PURE__ */ new Set();
     for (let i = 1; i <= totalLines; i += 1) set.add(i);
     changedMap.set(normalizePath(rel), set);
@@ -2534,7 +2541,7 @@ function parseCoverageArgs(argv) {
 }
 function runCoverageGate(options) {
   const started = performance.now();
-  const root = path22.resolve(options.root);
+  const root = path23.resolve(options.root);
   const scope = options.scope || "workspace";
   const baseRef = options.base || "HEAD";
   const requestedTask = options.taskId || process.env.SC_TASK_ID;
@@ -2547,18 +2554,18 @@ function runCoverageGate(options) {
   const baseSha = options.diff ? null : ref === "HEAD" ? beforeFp.baseSha : ref;
   const baseMismatch = !options.diff && baseSha !== beforeFp.baseSha;
   const rawSpecs = Array.isArray(options.coverage) ? options.coverage : String(options.coverage || "").split(",").map((s) => s.trim()).filter(Boolean);
-  const coveragePaths = rawSpecs.length === 1 && rawSpecs[0].toLowerCase() === "auto" ? discoverCoverageReports(root) : rawSpecs.map((spec) => path22.resolve(root, spec));
+  const coveragePaths = rawSpecs.length === 1 && rawSpecs[0].toLowerCase() === "auto" ? discoverCoverageReports(root) : rawSpecs.map((spec) => path23.resolve(root, spec));
   if (coveragePaths.length === 0) {
     return { exitCode: 2, text: `craft-coverage: no coverage reports discovered under ${root}` };
   }
-  const missingReport = coveragePaths.find((p) => !fs24.existsSync(p));
+  const missingReport = coveragePaths.find((p) => !fs25.existsSync(p));
   if (missingReport) {
     return { exitCode: 2, text: `craft-coverage: coverage file not found: ${missingReport}` };
   }
   const covMap = /* @__PURE__ */ new Map();
   const formats = /* @__PURE__ */ new Set();
   for (const cp of coveragePaths) {
-    const rawCov = fs24.readFileSync(cp, "utf8");
+    const rawCov = fs25.readFileSync(cp, "utf8");
     const fmt = detectCoverageFormat(rawCov);
     let part;
     if (fmt === "lcov") part = parseLcov(rawCov);
@@ -2589,7 +2596,7 @@ function runCoverageGate(options) {
     ],
     { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }
   );
-  const diffText = options.diff ? fs24.readFileSync(path22.resolve(root, options.diff), "utf8") : diff("--unified=0", "--no-color", "--src-prefix=a/", "--dst-prefix=b/");
+  const diffText = options.diff ? fs25.readFileSync(path23.resolve(root, options.diff), "utf8") : diff("--unified=0", "--no-color", "--src-prefix=a/", "--dst-prefix=b/");
   const changed = parseChangedLines(diffText);
   if (!options.diff && scope === "workspace") addUntrackedFiles(root, changed);
   let generated;
@@ -2629,12 +2636,12 @@ function runCoverageGate(options) {
   const missingDiffFiles = unaccounted.filter((file) => !excluded.includes(file));
   let latest = 0;
   for (const [file, changedLines] of executable) {
-    if (path22.isAbsolute(file) || file.split("/").includes("..")) return { exitCode: 2, text: "Invalid diff path" };
-    const full = path22.join(root, file);
-    const stat3 = fs24.lstatSync(full, { throwIfNoEntry: false });
+    if (path23.isAbsolute(file) || file.split("/").includes("..")) return { exitCode: 2, text: "Invalid diff path" };
+    const full = path23.join(root, file);
+    const stat3 = fs25.lstatSync(full, { throwIfNoEntry: false });
     if (stat3 && !stat3.isFile()) return { exitCode: 2, text: "Expected regular source file" };
     if (!options.diff && scope !== "commit") {
-      const source = scope === "staged" ? execFileSync6("git", ["-C", root, "cat-file", "blob", `:${file}`], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }) : fs24.readFileSync(full, "utf8");
+      const source = scope === "staged" ? execFileSync6("git", ["-C", root, "cat-file", "blob", `:${file}`], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }) : fs25.readFileSync(full, "utf8");
       const selected = executableChanges(file, source, changedLines, lookupFileCoverage(covMap, file), scope);
       if (!selected.size) {
         executable.delete(file);
@@ -2645,7 +2652,7 @@ function runCoverageGate(options) {
     }
     if (stat3) latest = Math.max(latest, stat3.mtimeMs);
   }
-  const staleReports = coveragePaths.filter((cp) => fs24.statSync(cp).mtimeMs < latest).map((cp) => normalizePath(path22.relative(root, cp)));
+  const staleReports = coveragePaths.filter((cp) => fs25.statSync(cp).mtimeMs < latest).map((cp) => normalizePath(path23.relative(root, cp)));
   const evalRes = evaluatePolicy(covMap, executable, config);
   const afterFp = computeTargetFingerprint(root, { scope, baseRef: ref });
   const mutatedDuringRun = beforeFp.digest !== afterFp.digest || beforeFp.baseSha !== afterFp.baseSha || beforeFp.branch !== afterFp.branch;
@@ -2661,7 +2668,7 @@ function runCoverageGate(options) {
     excluded,
     executedTests,
     headSha: afterFp.headSha,
-    mergedFiles: coveragePaths.map((cp) => normalizePath(path22.relative(root, cp))),
+    mergedFiles: coveragePaths.map((cp) => normalizePath(path23.relative(root, cp))),
     ...staleReports.length > 0 ? { staleReports } : {},
     generated,
     format,
@@ -2731,7 +2738,7 @@ function main3(argv = process.argv.slice(2)) {
 `);
   return result.exitCode;
 }
-var invokedDirectly2 = Boolean(process.argv[1]) && fs24.existsSync(process.argv[1]) && fs24.realpathSync(process.argv[1]) === fileURLToPath4(import.meta.url) && path22.basename(process.argv[1]) === "craft-coverage.mjs";
+var invokedDirectly2 = Boolean(process.argv[1]) && fs25.existsSync(process.argv[1]) && fs25.realpathSync(process.argv[1]) === fileURLToPath4(import.meta.url) && path23.basename(process.argv[1]) === "craft-coverage.mjs";
 if (invokedDirectly2) {
   process.exitCode = main3();
 }

@@ -1392,10 +1392,10 @@ async function probe(action, opts, dockerSocket = process.platform === "win32" ?
   } else {
     const port = Number(opts.port);
     requireInput(Number.isInteger(port) && port >= 1 && port <= 65535, "Expected a single local port");
-    const path23 = opts.path ?? "/health";
-    requireInput(["/health", "/healthz", "/ready", "/readyz", "/livez"].includes(path23), "Unsupported health endpoint");
+    const path24 = opts.path ?? "/health";
+    requireInput(["/health", "/healthz", "/ready", "/readyz", "/livez"].includes(path24), "Unsupported health endpoint");
     target = { host: "127.0.0.1", port };
-    if (action === "http") target.path = path23;
+    if (action === "http") target.path = path24;
   }
   const start = performance.now();
   let request;
@@ -2044,8 +2044,8 @@ var Sanitizer = class {
 };
 
 // craft-super-code/scripts/craft-diagnose.mjs
-import fs24 from "node:fs";
-import path22 from "node:path";
+import fs25 from "node:fs";
+import path23 from "node:path";
 import { randomUUID as randomUUID4 } from "node:crypto";
 
 // ../craft-common/craft-common-base/dist/craft-config.js
@@ -3065,14 +3065,21 @@ import path20 from "node:path";
 // craft-super-code/scripts/lib/task-state.mjs
 import { spawnSync as spawnSync5 } from "node:child_process";
 import { createHash as createHash15 } from "node:crypto";
+import fs24 from "node:fs";
+import path22 from "node:path";
+
+// craft-super-code/scripts/lib/context-settlement.mjs
 import fs23 from "node:fs";
+import { createRequire } from "node:module";
 import path21 from "node:path";
+
+// craft-super-code/scripts/lib/task-state.mjs
 var TASK_STATE_SCHEMA = "super-code.task-state.v1";
 var TASK_TTL_MS = 24 * 60 * 60 * 1e3;
 function readJsonSafe(filePath) {
-  if (!fs23.existsSync(filePath)) return null;
+  if (!fs24.existsSync(filePath)) return null;
   try {
-    const parsed = JSON.parse(fs23.readFileSync(filePath, "utf8"));
+    const parsed = JSON.parse(fs24.readFileSync(filePath, "utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
@@ -3097,8 +3104,8 @@ function getTaskDir(root, taskId, { deferCreate = false } = {}) {
   const base = resolveRuntimeTmpDir(root, { deferCreate });
   let cursor = base;
   for (const part of ["tasks", sanitizeTaskId(taskId)]) {
-    cursor = path21.join(cursor, part);
-    if (fs23.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
+    cursor = path22.join(cursor, part);
+    if (fs24.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
   }
   return cursor;
 }
@@ -3122,7 +3129,7 @@ function evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs }) {
   return { stale, staleReasons, planChanged, effectiveApproved };
 }
 function readTaskState(root, options = {}) {
-  const resolvedRoot = path21.resolve(root);
+  const resolvedRoot = path22.resolve(root);
   const nowMs = options.nowMs ?? Date.now();
   const ttlMs = options.ttlMs ?? TASK_TTL_MS;
   const currentBranch = options.currentBranch !== void 0 ? options.currentBranch : getCurrentBranch(resolvedRoot);
@@ -3130,13 +3137,13 @@ function readTaskState(root, options = {}) {
   let source = "none";
   let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
   if (taskId) {
-    task = readJsonSafe(path21.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path21.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+    task = readJsonSafe(path22.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path22.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
     if (task) source = "task";
   } else {
     const active = readJsonSafe(findRuntimeFile(resolvedRoot, "active-task.json"));
     if (active && typeof active.taskId === "string" && active.taskId.trim()) {
       taskId = sanitizeTaskId(active.taskId);
-      task = readJsonSafe(path21.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path21.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+      task = readJsonSafe(path22.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path22.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
       if (task) source = "task";
     }
     if (!task) {
@@ -3211,8 +3218,8 @@ function analyze(root, text) {
   for (const item of events) {
     const frames = [];
     for (const [name, line] of item.frames) {
-      const rel = path22.relative(root, path22.resolve(root, name));
-      if (rel.startsWith("..") || rel.includes("node_modules/") || !fs24.existsSync(path22.join(root, rel))) continue;
+      const rel = path23.relative(root, path23.resolve(root, name));
+      if (rel.startsWith("..") || rel.includes("node_modules/") || !fs25.existsSync(path23.join(root, rel))) continue;
       frames.push({ file: rel, line: Number(line) });
     }
     const errorSig = item.type + (frames.length ? ":" + frames[0].file : "");
@@ -3233,9 +3240,9 @@ function environment(root) {
   }
   const lsp = {};
   for (const [lang, spec] of Object.entries(loadCraftConfig(root).codebase.lsp ?? {})) {
-    lsp[lang] = process.env.PATH.split(path22.delimiter).some((dir2) => {
+    lsp[lang] = process.env.PATH.split(path23.delimiter).some((dir2) => {
       try {
-        fs24.accessSync(path22.resolve(dir2, spec.command), fs24.constants.X_OK);
+        fs25.accessSync(path23.resolve(dir2, spec.command), fs25.constants.X_OK);
         return true;
       } catch {
         return false;
@@ -3244,8 +3251,8 @@ function environment(root) {
   }
   const dir = resolveRuntimeTmpDir(root);
   let tmpBytes = 0;
-  if (fs24.existsSync(dir)) for (const d of fs24.readdirSync(dir, { recursive: true, withFileTypes: true })) {
-    if (d.isFile()) tmpBytes += fs24.statSync(path22.join(d.parentPath, d.name)).size;
+  if (fs25.existsSync(dir)) for (const d of fs25.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (d.isFile()) tmpBytes += fs25.statSync(path23.join(d.parentPath, d.name)).size;
   }
   return {
     node: process.version,
@@ -3264,20 +3271,20 @@ runTool("diagnose", ["log", "logs", "pid", "before-port", "before-revision", "po
   const taskId = opts["task-id"] || readTaskState(root).taskId;
   const dir = taskId ? getTaskDir(root, taskId) : null;
   if (cmd === "analyze") {
-    if (opts.log) return analyze(root, fs24.readFileSync(path22.resolve(root, opts.log), "utf8"));
-    const input = process.stdin.isTTY ? "" : fs24.readFileSync(0, "utf8");
+    if (opts.log) return analyze(root, fs25.readFileSync(path23.resolve(root, opts.log), "utf8"));
+    const input = process.stdin.isTTY ? "" : fs25.readFileSync(0, "utf8");
     if (input.trim()) return analyze(root, input);
-    const logs = dir && fs24.existsSync(dir) ? fs24.readdirSync(dir).filter((f) => /^verify-.*\.log$/.test(f)).sort() : [];
+    const logs = dir && fs25.existsSync(dir) ? fs25.readdirSync(dir).filter((f) => /^verify-.*\.log$/.test(f)).sort() : [];
     requireInput(logs.length, "no task log, supply --log or stdin");
-    return analyze(root, fs24.readFileSync(safePath(dir, logs.at(-1)), "utf8"));
+    return analyze(root, fs25.readFileSync(safePath(dir, logs.at(-1)), "utf8"));
   }
   requireInput(cmd === "hypothesis" && dir && /^[\w-][\w.-]*$/.test(taskId), "hypothesis requires task");
   const file = safePath(dir, "diagnose-ledger.json");
-  fs24.mkdirSync(dir, { recursive: true, mode: 448 });
+  fs25.mkdirSync(dir, { recursive: true, mode: 448 });
   const lock = file + ".lock";
-  fs24.mkdirSync(lock);
+  fs25.mkdirSync(lock);
   try {
-    const hypotheses = fs24.existsSync(file) ? JSON.parse(fs24.readFileSync(file, "utf8")).hypotheses : [];
+    const hypotheses = fs25.existsSync(file) ? JSON.parse(fs25.readFileSync(file, "utf8")).hypotheses : [];
     if (action === "list") return { hypotheses };
     if (action === "add") {
       requireInput(opts.text?.trim(), "--text required");
@@ -3290,10 +3297,10 @@ runTool("diagnose", ["log", "logs", "pid", "before-port", "before-revision", "po
       row.evidence = scrub.text(opts.evidence);
     }
     const tmp = file + "." + randomUUID4();
-    fs24.writeFileSync(tmp, JSON.stringify({ hypotheses }), { mode: 384, flag: "wx" });
-    fs24.renameSync(tmp, file);
+    fs25.writeFileSync(tmp, JSON.stringify({ hypotheses }), { mode: 384, flag: "wx" });
+    fs25.renameSync(tmp, file);
     return { hypotheses };
   } finally {
-    fs24.rmdirSync(lock);
+    fs25.rmdirSync(lock);
   }
 });

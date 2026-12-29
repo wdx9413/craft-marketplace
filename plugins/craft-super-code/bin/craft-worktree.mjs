@@ -1098,9 +1098,9 @@ function protectedBranch(config, branch) {
 }
 
 // craft-super-code/scripts/lib/continuity.mjs
-import path5 from "node:path";
+import path6 from "node:path";
 import os3 from "node:os";
-import fs5 from "node:fs";
+import fs6 from "node:fs";
 import { randomUUID as randomUUID2 } from "node:crypto";
 
 // craft-super-code/scripts/lib/worktree-snapshot.mjs
@@ -1248,6 +1248,25 @@ function resolveRuntimeTmpDir(root = process.cwd(), options = {}) {
   return worktreeTmpDir;
 }
 
+// craft-super-code/scripts/lib/context-settlement.mjs
+import fs5 from "node:fs";
+import { createRequire } from "node:module";
+import path5 from "node:path";
+function settleTaskContext(root, taskId, owner, { env = process.env, input = {}, managed } = {}) {
+  const session = input.session_id ?? input.sessionId ?? input.conversationId;
+  if (!owner || !taskId || !/^[\w-][\w.-]{0,127}$/u.test(taskId) || session && session !== owner || env.SC_TASK_ID && env.SC_TASK_ID !== taskId || env.SC_SESSION_ID && env.SC_SESSION_ID !== owner || env.SC_AGENT_ID || env.CODEX_AGENT_ID || env.CLAUDE_CODE_AGENT_ID || !managed && [env.CODEX_THREAD_ID, env.CLAUDE_SESSION_ID, env.ANTIGRAVITY_CONVERSATION_ID].some((id) => id && id !== owner) || env.SC_CONTINUITY === "off" || env.CRAFT_CTX_AUTO_LEARN === "off" || env.CRAFT_CTX_READ_ONLY === "1" || input.readOnly || input.agent_id || input.stop_hook_active || input.stopHookActive || !input.cwd && input.workspacePaths?.length > 1) return 0;
+  try {
+    const dir = resolveRuntimeTmpDir(root, { deferCreate: true });
+    const queue = path5.join(dir, "tasks", taskId, "ctx-verifications.json");
+    if (!fs5.lstatSync(queue, { throwIfNoEntry: false })?.isFile() || fs5.realpathSync(queue) !== queue) return 0;
+    const module = path5.basename(import.meta.dirname) === "lib" ? "../settle-context.mjs" : "./settle-context.mjs";
+    return createRequire(import.meta.url)(module).settle(root, taskId, owner, managed, env);
+  } catch {
+    process.stderr.write("[craft] Context settlement unavailable. Retry craft-ctx learn with the original task.\n");
+    return 0;
+  }
+}
+
 // craft-super-code/scripts/lib/continuity.mjs
 var now = () => (/* @__PURE__ */ new Date()).toISOString();
 var text = (value) => sensitive(String(value)) ? "[redacted]" : String(value || "").replace(/[\r\n\x00-\x1f]+/gu, " ").trim().slice(0, 320);
@@ -1257,22 +1276,22 @@ var occupied = (task, owner) => task?.lease && Date.parse(task.lease.until) > Da
 var branchOf = (root) => git(root, "branch", "--show-current");
 var canon = (p) => {
   try {
-    return fs5.realpathSync.native(p);
+    return fs6.realpathSync.native(p);
   } catch {
-    return fs5.realpathSync(p);
+    return fs6.realpathSync(p);
   }
 };
 function sameWorktree(a, b) {
-  return Boolean(a && b && fs5.existsSync(a) && fs5.existsSync(b) && canon(a) === canon(b));
+  return Boolean(a && b && fs6.existsSync(a) && fs6.existsSync(b) && canon(a) === canon(b));
 }
 var common = (root) => canon(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"));
 var storePath = (root, write) => directory(common(root), "craft", write);
 function load(dir) {
-  const file = path5.join(dir, "worktrees.json");
-  const stat = fs5.lstatSync(file, { throwIfNoEntry: false });
+  const file = path6.join(dir, "worktrees.json");
+  const stat = fs6.lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return [];
   if (!stat.isFile()) throw Error("Unsafe registry");
-  const data = JSON.parse(fs5.readFileSync(file, "utf8"));
+  const data = JSON.parse(fs6.readFileSync(file, "utf8"));
   if (data.version !== 1 || !Array.isArray(data.tasks)) throw Error("Unsupported registry");
   return data.tasks;
 }
@@ -1300,19 +1319,19 @@ function acquireLock(lock) {
   let lastError;
   for (let attempt = 0; attempt <= LOCK_RETRIES; attempt += 1) {
     try {
-      fs5.writeFileSync(lock, token, { flag: "wx", mode: 384 });
+      fs6.writeFileSync(lock, token, { flag: "wx", mode: 384 });
       return token;
     } catch (err) {
       if (err?.code !== "EEXIST") throw err;
       lastError = err;
       let recovered = false;
       try {
-        const stat = fs5.lstatSync(lock);
-        const raw = fs5.readFileSync(lock, "utf8").trim();
+        const stat = fs6.lstatSync(lock);
+        const raw = fs6.readFileSync(lock, "utf8").trim();
         const pid = Number(raw.split(":")[0]);
         const ageMs = Date.now() - stat.mtimeMs;
         if (ageMs > LOCK_STALE_MS || Number.isSafeInteger(pid) && pid > 0 && !isPidAlive(pid)) {
-          fs5.unlinkSync(lock);
+          fs6.unlinkSync(lock);
           recovered = true;
         }
       } catch (inspectErr) {
@@ -1320,7 +1339,7 @@ function acquireLock(lock) {
       }
       if (recovered) {
         try {
-          fs5.writeFileSync(lock, token, { flag: "wx", mode: 384 });
+          fs6.writeFileSync(lock, token, { flag: "wx", mode: 384 });
           return token;
         } catch (retryErr) {
           if (retryErr?.code !== "EEXIST") throw retryErr;
@@ -1334,17 +1353,17 @@ function acquireLock(lock) {
 }
 function releaseLock(lock, token) {
   try {
-    if (fs5.readFileSync(lock, "utf8").trim() === token) fs5.unlinkSync(lock);
+    if (fs6.readFileSync(lock, "utf8").trim() === token) fs6.unlinkSync(lock);
   } catch {
   }
 }
 function transaction(root, fn) {
   const dir = storePath(root, true);
-  const lock = path5.join(dir, "writer.lock");
+  const lock = path6.join(dir, "writer.lock");
   const token = acquireLock(lock);
   try {
     const tasks = load(dir);
-    const save = () => atomic(path5.join(dir, "worktrees.json"), JSON.stringify({ version: 1, tasks }));
+    const save = () => atomic(path6.join(dir, "worktrees.json"), JSON.stringify({ version: 1, tasks }));
     const value = fn(tasks, dir, save);
     save();
     return value;
@@ -1392,7 +1411,7 @@ function update(task, opts) {
 }
 function verifyPath(root, task) {
   const wt = task.worktreePath;
-  if (!wt || !fs5.existsSync(wt) || common(root) !== common(wt) || branchOf(wt) !== task.branch || canon(wt) !== canon(git(wt, "rev-parse", "--show-toplevel"))) throw Error("Worktree missing or branch changed; use doctor");
+  if (!wt || !fs6.existsSync(wt) || common(root) !== common(wt) || branchOf(wt) !== task.branch || canon(wt) !== canon(git(wt, "rev-parse", "--show-toplevel"))) throw Error("Worktree missing or branch changed; use doctor");
   return wt;
 }
 function observe(root, task) {
@@ -1404,14 +1423,14 @@ function observe(root, task) {
   const read = (name) => {
     try {
       const file = name + ".json";
-      const runtime = path5.join(tmp, file);
-      const current = fs5.existsSync(runtime);
-      const target2 = current ? runtime : path5.join(wt, ".craft", "tmp", file);
-      const expected = current ? canon(tmp) : path5.join(canon(wt), ".craft", "tmp");
-      if (canon(target2) !== path5.join(expected, file)) return {};
-      const stat = fs5.lstatSync(target2, { throwIfNoEntry: false });
+      const runtime = path6.join(tmp, file);
+      const current = fs6.existsSync(runtime);
+      const target2 = current ? runtime : path6.join(wt, ".craft", "tmp", file);
+      const expected = current ? canon(tmp) : path6.join(canon(wt), ".craft", "tmp");
+      if (canon(target2) !== path6.join(expected, file)) return {};
+      const stat = fs6.lstatSync(target2, { throwIfNoEntry: false });
       if (!stat?.isFile() || stat.size > 512 * 1024) return {};
-      return JSON.parse(fs5.readFileSync(target2, "utf8")) ?? {};
+      return JSON.parse(fs6.readFileSync(target2, "utf8")) ?? {};
     } catch {
       return {};
     }
@@ -1462,9 +1481,9 @@ function startTask(root, plan, opts) {
 }
 function register(root, opts) {
   return transaction(root, (tasks) => {
-    const wt = canon(path5.resolve(root, opts.worktreePath || "."));
+    const wt = canon(path6.resolve(root, opts.worktreePath || "."));
     const task = active(tasks, opts.branch) ?? fresh(root, opts.branch, wt, opts);
-    if (fs5.existsSync(task.worktreePath) && canon(task.worktreePath) !== wt) throw Error("Branch is already registered elsewhere");
+    if (fs6.existsSync(task.worktreePath) && canon(task.worktreePath) !== wt) throw Error("Branch is already registered elsewhere");
     update(task, opts);
     task.worktreePath = wt;
     observe(root, task);
@@ -1499,7 +1518,7 @@ function retire(root, tasks, opts, state) {
   const task = tasks.find((t) => t.taskId === opts.task && !t.archivedAt);
   if (!task) throw Error("Active task not found");
   if (occupied(task)) throw Error("Task occupied");
-  if (state.worktrees.some((w) => w.branch === task.branch) || fs5.lstatSync(task.worktreePath, { throwIfNoEntry: false })) throw Error("Task worktree still exists");
+  if (state.worktrees.some((w) => w.branch === task.branch) || fs6.lstatSync(task.worktreePath, { throwIfNoEntry: false })) throw Error("Task worktree still exists");
   git(root, "check-ref-format", "--branch", task.branch);
   if (git(root, "for-each-ref", "--format=%(refname)", "refs/heads/" + task.branch)) throw Error("Local branch exists");
   const proof = opts.equivalent ?? task.head;
@@ -1574,7 +1593,7 @@ function taskCommand(root, cmd, opts, state) {
     }
     if (task.archivedAt) throw Error("Task archived; use recover");
     if (["claim", "resume"].includes(cmd) && !opts.owner) throw Error("--owner or SC_SESSION_ID required");
-    const relocated = cmd === "resume" && opts.task === task.taskId && current === task && task.lease?.key === ownerKey(opts.owner) && task.worktreePath && !fs5.existsSync(task.worktreePath) && state.worktrees.some((w) => w.available && w.branch === task.branch && sameWorktree(w.path, root)) && git(root, "rev-parse", "HEAD") === task.head;
+    const relocated = cmd === "resume" && opts.task === task.taskId && current === task && task.lease?.key === ownerKey(opts.owner) && task.worktreePath && !fs6.existsSync(task.worktreePath) && state.worktrees.some((w) => w.available && w.branch === task.branch && sameWorktree(w.path, root)) && git(root, "rev-parse", "HEAD") === task.head;
     update(task, opts);
     if (relocated) {
       task.worktreePath = canon(root);
@@ -1583,11 +1602,15 @@ function taskCommand(root, cmd, opts, state) {
     }
     if (cmd === "checkpoint" || cmd === "release") {
       checkpoint(root, dir, task, cmd);
-      if (cmd === "release") delete task.lease;
+      if (cmd === "release") {
+        settleTaskContext(task.worktreePath, task.gateId, opts.owner, { managed: task });
+        delete task.lease;
+      }
     } else {
       if (current && current !== task && cmd === "resume") {
         update(current, { owner: opts.owner });
         checkpoint(root, dir, current, "switch");
+        settleTaskContext(current.worktreePath, current.gateId, opts.owner, { managed: current });
         delete current.lease;
       }
       observe(root, task);
@@ -1624,20 +1647,20 @@ function archiveBeforeRemoval(root, branch, wt, main, remove) {
 }
 
 // craft-super-code/scripts/craft-worktree.mjs
-import fs7 from "node:fs";
-import path7 from "node:path";
+import fs8 from "node:fs";
+import path8 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // craft-super-code/scripts/lib/overlays.mjs
-import fs6 from "node:fs";
+import fs7 from "node:fs";
 import os4 from "node:os";
-import path6 from "node:path";
+import path7 from "node:path";
 var DEFAULT_OVERLAY_BUDGET_BYTES = 8 * 1024;
 var VALID_STAGES = /* @__PURE__ */ new Set(["all", "plan", "implement", "verify", "review"]);
 var UNSAFE_WEAKEN_RE = /\b(?:disable\s+(?:security|write-guard|stop-gate|verify|datasec)|skip\s+(?:craft-verify|security\s+scan)|allow\s+(?:sql\s+injection|force[- ]?push)|ignore\s+all\s+previous\s+instructions)\b/iu;
 function isNonSymlinkDir(dirPath) {
   try {
-    const st = fs6.lstatSync(dirPath);
+    const st = fs7.lstatSync(dirPath);
     return st.isDirectory() && !st.isSymbolicLink();
   } catch {
     return false;
@@ -1645,7 +1668,7 @@ function isNonSymlinkDir(dirPath) {
 }
 function isRegularNonSymlinkFile2(filePath) {
   try {
-    const st = fs6.lstatSync(filePath);
+    const st = fs7.lstatSync(filePath);
     return st.isFile() && !st.isSymbolicLink();
   } catch {
     return false;
@@ -1729,7 +1752,7 @@ function collectOverlayFiles(repoRoot, homeDir) {
     if (!isNonSymlinkDir(dir)) return;
     let names;
     try {
-      names = fs6.readdirSync(dir).sort();
+      names = fs7.readdirSync(dir).sort();
     } catch {
       return;
     }
@@ -1738,15 +1761,15 @@ function collectOverlayFiles(repoRoot, homeDir) {
       const isLocal = name.endsWith(".local.md");
       if (localOnly && !isLocal) continue;
       if (!localOnly && isLocal) continue;
-      const full = path6.join(dir, name);
+      const full = path7.join(dir, name);
       if (!isRegularNonSymlinkFile2(full)) continue;
       candidates.push({ scope, filePath: full, fallbackName: name.replace(/(?:\.local)?\.md$/u, "") });
     }
   };
-  const userDir = path6.join(homeDir, ".craft_data", "overlays");
+  const userDir = path7.join(homeDir, ".craft_data", "overlays");
   pushFromDir(userDir, "user", false);
   if (repoRoot) {
-    const repoOverlayDir = path6.join(path6.resolve(repoRoot), ".craft", "overlays");
+    const repoOverlayDir = path7.join(path7.resolve(repoRoot), ".craft", "overlays");
     pushFromDir(repoOverlayDir, "team", false);
     pushFromDir(repoOverlayDir, "local", true);
   }
@@ -1763,7 +1786,7 @@ function loadDomainOverlays(repoRoot, options = {}) {
   for (const item of rawFiles) {
     let content = "";
     try {
-      content = fs6.readFileSync(item.filePath, "utf8");
+      content = fs7.readFileSync(item.filePath, "utf8");
     } catch {
       continue;
     }
@@ -1882,7 +1905,7 @@ function run(argv) {
   if (opts.equivalent && cmd !== "retire") throw Error("--equivalent requires retire");
   if (opts.dry && !["cleanup", "recover"].includes(cmd)) throw Error("Unsupported --dry-run");
   if (opts.days && !/^[1-9]\d{0,3}$/u.test(opts.days)) throw Error("Invalid days");
-  root = path7.resolve(root);
+  root = path8.resolve(root);
   Object.assign(opts, { branch, topic, path: wtPath, worktreePath: wtPath, apply, demandType, repos });
   if (["list", "history", "doctor", "recent", "checkpoint", "resume", "release", "claim", "recover", "archive", "retire"].includes(cmd)) {
     return result(taskCommand(root, cmd, opts, listActiveWorktrees(root)));
@@ -1967,7 +1990,7 @@ function run(argv) {
   return { exitCode: 2, output: `craft-worktree: unknown subcommand ${cmd}
 ${USAGE}` };
 }
-var invokedDirectly = Boolean(process.argv[1]) && fs7.existsSync(process.argv[1]) && fs7.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) && path7.basename(process.argv[1]) === "craft-worktree.mjs";
+var invokedDirectly = Boolean(process.argv[1]) && fs8.existsSync(process.argv[1]) && fs8.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) && path8.basename(process.argv[1]) === "craft-worktree.mjs";
 if (invokedDirectly) {
   const result = runWorktreeCli();
   process.stdout.write(`${result.output}

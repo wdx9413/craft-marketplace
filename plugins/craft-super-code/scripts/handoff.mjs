@@ -1388,13 +1388,13 @@ if (invokedDirectly) {
 }
 
 // craft-super-code/scripts/handoff.mjs
-import fs26 from "node:fs";
-import path24 from "node:path";
+import fs27 from "node:fs";
+import path25 from "node:path";
 import { spawnSync as spawnSync6 } from "node:child_process";
 
 // craft-super-code/scripts/lib/task-brief.mjs
-import fs25 from "node:fs";
-import path23 from "node:path";
+import fs26 from "node:fs";
+import path24 from "node:path";
 import os5 from "node:os";
 
 // craft-super-code/scripts/lib/project-policy.mjs
@@ -2066,13 +2066,20 @@ import path20 from "node:path";
 // craft-super-code/scripts/lib/task-state.mjs
 import { spawnSync as spawnSync5 } from "node:child_process";
 import { createHash as createHash13 } from "node:crypto";
+import fs24 from "node:fs";
+import path22 from "node:path";
+
+// craft-super-code/scripts/lib/context-settlement.mjs
 import fs23 from "node:fs";
+import { createRequire } from "node:module";
 import path21 from "node:path";
+
+// craft-super-code/scripts/lib/task-state.mjs
 var TASK_TTL_MS = 24 * 60 * 60 * 1e3;
 
 // craft-super-code/scripts/lib/circuit-breaker.mjs
-import fs24 from "node:fs";
-import path22 from "node:path";
+import fs25 from "node:fs";
+import path23 from "node:path";
 
 // craft-datasec/dist/rules.js
 var TOKEN_PREFIX = `${"CRAFT"}_${"DATASEC"}_`;
@@ -2114,7 +2121,7 @@ import { fileURLToPath as fileURLToPath5 } from "node:url";
 var SCHEMA = "super-code.handoff.v1";
 var DEFAULT_REASON = "manual";
 var VALID_REASONS = ["context-threshold", "compact", "manual", "handover"];
-var LEGACY_INDEX_PATH = path24.join(".super-code", "handoff-index.json");
+var LEGACY_INDEX_PATH = path25.join(".super-code", "handoff-index.json");
 function defaultOutputPath(root) {
   return resolveRuntimeStatePath(root, "handoff", "handoff.md");
 }
@@ -2216,14 +2223,14 @@ function parseData(raw) {
 }
 function readJsonFile(filePath) {
   try {
-    const parsed = JSON.parse(fs26.readFileSync(filePath, "utf8"));
+    const parsed = JSON.parse(fs27.readFileSync(filePath, "utf8"));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }
 }
 function writeJsonFile(filePath, value) {
-  fs26.mkdirSync(path24.dirname(filePath), { recursive: true, mode: 448 });
+  fs27.mkdirSync(path25.dirname(filePath), { recursive: true, mode: 448 });
   atomic(filePath, `${JSON.stringify(value, null, 2)}
 `);
 }
@@ -2406,14 +2413,14 @@ function validateContent(content) {
   return { ok: errors.length === 0, errors };
 }
 function safeInside(baseDir, target) {
-  const base = path24.resolve(baseDir);
-  const abs = path24.resolve(target);
+  const base = path25.resolve(baseDir);
+  const abs = path25.resolve(target);
   if (!isWithin(abs, base)) return null;
-  const rel = path24.relative(base, abs);
+  const rel = path25.relative(base, abs);
   let cursor = base;
-  for (const part of rel.split(path24.sep).filter(Boolean)) {
-    cursor = path24.join(cursor, part);
-    if (fs26.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
+  for (const part of rel.split(path25.sep).filter(Boolean)) {
+    cursor = path25.join(cursor, part);
+    if (fs27.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
   }
   return abs;
 }
@@ -2421,17 +2428,17 @@ function resolveHandoffTarget(root, target) {
   const inside = safeInside(resolveRuntimeStatePath(root), target);
   if (inside) return inside;
   if (!safeInside(root, target)) return null;
-  return safeInside(path24.join(root, ".tmp", "craft"), target) || safeInside(path24.join(root, ".super-code"), target);
+  return safeInside(path25.join(root, ".tmp", "craft"), target) || safeInside(path25.join(root, ".super-code"), target);
 }
 function indexFilePath(index, root) {
   const raw = index?.path;
-  const target = raw ? path24.isAbsolute(raw) ? path24.resolve(raw) : path24.resolve(root, raw) : defaultOutputPath(root);
+  const target = raw ? path25.isAbsolute(raw) ? path25.resolve(raw) : path25.resolve(root, raw) : defaultOutputPath(root);
   return resolveHandoffTarget(root, target);
 }
 function readIndex(root) {
   const primary = indexFilePathFor(root);
-  const file = fs26.lstatSync(primary, { throwIfNoEntry: false }) ? primary : safeInside(root, path24.join(root, LEGACY_INDEX_PATH));
-  const stat3 = file && fs26.lstatSync(file, { throwIfNoEntry: false });
+  const file = fs27.lstatSync(primary, { throwIfNoEntry: false }) ? primary : safeInside(root, path25.join(root, LEGACY_INDEX_PATH));
+  const stat3 = file && fs27.lstatSync(file, { throwIfNoEntry: false });
   return stat3?.isFile() && stat3.size <= 64 * 1024 ? readJsonFile(file) : null;
 }
 function writeIndex(root, entry) {
@@ -2441,9 +2448,9 @@ function readIndexedHandoff(root) {
   const index = readIndex(root);
   if (index?.status !== "active" || typeof index.path !== "string" || !index.path) return null;
   const filePath = indexFilePath(index, root);
-  const stat3 = filePath && fs26.lstatSync(filePath, { throwIfNoEntry: false });
+  const stat3 = filePath && fs27.lstatSync(filePath, { throwIfNoEntry: false });
   if (!stat3?.isFile() || stat3.size > 512 * 1024) return null;
-  return { filePath, content: fs26.readFileSync(filePath, "utf8"), index };
+  return { filePath, content: fs27.readFileSync(filePath, "utf8"), index };
 }
 function readActiveHandoff(root) {
   const active = readIndexedHandoff(root);
@@ -2480,12 +2487,12 @@ function emit(result, asJson) {
 }
 function cmdGenerate(args) {
   const data = parseData(args.data);
-  const root = path24.resolve(args.root);
-  if (!fs26.existsSync(root) || !fs26.statSync(root).isDirectory()) {
+  const root = path25.resolve(args.root);
+  if (!fs27.existsSync(root) || !fs27.statSync(root).isDirectory()) {
     console.error(`handoff: \u9879\u76EE\u6839\u76EE\u5F55\u4E0D\u5B58\u5728: ${root}`);
     return 2;
   }
-  const outputPath = args.output ? path24.resolve(args.output) : defaultOutputPath(root);
+  const outputPath = args.output ? path25.resolve(args.output) : defaultOutputPath(root);
   if (!resolveHandoffTarget(root, outputPath)) {
     console.error("handoff: --output \u5FC5\u987B\u4F4D\u4E8E craft \u8FD0\u884C\u65F6\u72B6\u6001\u76EE\u5F55\uFF08~/.craft_data\uFF09\u6216 <root>/.tmp/craft|.super-code \u5143\u6570\u636E\u76EE\u5F55\u4E0B");
     return 2;
@@ -2496,17 +2503,17 @@ function cmdGenerate(args) {
     console.error(`handoff: \u751F\u6210\u7ED3\u679C\u5185\u90E8\u6821\u9A8C\u5931\u8D25: ${check.errors.join("; ")}`);
     return 2;
   }
-  fs26.mkdirSync(path24.dirname(outputPath), { recursive: true, mode: 448 });
+  fs27.mkdirSync(path25.dirname(outputPath), { recursive: true, mode: 448 });
   atomic(outputPath, content);
-  const insideRoot = isWithin(outputPath, path24.resolve(root));
+  const insideRoot = isWithin(outputPath, path25.resolve(root));
   writeIndex(root, {
     schema: SCHEMA,
-    path: insideRoot ? path24.relative(root, outputPath).split(path24.sep).join("/") : outputPath,
+    path: insideRoot ? path25.relative(root, outputPath).split(path25.sep).join("/") : outputPath,
     status: "active",
     generated_at: generatedAt,
     reason: args.reason
   });
-  const relative = path24.relative(root, outputPath).split(path24.sep).join("/");
+  const relative = path25.relative(root, outputPath).split(path25.sep).join("/");
   if (args.json) {
     emit({ ok: true, path: relative, generated_at: generatedAt, reason: args.reason, validation: check }, true);
   } else {
@@ -2515,21 +2522,21 @@ function cmdGenerate(args) {
   return 0;
 }
 function isWithin(target, dir) {
-  const rel = path24.relative(dir, target);
-  return rel !== ".." && !rel.startsWith(`..${path24.sep}`) && !path24.isAbsolute(rel);
+  const rel = path25.relative(dir, target);
+  return rel !== ".." && !rel.startsWith(`..${path25.sep}`) && !path25.isAbsolute(rel);
 }
 function cmdValidate(args) {
-  const root = path24.resolve(args.root);
-  const inputPath = args.input ? path24.resolve(args.input) : indexFilePath(readIndex(root), root);
-  if (!inputPath || !fs26.existsSync(inputPath)) {
+  const root = path25.resolve(args.root);
+  const inputPath = args.input ? path25.resolve(args.input) : indexFilePath(readIndex(root), root);
+  if (!inputPath || !fs27.existsSync(inputPath)) {
     const result2 = { ok: false, path: inputPath, errors: ["\u4EA4\u63A5\u6587\u4EF6\u4E0D\u5B58\u5728"] };
     emit(result2, args.json);
     if (!args.json) console.error(`handoff: \u4EA4\u63A5\u6587\u4EF6\u4E0D\u5B58\u5728: ${inputPath}`);
     return 1;
   }
-  const content = fs26.readFileSync(inputPath, "utf8");
+  const content = fs27.readFileSync(inputPath, "utf8");
   const check = validateContent(content);
-  const result = { ok: check.ok, path: path24.relative(root, inputPath).split(path24.sep).join("/"), errors: check.errors };
+  const result = { ok: check.ok, path: path25.relative(root, inputPath).split(path25.sep).join("/"), errors: check.errors };
   if (args.json) {
     emit(result, true);
   } else if (check.ok) {
@@ -2540,7 +2547,7 @@ function cmdValidate(args) {
   return check.ok ? 0 : 1;
 }
 function cmdResume(args) {
-  const root = path24.resolve(args.root);
+  const root = path25.resolve(args.root);
   const active = readActiveHandoff(root);
   if (!active) {
     emit(null, args.json);
@@ -2555,7 +2562,7 @@ function cmdResume(args) {
   const doneLines = done === PLACEHOLDER ? [] : done.split(/\r?\n/).filter((line) => /^\s*[-*]\s+/.test(line));
   const openCount = open === PLACEHOLDER ? 0 : open.split(/\r?\n/).filter((line) => /^\s*[-*]\s+/.test(line)).length;
   const resumePoint = String(nextLines[0] || "\u5F85\u5B9A").replace(/^\s*[-*]\s+/, "");
-  const relPath = path24.relative(root, active.filePath).split(path24.sep).join("/");
+  const relPath = path25.relative(root, active.filePath).split(path25.sep).join("/");
   const instruction = [
     `\u5148\u8BFB\u53D6 ${relPath} \u518D\u7EE7\u7EED\u5DE5\u4F5C\u3002`,
     `Goal: ${goal.replace(/\r?\n/g, " ")}`,
@@ -2591,7 +2598,7 @@ function sectionBody(content, heading) {
   return after.split(/^##\s+/m)[0].trim() || PLACEHOLDER;
 }
 function cmdClear(args) {
-  const root = path24.resolve(args.root);
+  const root = path25.resolve(args.root);
   const active = readActiveHandoff(root);
   if (!active) {
     const result = { ok: false, errors: ["\u6CA1\u6709\u6D3B\u52A8\u4EA4\u63A5\u6E05\u5355\u53EF\u5F52\u6863"] };
@@ -2601,18 +2608,18 @@ function cmdClear(args) {
   }
   const generatedAt = active.frontmatter.generated_at || (/* @__PURE__ */ new Date()).toISOString();
   const safeStamp = generatedAt.replace(/[^A-Za-z0-9._-]/g, "-");
-  const archivePath = path24.join(archiveDirFor(root), `${safeStamp}.md`);
-  fs26.mkdirSync(path24.dirname(archivePath), { recursive: true, mode: 448 });
+  const archivePath = path25.join(archiveDirFor(root), `${safeStamp}.md`);
+  fs27.mkdirSync(path25.dirname(archivePath), { recursive: true, mode: 448 });
   atomic(archivePath, active.content);
-  if (fs26.readFileSync(archivePath, "utf8") !== active.content) throw new Error("Archive readback failed");
-  if (fs26.existsSync(path24.join(root, LEGACY_INDEX_PATH))) writeIndex(root, { status: "archived", generated_at: generatedAt });
-  else fs26.rmSync(indexFilePathFor(root), { force: true });
+  if (fs27.readFileSync(archivePath, "utf8") !== active.content) throw new Error("Archive readback failed");
+  if (fs27.existsSync(path25.join(root, LEGACY_INDEX_PATH))) writeIndex(root, { status: "archived", generated_at: generatedAt });
+  else fs27.rmSync(indexFilePathFor(root), { force: true });
   if (readActiveHandoff(root)) {
     console.error("handoff: \u6E05\u9664\u7D22\u5F15\u5931\u8D25");
     return 2;
   }
-  const insideRoot = isWithin(archivePath, path24.resolve(root));
-  const relative = insideRoot ? path24.relative(root, archivePath).split(path24.sep).join("/") : archivePath;
+  const insideRoot = isWithin(archivePath, path25.resolve(root));
+  const relative = insideRoot ? path25.relative(root, archivePath).split(path25.sep).join("/") : archivePath;
   if (args.json) {
     emit({ ok: true, archived: relative }, true);
   } else {
@@ -2661,7 +2668,7 @@ function main4(argv = process.argv.slice(2)) {
     return 2;
   }
 }
-var invokedDirectly3 = Boolean(process.argv[1]) && path24.resolve(process.argv[1]) === fileURLToPath5(import.meta.url) && path24.basename(process.argv[1]) === "handoff.mjs";
+var invokedDirectly3 = Boolean(process.argv[1]) && path25.resolve(process.argv[1]) === fileURLToPath5(import.meta.url) && path25.basename(process.argv[1]) === "handoff.mjs";
 if (invokedDirectly3) {
   process.exitCode = main4();
 }
