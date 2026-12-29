@@ -638,9 +638,13 @@ function policyProtectedPathDenial(relPath, root, env) {
 import { existsSync as existsSync2, lstatSync, readFileSync as readFileSync2, realpathSync, writeSync } from "node:fs";
 import { spawnSync as spawnSync4 } from "node:child_process";
 import os6 from "node:os";
-import path10 from "node:path";
+import path11 from "node:path";
 import process2 from "node:process";
 import { fileURLToPath } from "node:url";
+
+// ../craft-common/craft-common-base/dist/trace-link.js
+import { createHash as createHash4 } from "node:crypto";
+import path9 from "node:path";
 
 // ../craft-common/craft-common-base/dist/task-signals.js
 import { createHash as createHash3, randomUUID as randomUUID3 } from "node:crypto";
@@ -776,11 +780,50 @@ function taskHash(root, taskId, group) {
   return createHash3("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
 }
 
+// ../craft-common/craft-common-base/dist/trace-link.js
+var opaque = (...values) => createHash4("sha256").update(JSON.stringify(values)).digest("hex");
+var id = (value, size) => typeof value === "string" && value.length === size && /^[0-9a-f]+$/u.test(value);
+function linkEvent(input, env, root, host, event) {
+  const metrics = { ...input.metrics };
+  const scope = root && opaque("scope", path9.resolve(root)).slice(0, 24);
+  const session = input.sessionId || env.SC_SESSION_ID || host === "codex" && env.CODEX_THREAD_ID;
+  const sessionKey = session && scope ? opaque("session", scope, host, session).slice(0, 24) : void 0;
+  const mismatch = host === "codex" && env.CODEX_THREAD_ID && session !== env.CODEX_THREAD_ID;
+  const conflict = Boolean(mismatch || input.sessionId && env.SC_SESSION_ID && input.sessionId !== env.SC_SESSION_ID);
+  const explicit = input.taskId === null ? void 0 : input.taskId || env.SC_TASK_ID;
+  const local = root && explicit ? taskHash(root, explicit) : void 0;
+  const existing = metrics.task_hash;
+  if (input.taskId === null || conflict)
+    delete metrics.task_hash;
+  else if (local && (!id(existing, 24) || existing === local || input.taskId))
+    metrics.task_hash = taskHash(root, explicit, env.CRAFT_TASK_GROUP);
+  const task = id(metrics.task_hash, 24) ? metrics.task_hash : void 0;
+  const run = task && env.CRAFT_RUN_ID ? opaque("run", task, env.CRAFT_RUN_ID).slice(0, 24) : void 0;
+  const parent = env.CRAFT_TRACEPARENT?.match(/^00-((?!0{32})[a-f0-9]{32})-((?!0{16})[a-f0-9]{16})-[a-f0-9]{2}$/u);
+  const linked = task && !conflict && (!env.SC_TASK_ID || !root || task === taskHash(root, env.SC_TASK_ID, env.CRAFT_TASK_GROUP));
+  const link = {
+    scope,
+    session: sessionKey,
+    run: linked ? run : void 0,
+    traceId: linked && parent ? parent[1] : opaque("trace", task, linked && run || event).slice(0, 32),
+    spanId: opaque("span", event).slice(0, 16),
+    parentSpanId: linked && parent ? parent[2] : void 0,
+    goal: linked && env.CRAFT_GOAL_ID ? opaque("goal", env.CRAFT_GOAL_ID).slice(0, 24) : void 0,
+    environment: linked && id(env.CRAFT_ENV_DIGEST, 64) ? env.CRAFT_ENV_DIGEST : void 0,
+    binding: conflict ? "conflict" : task ? "task" : sessionKey ? "session" : "unbound"
+  };
+  for (const key of Object.keys(link)) {
+    if (link[key] === void 0)
+      Reflect.deleteProperty(link, key);
+  }
+  return { metrics, link };
+}
+
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash4, randomUUID as randomUUID4 } from "node:crypto";
+import { createHash as createHash5, randomUUID as randomUUID4 } from "node:crypto";
 import fs9 from "node:fs";
 import os5 from "node:os";
-import path9 from "node:path";
+import path10 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
 function detectTraceHost(env = process.env) {
@@ -798,15 +841,15 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path9.join(env.CRAFT_DATA_DIR?.trim() || path9.join(os5.homedir(), ".craft_data"), "runtime", "trace");
-  const primaryDir = path9.resolve(/^~[\\/]/u.test(rawPrimary) ? path9.join(os5.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path10.join(env.CRAFT_DATA_DIR?.trim() || path10.join(os5.homedir(), ".craft_data"), "runtime", "trace");
+  const primaryDir = path10.resolve(/^~[\\/]/u.test(rawPrimary) ? path10.join(os5.homedir(), rawPrimary.slice(2)) : rawPrimary);
   if (!options.repoRoot)
     return { primaryDir, fallbackDir: null };
-  const repo = path9.resolve(options.repoRoot);
-  const scope = createHash4("sha256").update(repo).digest("hex").slice(0, 12);
-  const fallbackDir = path9.resolve(os5.tmpdir(), "craft-data", "runtime", "trace", scope);
-  const relative = path9.relative(repo, fallbackDir);
-  const outside = path9.isAbsolute(relative) || relative.split(path9.sep)[0] === "..";
+  const repo = path10.resolve(options.repoRoot);
+  const scope = createHash5("sha256").update(repo).digest("hex").slice(0, 12);
+  const fallbackDir = path10.resolve(os5.tmpdir(), "craft-data", "runtime", "trace", scope);
+  const relative = path10.relative(repo, fallbackDir);
+  const outside = path10.isAbsolute(relative) || relative.split(path10.sep)[0] === "..";
   return { primaryDir, fallbackDir: outside ? fallbackDir : null };
 }
 function formatDayUtc(date) {
@@ -823,7 +866,7 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
       const dayStr = m[1] || m[2];
       const fileMs = Date.parse(`${dayStr}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
-        fs9.rmSync(path9.join(dir, name), { force: true });
+        fs9.rmSync(path10.join(dir, name), { force: true });
         removed += 1;
       }
     }
@@ -835,7 +878,7 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
 function appendJsonl(dir, filename, line, retentionDays, nowMs) {
   try {
     fs9.mkdirSync(dir, { recursive: true, mode: 448 });
-    const target = path9.join(dir, filename);
+    const target = path10.join(dir, filename);
     const isNewFile = !fs9.existsSync(target);
     fs9.appendFileSync(target, `${line}
 `, { encoding: "utf8", mode: 384 });
@@ -853,17 +896,19 @@ function recordTrace(input, options = {}) {
   }
   const now = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
+  const eventId = randomUUID4();
+  const host = input.host ?? detectTraceHost(env);
   const event = {
-    eventId: randomUUID4(),
+    eventId,
     schema: CRAFT_TRACE_SCHEMA,
     at: now.toISOString(),
     plugin: input.plugin,
     cmd: input.cmd,
-    host: input.host ?? detectTraceHost(env),
-    repo: repoRoot ? path9.basename(path9.resolve(repoRoot)) : "(unknown)",
+    host,
+    repo: repoRoot ? path10.basename(path10.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
+    ...linkEvent(input, env, repoRoot, host, eventId)
   };
   const day = formatDayUtc(now);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -1258,7 +1303,7 @@ function routineRemoval(targets) {
 function singleFile(paths, cwd) {
   if (paths.length !== 1 || /[:*?\[\]{}$~`]/u.test(paths[0])) return false;
   try {
-    return lstatSync(path10.resolve(cwd, paths[0])).isFile();
+    return lstatSync(path11.resolve(cwd, paths[0])).isFile();
   } catch {
     return false;
   }
@@ -1349,7 +1394,7 @@ function checkGit(tokens, start, context) {
     index++;
     if (flag.startsWith("-C")) {
       const dir = flag.slice(2) || tokens[index++];
-      const cwd = dir ? path10.resolve(ctx.cwd, dir) : ctx.cwd;
+      const cwd = dir ? path11.resolve(ctx.cwd, dir) : ctx.cwd;
       ctx = { cwd, branchOf: () => currentBranch(cwd) };
       continue;
     }
@@ -1501,7 +1546,7 @@ function expandShellPath(raw, env = process2.env) {
   if (!value) return "";
   const home = env.HOME || env.USERPROFILE || os6.homedir();
   if (value === "~") value = home;
-  else if (value.startsWith("~/") || value.startsWith("~\\")) value = path10.join(home, value.slice(2));
+  else if (value.startsWith("~/") || value.startsWith("~\\")) value = path11.join(home, value.slice(2));
   value = value.replace(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/gu, (match, braced, bare) => {
     const key = braced || bare;
     if (key === "HOME" || key === "USERPROFILE") return home;
@@ -1634,15 +1679,15 @@ function checkShellWrites(segment, tokens, index, base, ctx) {
       }
     }
     if (targetDir) {
-      for (const src of positionals) rawTargets.push(path10.join(targetDir, path10.basename(src)));
+      for (const src of positionals) rawTargets.push(path11.join(targetDir, path11.basename(src)));
       rawTargets.push(targetDir);
     } else if (positionals.length >= 2) {
       const dest = positionals[positionals.length - 1];
       rawTargets.push(dest);
       const expandedDest = expandShellPath(dest, env);
       try {
-        if (existsSync2(path10.resolve(ctx.cwd, expandedDest)) && lstatSync(path10.resolve(ctx.cwd, expandedDest)).isDirectory()) {
-          for (const src of positionals.slice(0, -1)) rawTargets.push(path10.join(dest, path10.basename(src)));
+        if (existsSync2(path11.resolve(ctx.cwd, expandedDest)) && lstatSync(path11.resolve(ctx.cwd, expandedDest)).isDirectory()) {
+          for (const src of positionals.slice(0, -1)) rawTargets.push(path11.join(dest, path11.basename(src)));
         }
       } catch {
       }
@@ -1898,23 +1943,24 @@ function decide(input, options = {}) {
   }
   const started = performance.now();
   const root = typeof input.cwd === "string" ? input.cwd : options.root || process2.cwd();
-  const cwd = path10.resolve(root, typeof toolInput.workdir === "string" ? toolInput.workdir : ".");
+  const cwd = path11.resolve(root, typeof toolInput.workdir === "string" ? toolInput.workdir : ".");
   const verdict = inspect(command, cwd, env);
   const host = isAntigravity ? "antigravity" : isCodex ? "codex" : void 0;
   if (!verdict) {
     log(`${toolName}: \u547D\u4EE4\u5B89\u5168\uFF0C\u653E\u884C`);
-    recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", host, outcome: "ok", durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "allow", tool: toolName.toLowerCase() } }, { env });
+    recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", sessionId: input?.session_id || input?.sessionId || input?.conversationId, host, outcome: "ok", durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "allow", tool: toolName.toLowerCase() } }, { env });
     return allowPayload();
   }
   if (verdict.level === "ask" && mode === "deny-only") {
     log(`SC_BASH_GUARD=deny-only\uFF1Aask \u964D\u7EA7\u653E\u884C\uFF08${verdict.reason}\uFF09`);
-    recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", host, outcome: "ok", durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "allow_deny_only", tool: toolName.toLowerCase() } }, { env });
+    recordTrace({ plugin: "craft-super-code", cmd: "bash-guard", sessionId: input?.session_id || input?.sessionId || input?.conversationId, host, outcome: "ok", durationMs: performance.now() - started, repoRoot: cwd, metrics: { decision: "allow_deny_only", tool: toolName.toLowerCase() } }, { env });
     return allowPayload();
   }
   if (isCodex && verdict.level === "ask" && input.session_id && confirmCommand({ cwd, command, reason: verdict.reason })) {
     recordTrace({
       plugin: "craft-super-code",
       cmd: "bash-guard",
+      sessionId: input?.session_id || input?.sessionId || input?.conversationId,
       host,
       outcome: "ok",
       durationMs: performance.now() - started,
@@ -1929,6 +1975,7 @@ function decide(input, options = {}) {
   recordTrace({
     plugin: "craft-super-code",
     cmd: "bash-guard",
+    sessionId: input?.session_id || input?.sessionId || input?.conversationId,
     host,
     outcome: isCodex || verdict.level === "deny" ? "denied" : "asked",
     durationMs: performance.now() - started,
@@ -1968,7 +2015,7 @@ async function main() {
     emit(options.host === "antigravity" ? {} : { continue: true });
   }
 }
-var invokedDirectly = Boolean(process2.argv[1]) && existsSync2(process2.argv[1]) && realpathSync(process2.argv[1]) === fileURLToPath(import.meta.url) && path10.basename(process2.argv[1]) === "bash-guard.mjs";
+var invokedDirectly = Boolean(process2.argv[1]) && existsSync2(process2.argv[1]) && realpathSync(process2.argv[1]) === fileURLToPath(import.meta.url) && path11.basename(process2.argv[1]) === "bash-guard.mjs";
 if (invokedDirectly) {
   main();
 }

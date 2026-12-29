@@ -970,9 +970,9 @@ var MAX_CONTEXT_FILE_BYTES = 512 * 1024;
 var MAX_CONTEXT_TOTAL_BYTES = 1024 * 1024;
 var git2 = (root, args, input) => execFileSync3("git", ["-C", root, ...args], { encoding: "utf8", input, timeout: 5e3, maxBuffer: 8 * 1024 * 1024, stdio: ["pipe", "pipe", "ignore"] });
 var fileVersion = (stat) => [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
-function hasSymlinkPath(root, path10) {
+function hasSymlinkPath(root, path11) {
   let current = root;
-  for (const component of path10.split("/")) {
+  for (const component of path11.split("/")) {
     current = join(current, component);
     try {
       if (lstatSync(current).isSymbolicLink()) return true;
@@ -994,24 +994,24 @@ function repositoryFiles(root, _query = "", runGit = git2, includeManifests = fa
   if (!Array.isArray(excludes) || excludes.some((p) => typeof p !== "string" || !p || isAbsolute(p) || p.includes("\\") || p.split("/").includes(".."))) throw new Error("exclude_paths must contain repository-relative paths");
   if (config.enabled === false || process.env.CRAFT_CODEBASE_AUTO_INDEX === "0") return { root, state: "disabled", files: [], context_files: [], context_files_omitted: 0, omitted: 0, omitted_by_language: {}, omitted_by_reason: {}, omitted_paths: {}, omitted_paths_truncated: false, omitted_files: [], omitted_files_truncated: false };
   const paths = [...new Set(runGit(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean))].sort();
-  const symlinkPaths = new Set(paths.filter((path10) => {
-    const extension2 = extname(path10).toLowerCase();
-    return EXTENSIONS.has(extension2) && !GENERATED.test(path10) && !excludes.some((p) => path10 === p || path10.startsWith(`${String(p).replace(/\/$/u, "")}/`)) && hasSymlinkPath(root, path10);
+  const symlinkPaths = new Set(paths.filter((path11) => {
+    const extension2 = extname(path11).toLowerCase();
+    return EXTENSIONS.has(extension2) && !GENERATED.test(path11) && !excludes.some((p) => path11 === p || path11.startsWith(`${String(p).replace(/\/$/u, "")}/`)) && hasSymlinkPath(root, path11);
   }));
   let ignored = "";
   try {
-    ignored = runGit(root, ["check-ignore", "--no-index", "-z", "--stdin"], paths.filter((path10) => !symlinkPaths.has(path10)).map((path10) => `${path10}\0`).join(""));
+    ignored = runGit(root, ["check-ignore", "--no-index", "-z", "--stdin"], paths.filter((path11) => !symlinkPaths.has(path11)).map((path11) => `${path11}\0`).join(""));
   } catch (error) {
     if (error.status !== 1) throw error;
   }
   const ignoredPaths = new Set(ignored.split("\0"));
   const context_files = [];
   let contextFilesBytes = 0, context_files_omitted = 0;
-  for (const path10 of paths) {
-    const manifest = includeManifests && /(?:^|\/)(?:package\.json|pom\.xml|pyproject\.toml|Cargo\.toml|.*\.schema\.json|(?:openapi|swagger)\.json)$/i.test(path10);
-    if (!manifest && !GO_CONTEXT_FILES.has(path10.split("/").pop()) || ignoredPaths.has(path10) || GENERATED.test(path10) || excludes.some((p) => path10 === p || path10.startsWith(`${String(p).replace(/\/$/u, "")}/`))) continue;
-    const absolute = join(root, path10);
-    if (!existsSync(absolute) || hasSymlinkPath(root, path10)) {
+  for (const path11 of paths) {
+    const manifest = includeManifests && /(?:^|\/)(?:package\.json|pom\.xml|pyproject\.toml|Cargo\.toml|.*\.schema\.json|(?:openapi|swagger)\.json)$/i.test(path11);
+    if (!manifest && !GO_CONTEXT_FILES.has(path11.split("/").pop()) || ignoredPaths.has(path11) || GENERATED.test(path11) || excludes.some((p) => path11 === p || path11.startsWith(`${String(p).replace(/\/$/u, "")}/`))) continue;
+    const absolute = join(root, path11);
+    if (!existsSync(absolute) || hasSymlinkPath(root, path11)) {
       context_files_omitted++;
       continue;
     }
@@ -1026,7 +1026,7 @@ function repositoryFiles(root, _query = "", runGit = git2, includeManifests = fa
       continue;
     }
     contextFilesBytes += stat.size;
-    context_files.push({ path: path10, content, digest: createHash3("sha256").update(content).digest("hex"), file_version: fileVersion(stat) });
+    context_files.push({ path: path11, content, digest: createHash3("sha256").update(content).digest("hex"), file_version: fileVersion(stat) });
   }
   const candidates = /* @__PURE__ */ new Map();
   const omitted_by_language = {};
@@ -1034,37 +1034,37 @@ function repositoryFiles(root, _query = "", runGit = git2, includeManifests = fa
   const omitted_paths = {};
   const MAX_OMITTED_PATH_SAMPLES = 100;
   let omitted_paths_truncated = false;
-  const recordOmittedPath = (reason, path10) => {
+  const recordOmittedPath = (reason, path11) => {
     const list = omitted_paths[reason] ?? (omitted_paths[reason] = []);
-    if (list.length < MAX_OMITTED_PATH_SAMPLES) list.push(path10);
+    if (list.length < MAX_OMITTED_PATH_SAMPLES) list.push(path11);
     else omitted_paths_truncated = true;
   };
-  const omit = (extension2, reason = "unspecified", path10) => {
+  const omit = (extension2, reason = "unspecified", path11) => {
     const group = LANGUAGE_GROUPS[extension2];
     omitted_by_language[group] = (omitted_by_language[group] ?? 0) + 1;
     omitted_by_reason[reason] = (omitted_by_reason[reason] ?? 0) + 1;
-    if (path10 !== void 0) recordOmittedPath(reason, path10);
+    if (path11 !== void 0) recordOmittedPath(reason, path11);
   };
-  for (const path10 of paths) {
-    const extension2 = extname(path10).toLowerCase();
-    if (ignoredPaths.has(path10) || !EXTENSIONS.has(extension2) || GENERATED.test(path10) || excludes.some((p) => path10 === p || path10.startsWith(`${String(p).replace(/\/$/u, "")}/`))) continue;
-    const absolute = join(root, path10);
+  for (const path11 of paths) {
+    const extension2 = extname(path11).toLowerCase();
+    if (ignoredPaths.has(path11) || !EXTENSIONS.has(extension2) || GENERATED.test(path11) || excludes.some((p) => path11 === p || path11.startsWith(`${String(p).replace(/\/$/u, "")}/`))) continue;
+    const absolute = join(root, path11);
     if (!existsSync(absolute)) {
-      if (symlinkPaths.has(path10)) omit(extension2, "symlink", path10);
+      if (symlinkPaths.has(path11)) omit(extension2, "symlink", path11);
       continue;
     }
     const stat = lstatSync(absolute);
-    if (!stat.isFile() || hasSymlinkPath(root, path10)) {
-      omit(extension2, "symlink", path10);
+    if (!stat.isFile() || hasSymlinkPath(root, path11)) {
+      omit(extension2, "symlink", path11);
       continue;
     }
     if (stat.size > MAX_FILE_BYTES) {
-      omit(extension2, "too_large", path10);
+      omit(extension2, "too_large", path11);
       continue;
     }
     const group = LANGUAGE_GROUPS[extension2];
     const queue = candidates.get(group) ?? [];
-    queue.push({ path: path10, absolute, size: stat.size, extension: extension2, file_version: fileVersion(stat) });
+    queue.push({ path: path11, absolute, size: stat.size, extension: extension2, file_version: fileVersion(stat) });
     candidates.set(group, queue);
   }
   const groups = [...candidates.keys()].sort();
@@ -1108,7 +1108,7 @@ function repositoryFiles(root, _query = "", runGit = git2, includeManifests = fa
   for (const reason of Object.keys(omitted_paths)) omitted_paths[reason].sort();
   files.sort((left, right) => left.path < right.path ? -1 : 1);
   const omitted = Object.values(omitted_by_language).reduce((sum, count) => sum + count, 0);
-  const omitted_files = Object.entries(omitted_paths).flatMap(([reason, paths2]) => paths2.map((path10) => ({ path: path10, reason }))).slice(0, MAX_OMITTED_PATH_SAMPLES);
+  const omitted_files = Object.entries(omitted_paths).flatMap(([reason, paths2]) => paths2.map((path11) => ({ path: path11, reason }))).slice(0, MAX_OMITTED_PATH_SAMPLES);
   return {
     root,
     state: "ready",
@@ -1129,9 +1129,9 @@ function repositoryFiles(root, _query = "", runGit = git2, includeManifests = fa
 function fields(file, text4, load) {
   const result = /* @__PURE__ */ new Map();
   const add = (owner, name, type, required2) => {
-    const id = owner + "." + name;
-    if (result.has(id)) throw new Error("Ambiguous field");
-    result.set(id, { name, type, required: required2 });
+    const id2 = owner + "." + name;
+    if (result.has(id2)) throw new Error("Ambiguous field");
+    result.set(id2, { name, type, required: required2 });
   };
   if (file.endsWith(".json")) {
     const doc = JSON.parse(text4);
@@ -1375,7 +1375,7 @@ function businessImpact(root, target, { baseRef = "HEAD", staged, maxItems = 50 
   }).split("\0").filter(Boolean);
   const diff = ["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z"];
   const selected = new Set(target ? [target] : paths([...diff, ...staged ? ["--cached"] : [], baseRef, "--"]));
-  if (!target && !staged) for (const path10 of paths(["ls-files", "--others", "--exclude-standard", "-z"])) selected.add(path10);
+  if (!target && !staged) for (const path11 of paths(["ls-files", "--others", "--exclude-standard", "-z"])) selected.add(path11);
   const dirty = new Set(staged ? paths(diff) : []);
   const evidence = new Map(kinds.map((kind) => [kind, []]));
   let omitted = 0;
@@ -1410,29 +1410,29 @@ function businessImpact(root, target, { baseRef = "HEAD", staged, maxItems = 50 
     const category = categories[kind];
     if (!category || name !== target && !refs.some((ref3) => sources[ref3.index].includes(ref3.line))) continue;
     for (const ref3 of refs) {
-      const path10 = sources[ref3.index].path;
-      add(testFile.test(path10) ? "tests" : category, { path: path10, line: ref3.line, name, basis: kind + "-literal" });
+      const path11 = sources[ref3.index].path;
+      add(testFile.test(path11) ? "tests" : category, { path: path11, line: ref3.line, name, basis: kind + "-literal" });
     }
     if (refs.length === 1) add("unknown", { path: sources[refs[0].index].path, name, basis: "no-known-peer" });
   }
-  const providers = [...selected].filter((path10) => contractFile.test(path10) && !dirty.has(path10) && (files.some((f) => f.path === path10) || !target));
+  const providers = [...selected].filter((path11) => contractFile.test(path11) && !dirty.has(path11) && (files.some((f) => f.path === path11) || !target));
   const providerBudget = Math.min(16, maxItems);
   let contractLimited = false;
-  for (const path10 of providers.slice(0, providerBudget)) {
-    const report = compareContract(root, path10, baseRef, [root], maxItems, repo);
-    add("contracts", { path: path10, name: path10, basis: report.status });
+  for (const path11 of providers.slice(0, providerBudget)) {
+    const report = compareContract(root, path11, baseRef, [root], maxItems, repo);
+    add("contracts", { path: path11, name: path11, basis: report.status });
     if (!("changes" in report) || !report.changes) {
-      add("unknown", { path: path10, name: path10, basis: "contract-unresolved" });
+      add("unknown", { path: path11, name: path11, basis: "contract-unresolved" });
       continue;
     }
     const consumer = report.consumers[0];
-    for (const change of report.changes) add("fields", { path: path10, name: change.field, basis: change.issue });
+    for (const change of report.changes) add("fields", { path: path11, name: change.field, basis: change.issue });
     for (const peer of consumer.candidates) {
-      for (const name of peer.fields) add(testFile.test(peer.path) ? "tests" : "downstream", { path: peer.path, name, basis: "field-reference", related: path10 });
+      for (const name of peer.fields) add(testFile.test(peer.path) ? "tests" : "downstream", { path: peer.path, name, basis: "field-reference", related: path11 });
     }
     if (report.truncated || consumer.truncated || consumer.unresolvedNamedFields.length) {
       contractLimited = true;
-      add("unknown", { path: path10, name: path10, basis: "incomplete-contract" });
+      add("unknown", { path: path11, name: path11, basis: "incomplete-contract" });
     }
   }
   const result = Object.fromEntries(kinds.map((kind) => [kind, Array()]));
@@ -1560,13 +1560,13 @@ var CONTEXT_ASSET_MEMBERS = ["knowledge", "memory", "experience", "notes", "code
 function contextAssetRef(member, item, scope) {
   if (!CONTEXT_ASSET_MEMBERS.includes(member))
     throw new Error("Unsupported Context asset member");
-  const id = text(item.memory_id ?? item.claim_id ?? item.procedure_id ?? item.node_id ?? item.ref_id ?? item.id, "Context asset id");
+  const id2 = text(item.memory_id ?? item.claim_id ?? item.procedure_id ?? item.node_id ?? item.ref_id ?? item.id, "Context asset id");
   const version2 = item.memory_version ?? item.claim_version ?? item.procedure_version ?? item.record_version ?? item.version;
   if (!Number.isSafeInteger(version2) || Number(version2) < 1)
     throw new Error("Context asset version must be explicit and positive");
   return {
     member,
-    id,
+    id: id2,
     version: version2,
     content_version: item.content_version ?? version2,
     digest: item.content_digest ?? item.definition_digest ?? item.source_digest ?? stableDigest(item.content ?? item),
@@ -1735,7 +1735,7 @@ function boundary(root, from, to, limit = 50) {
 }
 
 // craft-codebase/cli.ts
-import path9 from "node:path";
+import path10 from "node:path";
 import fs8 from "node:fs";
 import { fileURLToPath as fileURLToPath6 } from "node:url";
 
@@ -1947,6 +1947,10 @@ function loadCraftConfig(repoRoot) {
   return normalizeConfig({}, null);
 }
 
+// ../craft-common/craft-common-base/dist/trace-link.js
+import { createHash as createHash6 } from "node:crypto";
+import path3 from "node:path";
+
 // ../craft-common/craft-common-base/dist/task-signals.js
 import { createHash as createHash5, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -2081,11 +2085,50 @@ function taskHash(root, taskId, group) {
   return createHash5("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
 }
 
+// ../craft-common/craft-common-base/dist/trace-link.js
+var opaque = (...values) => createHash6("sha256").update(JSON.stringify(values)).digest("hex");
+var id = (value, size) => typeof value === "string" && value.length === size && /^[0-9a-f]+$/u.test(value);
+function linkEvent(input, env, root, host, event) {
+  const metrics = { ...input.metrics };
+  const scope = root && opaque("scope", path3.resolve(root)).slice(0, 24);
+  const session = input.sessionId || env.SC_SESSION_ID || host === "codex" && env.CODEX_THREAD_ID;
+  const sessionKey = session && scope ? opaque("session", scope, host, session).slice(0, 24) : void 0;
+  const mismatch = host === "codex" && env.CODEX_THREAD_ID && session !== env.CODEX_THREAD_ID;
+  const conflict = Boolean(mismatch || input.sessionId && env.SC_SESSION_ID && input.sessionId !== env.SC_SESSION_ID);
+  const explicit = input.taskId === null ? void 0 : input.taskId || env.SC_TASK_ID;
+  const local = root && explicit ? taskHash(root, explicit) : void 0;
+  const existing = metrics.task_hash;
+  if (input.taskId === null || conflict)
+    delete metrics.task_hash;
+  else if (local && (!id(existing, 24) || existing === local || input.taskId))
+    metrics.task_hash = taskHash(root, explicit, env.CRAFT_TASK_GROUP);
+  const task = id(metrics.task_hash, 24) ? metrics.task_hash : void 0;
+  const run = task && env.CRAFT_RUN_ID ? opaque("run", task, env.CRAFT_RUN_ID).slice(0, 24) : void 0;
+  const parent = env.CRAFT_TRACEPARENT?.match(/^00-((?!0{32})[a-f0-9]{32})-((?!0{16})[a-f0-9]{16})-[a-f0-9]{2}$/u);
+  const linked = task && !conflict && (!env.SC_TASK_ID || !root || task === taskHash(root, env.SC_TASK_ID, env.CRAFT_TASK_GROUP));
+  const link = {
+    scope,
+    session: sessionKey,
+    run: linked ? run : void 0,
+    traceId: linked && parent ? parent[1] : opaque("trace", task, linked && run || event).slice(0, 32),
+    spanId: opaque("span", event).slice(0, 16),
+    parentSpanId: linked && parent ? parent[2] : void 0,
+    goal: linked && env.CRAFT_GOAL_ID ? opaque("goal", env.CRAFT_GOAL_ID).slice(0, 24) : void 0,
+    environment: linked && id(env.CRAFT_ENV_DIGEST, 64) ? env.CRAFT_ENV_DIGEST : void 0,
+    binding: conflict ? "conflict" : task ? "task" : sessionKey ? "session" : "unbound"
+  };
+  for (const key of Object.keys(link)) {
+    if (link[key] === void 0)
+      Reflect.deleteProperty(link, key);
+  }
+  return { metrics, link };
+}
+
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash6, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash7, randomUUID as randomUUID2 } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
-import path3 from "node:path";
+import path4 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
 function detectTraceHost(env = process.env) {
@@ -2103,15 +2146,15 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path3.join(env.CRAFT_DATA_DIR?.trim() || path3.join(os.homedir(), ".craft_data"), "runtime", "trace");
-  const primaryDir = path3.resolve(/^~[\\/]/u.test(rawPrimary) ? path3.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path4.join(env.CRAFT_DATA_DIR?.trim() || path4.join(os.homedir(), ".craft_data"), "runtime", "trace");
+  const primaryDir = path4.resolve(/^~[\\/]/u.test(rawPrimary) ? path4.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
   if (!options.repoRoot)
     return { primaryDir, fallbackDir: null };
-  const repo = path3.resolve(options.repoRoot);
-  const scope = createHash6("sha256").update(repo).digest("hex").slice(0, 12);
-  const fallbackDir = path3.resolve(os.tmpdir(), "craft-data", "runtime", "trace", scope);
-  const relative9 = path3.relative(repo, fallbackDir);
-  const outside = path3.isAbsolute(relative9) || relative9.split(path3.sep)[0] === "..";
+  const repo = path4.resolve(options.repoRoot);
+  const scope = createHash7("sha256").update(repo).digest("hex").slice(0, 12);
+  const fallbackDir = path4.resolve(os.tmpdir(), "craft-data", "runtime", "trace", scope);
+  const relative9 = path4.relative(repo, fallbackDir);
+  const outside = path4.isAbsolute(relative9) || relative9.split(path4.sep)[0] === "..";
   return { primaryDir, fallbackDir: outside ? fallbackDir : null };
 }
 function formatDayUtc(date) {
@@ -2128,7 +2171,7 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
       const dayStr = m[1] || m[2];
       const fileMs = Date.parse(`${dayStr}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
-        fs2.rmSync(path3.join(dir, name), { force: true });
+        fs2.rmSync(path4.join(dir, name), { force: true });
         removed += 1;
       }
     }
@@ -2140,7 +2183,7 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
 function appendJsonl(dir, filename, line, retentionDays, nowMs) {
   try {
     fs2.mkdirSync(dir, { recursive: true, mode: 448 });
-    const target = path3.join(dir, filename);
+    const target = path4.join(dir, filename);
     const isNewFile = !fs2.existsSync(target);
     fs2.appendFileSync(target, `${line}
 `, { encoding: "utf8", mode: 384 });
@@ -2158,17 +2201,19 @@ function recordTrace(input, options = {}) {
   }
   const now = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
+  const eventId = randomUUID2();
+  const host = input.host ?? detectTraceHost(env);
   const event = {
-    eventId: randomUUID2(),
+    eventId,
     schema: CRAFT_TRACE_SCHEMA,
     at: now.toISOString(),
     plugin: input.plugin,
     cmd: input.cmd,
-    host: input.host ?? detectTraceHost(env),
-    repo: repoRoot ? path3.basename(path3.resolve(repoRoot)) : "(unknown)",
+    host,
+    repo: repoRoot ? path4.basename(path4.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
+    ...linkEvent(input, env, repoRoot, host, eventId)
   };
   const day = formatDayUtc(now);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -2202,7 +2247,7 @@ function recordTrace(input, options = {}) {
 import crypto from "node:crypto";
 import fs3 from "node:fs";
 import os2 from "node:os";
-import path4 from "node:path";
+import path5 from "node:path";
 import { parseArgs } from "node:util";
 var TRUST_SCHEMA = "craft.trust.v1";
 function canonicalJson(value) {
@@ -2217,10 +2262,10 @@ function digestValue(value) {
 }
 function resolveDataRoot(options = {}) {
   const root = options.dataDir || process.env.CRAFT_DATA_DIR;
-  return path4.resolve(root || path4.join(options.homeDir || os2.homedir(), ".craft_data"));
+  return path5.resolve(root || path5.join(options.homeDir || os2.homedir(), ".craft_data"));
 }
 function trustStorePath(options = {}) {
-  return path4.join(resolveDataRoot(options), "global", "trust.json");
+  return path5.join(resolveDataRoot(options), "global", "trust.json");
 }
 function normalizeKind(kind) {
   const value = String(kind || "").trim().toLowerCase();
@@ -2228,7 +2273,7 @@ function normalizeKind(kind) {
   return value;
 }
 function canonicalRoot(root) {
-  const abs = path4.resolve(root || process.cwd());
+  const abs = path5.resolve(root || process.cwd());
   try {
     return fs3.realpathSync.native ? fs3.realpathSync.native(abs) : fs3.realpathSync(abs);
   } catch {
@@ -2239,7 +2284,7 @@ function readTrustStore(options = {}) {
   const file = options.file || trustStorePath(options);
   try {
     const st = fs3.lstatSync(file);
-    if (!st.isFile() || fs3.lstatSync(path4.dirname(file)).isSymbolicLink()) return { schema: TRUST_SCHEMA, entries: {}, grants: {} };
+    if (!st.isFile() || fs3.lstatSync(path5.dirname(file)).isSymbolicLink()) return { schema: TRUST_SCHEMA, entries: {}, grants: {} };
     const parsed2 = JSON.parse(fs3.readFileSync(file, "utf8"));
     if (!parsed2 || typeof parsed2 !== "object" || parsed2.schema !== TRUST_SCHEMA) {
       return { schema: TRUST_SCHEMA, entries: {}, grants: {} };
@@ -2306,7 +2351,7 @@ function wrapUntrustedDocument(blocks, maxTotalChars = 2e4) {
 }
 
 // ../craft-common/craft-common-store-local/dist/paths.js
-import { createHash as createHash7, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash8, randomUUID as randomUUID3 } from "node:crypto";
 import { chmod, mkdir, open, rename, unlink } from "node:fs/promises";
 import { appendFileSync, closeSync as closeSync2, constants as constants2, existsSync as existsSync5, fstatSync as fstatSync2, fsyncSync, linkSync, lstatSync as lstatSync2, mkdirSync, openSync as openSync2, readFileSync as readFileSync3, realpathSync as realpathSync3, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
@@ -2368,7 +2413,7 @@ function projectStorageIdentity(projectRoot) {
   const canonicalRoot2 = realpathSync3(projectRoot);
   if (!statSync(canonicalRoot2).isDirectory())
     throw new Error("Project storage root must be a directory");
-  const pathHash = createHash7("sha256").update(canonicalRoot2).digest("hex");
+  const pathHash = createHash8("sha256").update(canonicalRoot2).digest("hex");
   const readableName = basename(canonicalRoot2).replace(/[^\p{L}\p{N}._-]+/gu, "-").replace(/^[-.]+|[-.]+$/gu, "").slice(0, 48) || "root";
   return { canonical_root: canonicalRoot2, path_sha256: pathHash, directory_name: `${readableName}--${pathHash}` };
 }
@@ -2386,7 +2431,7 @@ function sessionStorageScopeId(host, sessionId) {
       throw new Error("Session storage scope Host does not match the requested Host");
     return sessionId;
   }
-  return `${host}--${createHash7("sha256").update(sessionId).digest("hex")}`;
+  return `${host}--${createHash8("sha256").update(sessionId).digest("hex")}`;
 }
 function parseSessionStorageScopeId(value) {
   const match = /^([a-z][a-z0-9_-]{0,31})--([a-f0-9]{64})$/u.exec(value);
@@ -2415,8 +2460,8 @@ function isLegacySafeSessionId(sessionId) {
 function ensureSessionStorageDirectory(paths, host, sessionId) {
   return ensureSessionStorageDirectoryForScopeId(paths, sessionStorageScopeId(host, sessionId));
 }
-function canonicalCandidatePath(path10) {
-  let current = resolve3(path10);
+function canonicalCandidatePath(path11) {
+  let current = resolve3(path11);
   const suffix = [];
   while (!lstatSync2(current, { throwIfNoEntry: false })) {
     suffix.unshift(basename(current));
@@ -2431,14 +2476,14 @@ function canonicalCandidatePath(path10) {
     return resolve3(current, ...suffix);
   }
 }
-function regularDirectory(path10) {
+function regularDirectory(path11) {
   try {
-    mkdirSync(path10, { mode: 448 });
+    mkdirSync(path11, { mode: 448 });
   } catch (error) {
     if (error.code !== "EEXIST")
       throw error;
   }
-  const stat = lstatSync2(path10);
+  const stat = lstatSync2(path11);
   if (stat.isSymbolicLink() || !stat.isDirectory())
     throw new Error("Project storage path must use regular directories");
 }
@@ -2466,8 +2511,8 @@ function existingProjectStorageDirectory(paths, projectRoot) {
   const identity = projectStorageIdentity(projectRoot);
   const rootStat = lstatSync2(identity.canonical_root);
   const directory = join5(identity.canonical_root, ".craft_data");
-  for (const path10 of [identity.canonical_root, directory]) {
-    const stat = lstatSync2(path10, { throwIfNoEntry: false });
+  for (const path11 of [identity.canonical_root, directory]) {
+    const stat = lstatSync2(path11, { throwIfNoEntry: false });
     if (!stat)
       return null;
     if (stat.isSymbolicLink() || !stat.isDirectory())
@@ -2550,13 +2595,13 @@ async function ensureLayout(paths = craftPaths()) {
     paths.memoryContentDir,
     paths.experienceContentDir,
     paths.experienceProcedureDir
-  ].map((path10) => mkdir(path10, { recursive: true })));
+  ].map((path11) => mkdir(path11, { recursive: true })));
   return paths;
 }
 
 // ../craft-common/craft-common-store-local/dist/store.js
 import { closeSync as closeSync4, constants as constants4, existsSync as existsSync10, fstatSync as fstatSync4, fsyncSync as fsyncSync3, lstatSync as lstatSync7, mkdirSync as mkdirSync7, openSync as openSync4, readFileSync as readFileSync6, readdirSync as readdirSync2, realpathSync as realpathSync4, renameSync as renameSync2, statSync as statSync2, unlinkSync as unlinkSync4, writeFileSync as writeFileSync4 } from "node:fs";
-import { createHash as createHash12, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash13, randomUUID as randomUUID6 } from "node:crypto";
 import { backup, DatabaseSync as DatabaseSync4 } from "node:sqlite";
 import { performance as performance2 } from "node:perf_hooks";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -2703,17 +2748,17 @@ var MIGRATIONS = [
   }
 ];
 function findMigration(from, to) {
-  const path10 = [];
+  const path11 = [];
   let current = from;
   while (current !== to) {
     const next = current < to ? MIGRATIONS.find((m) => m.from === current && m.to === current + 1) : MIGRATIONS.find((m) => m.from === current - 1 && m.to === current);
     if (!next) {
       throw new Error(`No migration path from v${current} to v${to}`);
     }
-    path10.push(current < to ? next : { ...next, up: next.down, down: next.up });
+    path11.push(current < to ? next : { ...next, up: next.down, down: next.up });
     current += current < to ? 1 : -1;
   }
-  return path10;
+  return path11;
 }
 function applyMigrations(database, target = SCHEMA_VERSION, options = {}) {
   ensureMetaTable(database);
@@ -2763,7 +2808,7 @@ function backupDatabase(source, backupsDir) {
 }
 
 // ../craft-common/craft-common-store-local/dist/content-store.js
-import { createHash as createHash8, randomUUID as randomUUID4 } from "node:crypto";
+import { createHash as createHash9, randomUUID as randomUUID4 } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { existsSync as existsSync7, linkSync as linkSync2, lstatSync as lstatSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync4, readdirSync, renameSync, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname as dirname3, isAbsolute as isAbsolute3, join as join7, relative as relative2, resolve as resolve4, sep as sep2 } from "node:path";
@@ -2778,7 +2823,7 @@ function isWithinPath(root, target) {
   return rel !== "" && !isAbsolute3(rel) && rel !== ".." && !rel.startsWith(`..${sep2}`);
 }
 function bodyDigest(body) {
-  return `sha256:${createHash8("sha256").update(body, "utf8").digest("hex")}`;
+  return `sha256:${createHash9("sha256").update(body, "utf8").digest("hex")}`;
 }
 function validateContentBody(body) {
   if (typeof body !== "string" || !body.trim())
@@ -2834,13 +2879,13 @@ function parseDocument(raw) {
   }
   return { manifest, body: lines.slice(end + 2).join("\n") };
 }
-function safeFileName(id) {
-  if (!id.trim() || id.includes("/") || id.includes("\\") || id.includes(".."))
+function safeFileName(id2) {
+  if (!id2.trim() || id2.includes("/") || id2.includes("\\") || id2.includes(".."))
     throw new Error("Content record_id is an unsafe identifier");
-  if (SAFE_ID.test(id))
-    return id;
-  const digest2 = createHash8("sha256").update(id).digest("hex").slice(0, 12);
-  return `${id.replace(/[^A-Za-z0-9._-]/gu, "_")}-${digest2}`;
+  if (SAFE_ID.test(id2))
+    return id2;
+  const digest2 = createHash9("sha256").update(id2).digest("hex").slice(0, 12);
+  return `${id2.replace(/[^A-Za-z0-9._-]/gu, "_")}-${digest2}`;
 }
 function titleFromBody(body) {
   const heading = body.split(/\r?\n/u).find((line) => /^\s{0,3}#{1,6}\s+\S/u.test(line));
@@ -2868,7 +2913,7 @@ function titleSlug(title) {
   return slug || "untitled";
 }
 function idSuffix(recordId) {
-  const hash2 = createHash8("sha256").update(recordId, "utf8").digest("hex").slice(0, 12);
+  const hash2 = createHash9("sha256").update(recordId, "utf8").digest("hex").slice(0, 12);
   return hash2;
 }
 var MarkdownContentStore = class {
@@ -2936,12 +2981,12 @@ var MarkdownContentStore = class {
       throw new Error("Content version must be a positive integer");
     validateContentBody(input.body);
     const title = contentTitle(input.body, input.title, input.record_id);
-    const path10 = this.namedPathFor(input.kind, input.record_id, input.version, title, input.folder, input.scope, input.project_root);
-    mkdirSync3(resolve4(path10, ".."), { recursive: true });
+    const path11 = this.namedPathFor(input.kind, input.record_id, input.version, title, input.folder, input.scope, input.project_root);
+    mkdirSync3(resolve4(path11, ".."), { recursive: true });
     const digest2 = bodyDigest(input.body);
     const existingPath = this.findCanonicalPath(input.kind, input.record_id, input.version, input.scope, input.project_root);
     try {
-      const existing = parseDocument(readFileSync4(existingPath ?? path10, "utf8"));
+      const existing = parseDocument(readFileSync4(existingPath ?? path11, "utf8"));
       if (existing.manifest.record_id !== input.record_id || existing.manifest.record_kind !== input.kind)
         throw new Error("Content file identity conflict");
       if (existing.manifest.scope !== input.scope)
@@ -2956,11 +3001,11 @@ var MarkdownContentStore = class {
         throw error;
     }
     const raw = this.serialize(this.manifest(input, digest2), input.body);
-    const temporary = `${path10}.${randomUUID4()}.tmp`;
+    const temporary = `${path11}.${randomUUID4()}.tmp`;
     writeFileSync2(temporary, raw, { encoding: "utf8", mode: 384, flag: "wx" });
     try {
       try {
-        linkSync2(temporary, path10);
+        linkSync2(temporary, path11);
       } catch (error) {
         if (error.code !== "EEXIST")
           throw error;
@@ -2969,7 +3014,7 @@ var MarkdownContentStore = class {
     } finally {
       unlinkSync2(temporary);
     }
-    return this.ref(input.kind, input.record_id, input.version, path10, digest2, input.body, title, input.scope);
+    return this.ref(input.kind, input.record_id, input.version, path11, digest2, input.body, title, input.scope);
   }
   /** Relocate verified immutable content without rewriting its metadata or overwriting a competing version. */
   relocateSync(ref3, scope) {
@@ -3023,7 +3068,7 @@ var MarkdownContentStore = class {
     validateContentBody(input.body);
     const title = contentTitle(input.body, input.title, input.record_id);
     const currentPath = input.current_path ?? this.findCanonicalPath(input.kind, input.record_id, input.version, input.scope, input.project_root) ?? this.pathFor(input.kind, input.record_id, input.version, input.folder, input.scope, input.project_root);
-    const path10 = input.current_path ? this.namedPathFor(input.kind, input.record_id, input.version, title, input.folder ?? this.folderOf(input.kind, currentPath), input.scope, input.project_root, currentPath) : currentPath;
+    const path11 = input.current_path ? this.namedPathFor(input.kind, input.record_id, input.version, title, input.folder ?? this.folderOf(input.kind, currentPath), input.scope, input.project_root, currentPath) : currentPath;
     const existing = parseDocument(readFileSync4(currentPath, "utf8"));
     if (existing.manifest.record_id !== input.record_id || existing.manifest.record_kind !== input.kind || existing.manifest.record_version !== input.version)
       throw new Error("Content rewrite identity conflict");
@@ -3031,15 +3076,15 @@ var MarkdownContentStore = class {
       throw new Error("Content rewrite scope conflict");
     if (bodyDigest(existing.body) !== existing.manifest.body_digest)
       throw new Error("Content body digest drifted");
-    if (resolve4(currentPath) !== resolve4(path10) && lstatSync3(path10, { throwIfNoEntry: false }))
+    if (resolve4(currentPath) !== resolve4(path11) && lstatSync3(path11, { throwIfNoEntry: false }))
       throw new Error("Content rewrite destination conflicts");
     const digest2 = bodyDigest(input.body);
-    const temporary = `${path10}.${process.pid}.${Date.now()}.tmp`;
+    const temporary = `${path11}.${process.pid}.${Date.now()}.tmp`;
     writeFileSync2(temporary, this.serialize(this.manifest(input, digest2), input.body), { encoding: "utf8", mode: 384 });
-    renameSync(temporary, path10);
-    if (resolve4(currentPath) !== resolve4(path10))
+    renameSync(temporary, path11);
+    if (resolve4(currentPath) !== resolve4(path11))
       unlinkSync2(currentPath);
-    return this.ref(input.kind, input.record_id, input.version, path10, digest2, input.body, title, input.scope);
+    return this.ref(input.kind, input.record_id, input.version, path11, digest2, input.body, title, input.scope);
   }
   async read(ref3) {
     if (!this.isCanonicalRef(ref3))
@@ -3087,8 +3132,8 @@ var MarkdownContentStore = class {
       throw new Error("Content body digest drifted");
     return result;
   }
-  readUncheckedSync(path10) {
-    return parseDocument(readFileSync4(path10, "utf8"));
+  readUncheckedSync(path11) {
+    return parseDocument(readFileSync4(path11, "utf8"));
   }
   async verify(ref3) {
     try {
@@ -3108,8 +3153,8 @@ var MarkdownContentStore = class {
       return { status: /ENOENT|no such file/iu.test(message) ? "missing" : "drifted", path: ref3.path, digest: null };
     }
   }
-  async readPath(path10) {
-    return parseDocument(await readFile(path10, "utf8"));
+  async readPath(path11) {
+    return parseDocument(await readFile(path11, "utf8"));
   }
   withVersionLock(input, operation) {
     if (input.kind === "memory" && input.scope.startsWith("session:") && this.#sessionMemoryWriteGuard) {
@@ -3124,7 +3169,7 @@ var MarkdownContentStore = class {
     const lockDirectory = lstatSync3(locks);
     if (lockDirectory.isSymbolicLink() || !lockDirectory.isDirectory())
       throw new Error("Content version lock directory is unsafe");
-    const shard = createHash8("sha256").update(JSON.stringify([input.kind, input.record_id, input.version])).digest("hex").slice(0, 2);
+    const shard = createHash9("sha256").update(JSON.stringify([input.kind, input.record_id, input.version])).digest("hex").slice(0, 2);
     const file = join7(locks, `${shard}.db`);
     const existing = lstatSync3(file, { throwIfNoEntry: false });
     if (existing && (existing.isSymbolicLink() || !existing.isFile()))
@@ -3158,14 +3203,14 @@ var MarkdownContentStore = class {
       const matches = this.files(directory, kind === "experience", suffix);
       if (matches.length > 1)
         throw new Error("Content version has multiple files");
-      for (const path10 of matches) {
+      for (const path11 of matches) {
         try {
-          const manifest = parseDocument(readFileSync4(path10, "utf8")).manifest;
+          const manifest = parseDocument(readFileSync4(path11, "utf8")).manifest;
           if (manifest.record_kind === kind && manifest.record_version === version2)
-            return path10;
-          return path10;
+            return path11;
+          return path11;
         } catch {
-          return path10;
+          return path11;
         }
       }
     } catch (error) {
@@ -3178,11 +3223,11 @@ var MarkdownContentStore = class {
   files(directory, recursive, suffix) {
     const result = [];
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const path10 = join7(directory, entry.name);
+      const path11 = join7(directory, entry.name);
       if (entry.isFile() && entry.name.endsWith(suffix))
-        result.push(path10);
+        result.push(path11);
       else if (recursive && entry.isDirectory() && entry.name !== ".version-locks")
-        result.push(...this.files(path10, true, suffix));
+        result.push(...this.files(path11, true, suffix));
     }
     return result;
   }
@@ -3210,8 +3255,8 @@ var MarkdownContentStore = class {
     }
     return base;
   }
-  ref(kind, recordId, version2, path10, digest2, body, title, scope) {
-    return { kind, record_id: recordId, version: version2, path: path10, digest: digest2, bytes: Buffer.byteLength(body, "utf8"), format: "markdown", title, scope };
+  ref(kind, recordId, version2, path11, digest2, body, title, scope) {
+    return { kind, record_id: recordId, version: version2, path: path11, digest: digest2, bytes: Buffer.byteLength(body, "utf8"), format: "markdown", title, scope };
   }
   serialize(manifest, body) {
     const lines = Object.entries(manifest).map(([key, value]) => `${key}: ${typeof value === "number" || typeof value === "boolean" ? value : quote(String(value))}`);
@@ -3241,7 +3286,7 @@ ${body}`;
           throw new Error("session_id must be a non-empty identifier under 65536 UTF-8 bytes");
         if (referencePath && !writing && isLegacySafeSessionId(sessionId)) {
           const target = resolve4(referencePath), legacyRoot = resolve4("/tmp", ".craft_data", "memory");
-          const legacyDirectories = [sessionId, createHash8("sha256").update(sessionId).digest("hex").slice(0, 32)].map((id) => join7(legacyRoot, id, "md"));
+          const legacyDirectories = [sessionId, createHash9("sha256").update(sessionId).digest("hex").slice(0, 32)].map((id2) => join7(legacyRoot, id2, "md"));
           const legacy = legacyDirectories.find((directory2) => dirname3(target) === directory2);
           if (legacy)
             return legacy;
@@ -3280,17 +3325,17 @@ ${body}`;
       throw new Error("Experience content folder is unsupported");
     return join7(directory, folder);
   }
-  folderOf(kind, path10) {
+  folderOf(kind, path11) {
     if (kind !== "experience")
       return void 0;
-    const parts = resolve4(path10).split(sep2), markdownIndex = parts.findIndex((part, index) => part === "md" && parts.slice(0, index).lastIndexOf("experience") >= 0);
+    const parts = resolve4(path11).split(sep2), markdownIndex = parts.findIndex((part, index) => part === "md" && parts.slice(0, index).lastIndexOf("experience") >= 0);
     const folder = parts[markdownIndex + 1];
     return folder === "workflows" || folder === "graphs" || folder === "prompts" ? folder : void 0;
   }
 };
 
 // ../craft-common/craft-common-store-local/dist/record-files.js
-import { createHash as createHash9, randomUUID as randomUUID5 } from "node:crypto";
+import { createHash as createHash10, randomUUID as randomUUID5 } from "node:crypto";
 import { closeSync as closeSync3, constants as constants3, fstatSync as fstatSync3, fsyncSync as fsyncSync2, linkSync as linkSync3, lstatSync as lstatSync4, mkdirSync as mkdirSync4, openSync as openSync3, readFileSync as readFileSync5, readSync as readSync2, unlinkSync as unlinkSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname4, isAbsolute as isAbsolute4, join as join8, relative as relative3, resolve as resolve5, sep as sep3 } from "node:path";
 var STRING_FIELDS = /* @__PURE__ */ new Set([
@@ -3394,7 +3439,7 @@ var scopeValue = (value) => typeof value === "string" || value === null ? value 
 var scopeEnvelope = (value) => value === null ? null : objectFields(value, {
   applicability: scopeObject,
   custody: scopeObject,
-  audience: (item) => objectFields(item, { mode: stringValue, principal_ids: (ids) => Array.isArray(ids) && ids.every((id) => typeof id === "string") ? [...ids] : INVALID_METADATA }),
+  audience: (item) => objectFields(item, { mode: stringValue, principal_ids: (ids) => Array.isArray(ids) && ids.every((id2) => typeof id2 === "string") ? [...ids] : INVALID_METADATA }),
   purpose: stringValue,
   retention: stringValue,
   tenant_id: nullableString
@@ -3426,7 +3471,7 @@ var PROSE_FIELDS = new Map(Object.entries({
   semantic_memory: ["content"]
 }));
 function sha(value) {
-  return createHash9("sha256").update(value).digest("hex");
+  return createHash10("sha256").update(value).digest("hex");
 }
 function recordMetadata(kind, payload2) {
   const projection = {};
@@ -3497,18 +3542,18 @@ var RecordFileStore = class {
       closeSync3(fd);
     }
   }
-  write(kind, id, version2, payload2, createdAt, updatedAt, format = "json") {
+  write(kind, id2, version2, payload2, createdAt, updatedAt, format = "json") {
     if (!Number.isSafeInteger(version2) || version2 < 1)
       throw new Error("Record file version must be a positive safe integer");
     const stored = this.withProse(kind, payload2);
-    const content = JSON.stringify({ schema: stored.prose_refs ? "craft.record-file.v2" : "craft.record-file.v1", kind, id, version: version2, created_at: createdAt, updated_at: updatedAt, ...stored }) + (format === "jsonl" ? "\n" : "");
+    const content = JSON.stringify({ schema: stored.prose_refs ? "craft.record-file.v2" : "craft.record-file.v1", kind, id: id2, version: version2, created_at: createdAt, updated_at: updatedAt, ...stored }) + (format === "jsonl" ? "\n" : "");
     const digest2 = sha(content);
-    const path10 = [this.directory, sha(kind).slice(0, 16), sha(id), `${version2}-${digest2}.${format}`].join("/");
-    this.publish(path10, content);
-    return this.projection(kind, payload2, { path: path10, digest: digest2, bytes: Buffer.byteLength(content) });
+    const path11 = [this.directory, sha(kind).slice(0, 16), sha(id2), `${version2}-${digest2}.${format}`].join("/");
+    this.publish(path11, content);
+    return this.projection(kind, payload2, { path: path11, digest: digest2, bytes: Buffer.byteLength(content) });
   }
-  publish(path10, content, cold = false) {
-    const target = join8(this.root, path10);
+  publish(path11, content, cold = false) {
+    const target = join8(this.root, path11);
     this.regularDirectory(dirname4(target), true);
     const temporary = `${target}.${randomUUID5()}.tmp`, fd = openSync3(temporary, "wx", 384);
     try {
@@ -3525,7 +3570,7 @@ var RecordFileStore = class {
       } catch (error) {
         if (error.code !== "EEXIST")
           throw error;
-        this.readFile({ path: path10, digest: sha(content), bytes: Buffer.byteLength(content), ...cold ? { offset: 0 } : {} });
+        this.readFile({ path: path11, digest: sha(content), bytes: Buffer.byteLength(content), ...cold ? { offset: 0 } : {} });
       }
       if (linked)
         this.syncDirectory(dirname4(target));
@@ -3541,9 +3586,9 @@ var RecordFileStore = class {
     for (const [position, [field, value]] of Object.entries(stored).entries()) {
       if (!fields2.includes(field) || typeof value !== "string" || !value || !value.isWellFormed())
         continue;
-      const path10 = `${this.directory}/prose/${sha(value)}.md`;
-      this.publish(path10, value);
-      refs[field] = { path: path10, digest: sha(value), bytes: Buffer.byteLength(value), position };
+      const path11 = `${this.directory}/prose/${sha(value)}.md`;
+      this.publish(path11, value);
+      refs[field] = { path: path11, digest: sha(value), bytes: Buffer.byteLength(value), position };
       delete stored[field];
     }
     return { payload: stored, ...Object.keys(refs).length ? { prose_refs: refs } : {} };
@@ -3565,12 +3610,12 @@ var RecordFileStore = class {
     const content = Buffer.concat(lines);
     if (entries.length > 1 && content.length > 8 * 1024 * 1024)
       throw new Error("Cold record batch exceeds 8 MiB");
-    const path10 = `${this.directory}/cold/${sha(content)}.jsonl`;
-    this.publish(path10, content, true);
+    const path11 = `${this.directory}/cold/${sha(content)}.jsonl`;
+    this.publish(path11, content, true);
     let offset = 0;
     return entries.map((entry, index) => {
       const line = lines[index];
-      const reference = { path: path10, digest: sha(line), offset, bytes: line.length };
+      const reference = { path: path11, digest: sha(line), offset, bytes: line.length };
       offset += line.length;
       return this.projection(entry.kind, entry.payload, reference);
     });
@@ -3584,9 +3629,9 @@ var RecordFileStore = class {
   }
   readFile(ref3) {
     const cold = this.coldReference(ref3);
-    const path10 = join8(this.root, ref3.path);
-    this.regularDirectory(dirname4(path10), false);
-    const fd = openSync3(path10, constants3.O_RDONLY | constants3.O_NOFOLLOW | constants3.O_NONBLOCK);
+    const path11 = join8(this.root, ref3.path);
+    this.regularDirectory(dirname4(path11), false);
+    const fd = openSync3(path11, constants3.O_RDONLY | constants3.O_NOFOLLOW | constants3.O_NONBLOCK);
     try {
       const stat = fstatSync3(fd);
       if (!stat.isFile() || (cold ? Number(ref3.offset) + ref3.bytes > stat.size : stat.size !== ref3.bytes))
@@ -3610,13 +3655,13 @@ var RecordFileStore = class {
       closeSync3(fd);
     }
   }
-  envelope(kind, id, version2, projection) {
+  envelope(kind, id2, version2, projection) {
     if (projection._record_file === void 0)
       return null;
     if (!projection._record_file || typeof projection._record_file !== "object" || Array.isArray(projection._record_file))
       throw new Error("Invalid record file reference");
     const record2 = JSON.parse(this.readFile(projection._record_file));
-    if (!record2 || typeof record2 !== "object" || !["craft.record-file.v1", "craft.record-file.v2"].includes(record2.schema) || record2.kind !== kind || record2.id !== id && !(record2.payload?._craft_logical_record_id === id && record2.id.startsWith(`${id}:revision:`)) || record2.version !== version2 || !record2.payload || typeof record2.payload !== "object" || Array.isArray(record2.payload))
+    if (!record2 || typeof record2 !== "object" || !["craft.record-file.v1", "craft.record-file.v2"].includes(record2.schema) || record2.kind !== kind || record2.id !== id2 && !(record2.payload?._craft_logical_record_id === id2 && record2.id.startsWith(`${id2}:revision:`)) || record2.version !== version2 || !record2.payload || typeof record2.payload !== "object" || Array.isArray(record2.payload))
       throw new Error("Record file identity mismatch");
     return record2;
   }
@@ -3639,14 +3684,14 @@ var RecordFileStore = class {
     return refs;
   }
   /** Enumerate protected physical dependencies; range digests are not whole-chunk digests. */
-  referencedFiles(kind, id, version2, projection) {
-    const record2 = this.envelope(kind, id, version2, projection);
+  referencedFiles(kind, id2, version2, projection) {
+    const record2 = this.envelope(kind, id2, version2, projection);
     if (!record2)
       return [];
     return [projection._record_file, ...this.proseReferences(kind, record2).map(([, ref3]) => ref3)].map((ref3) => ({ path: ref3.path, ...ref3.offset === void 0 ? { digest: ref3.digest } : {} }));
   }
-  payload(kind, id, version2, projection) {
-    const record2 = this.envelope(kind, id, version2, projection);
+  payload(kind, id2, version2, projection) {
+    const record2 = this.envelope(kind, id2, version2, projection);
     if (!record2)
       return projection;
     const values = Object.entries(record2.payload);
@@ -3657,7 +3702,7 @@ var RecordFileStore = class {
 };
 
 // ../craft-common/craft-common-store-local/dist/trace-shards.js
-import { createHash as createHash10 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 import { existsSync as existsSync8, lstatSync as lstatSync5, mkdirSync as mkdirSync5 } from "node:fs";
 import { dirname as dirname5, join as join9 } from "node:path";
 import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
@@ -3743,7 +3788,7 @@ var TraceShardStore = class {
   shard(traceId) {
     if (!traceId)
       throw new Error("Trace id must not be empty");
-    return createHash10("sha256").update(traceId).digest()[0] % SHARD_COUNT;
+    return createHash11("sha256").update(traceId).digest()[0] % SHARD_COUNT;
   }
   file(shard) {
     return join9(this.directory, `${shard.toString(16).padStart(2, "0")}.db`);
@@ -3868,62 +3913,62 @@ var TraceShardStore = class {
       throw error;
     }
   }
-  target(kind, id, payload2) {
-    const traceId = kind === "trace" || kind === "trace_archive" ? id : payload2.trace_id;
+  target(kind, id2, payload2) {
+    const traceId = kind === "trace" || kind === "trace_archive" ? id2 : payload2.trace_id;
     if (typeof traceId !== "string" || !traceId)
       throw new Error(`${kind} requires trace_id`);
     return { traceId, database: this.database(this.shard(traceId), true) };
   }
-  create(kind, id, payload2) {
+  create(kind, id2, payload2) {
     this.assertWritable();
-    const { traceId, database } = this.target(kind, id, payload2);
+    const { traceId, database } = this.target(kind, id2, payload2);
     return this.transaction(traceId, () => {
-      if (database.prepare("SELECT 1 FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id))
-        throw new Error(`${kind} already exists: ${id}`);
-      return this.insert(database, kind, id, payload2, 1);
+      if (database.prepare("SELECT 1 FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id2))
+        throw new Error(`${kind} already exists: ${id2}`);
+      return this.insert(database, kind, id2, payload2, 1);
     });
   }
-  save(kind, id, payload2, version2) {
+  save(kind, id2, payload2, version2) {
     this.assertWritable();
-    const { traceId, database } = this.target(kind, id, payload2);
-    return this.transaction(traceId, () => this.insert(database, kind, id, payload2, version2));
+    const { traceId, database } = this.target(kind, id2, payload2);
+    return this.transaction(traceId, () => this.insert(database, kind, id2, payload2, version2));
   }
-  insert(database, kind, id, value, version2) {
+  insert(database, kind, id2, value, version2) {
     const payload2 = payloadOnly(value), now = (/* @__PURE__ */ new Date()).toISOString();
-    const next = version2 ?? Number(database.prepare("SELECT COALESCE(MAX(version),0)+1 version FROM records WHERE kind=? AND id=?").get(kind, id).version);
-    database.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, id, next, this.stored({ kind, id, version: next, payload_json: JSON.stringify(payload2), created_at: now, updated_at: now }), now, now);
+    const next = version2 ?? Number(database.prepare("SELECT COALESCE(MAX(version),0)+1 version FROM records WHERE kind=? AND id=?").get(kind, id2).version);
+    database.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, id2, next, this.stored({ kind, id: id2, version: next, payload_json: JSON.stringify(payload2), created_at: now, updated_at: now }), now, now);
     if (kind === "codex_hook_signal" && payload2.scope && typeof payload2.scope === "object" && !Array.isArray(payload2.scope) && typeof payload2.scope.kind === "string" && typeof payload2.scope.id === "string" && typeof payload2.session_id === "string" && typeof payload2.turn_id === "string") {
       const scope = payload2.scope;
       database.prepare(`INSERT OR REPLACE INTO hook_signal_lookup(id,version,scope_kind,scope_id,session_id,turn_id,observed_at_ms)
-        VALUES(?,?,?,?,?,?,?)`).run(id, next, scope.kind, scope.id, payload2.session_id, payload2.turn_id, typeof payload2.observed_at_ms === "number" ? payload2.observed_at_ms : null);
+        VALUES(?,?,?,?,?,?,?)`).run(id2, next, scope.kind, scope.id, payload2.session_id, payload2.turn_id, typeof payload2.observed_at_ms === "number" ? payload2.observed_at_ms : null);
     }
-    return { ...payload2, id, version: next, created_at: now, updated_at: now };
+    return { ...payload2, id: id2, version: next, created_at: now, updated_at: now };
   }
-  findMetadata(kind, id, version2) {
-    const databases = kind === "trace" || kind === "trace_archive" ? [this.database(this.shard(id), false)].filter((value) => value !== null) : this.existing().map(([, database]) => database);
+  findMetadata(kind, id2, version2) {
+    const databases = kind === "trace" || kind === "trace_archive" ? [this.database(this.shard(id2), false)].filter((value) => value !== null) : this.existing().map(([, database]) => database);
     for (const database of databases) {
-      const row = version2 === void 0 ? database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id) : database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version=?").get(kind, id, version2);
+      const row = version2 === void 0 ? database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id2) : database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version=?").get(kind, id2, version2);
       if (row)
         return record(row, recordMetadata(kind, JSON.parse(String(row.payload_json))));
     }
     return null;
   }
-  find(kind, id, version2, traceId) {
-    const databases = traceId || kind === "trace" || kind === "trace_archive" ? [this.database(this.shard(traceId ?? id), false)].filter((value) => value !== null) : this.existing().map(([, database]) => database);
+  find(kind, id2, version2, traceId) {
+    const databases = traceId || kind === "trace" || kind === "trace_archive" ? [this.database(this.shard(traceId ?? id2), false)].filter((value) => value !== null) : this.existing().map(([, database]) => database);
     for (const database of databases) {
-      const row = version2 === void 0 ? database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id) : database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version=?").get(kind, id, version2);
+      const row = version2 === void 0 ? database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id2) : database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version=?").get(kind, id2, version2);
       if (row)
         return record(row, this.payload(row));
     }
     return null;
   }
-  historyMetadata(kind, id, before, limit) {
-    const databases = kind === "trace" || kind === "trace_archive" ? [this.database(this.shard(id), false)].filter((value) => value !== null) : this.existing().map(([, database]) => database);
-    return databases.flatMap((database) => database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version<? ORDER BY version DESC LIMIT ?").all(kind, id, before, limit).map((row) => record(row, recordMetadata(kind, JSON.parse(String(row.payload_json)))))).sort((left, right) => Number(right.version) - Number(left.version)).slice(0, limit);
+  historyMetadata(kind, id2, before, limit) {
+    const databases = kind === "trace" || kind === "trace_archive" ? [this.database(this.shard(id2), false)].filter((value) => value !== null) : this.existing().map(([, database]) => database);
+    return databases.flatMap((database) => database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version<? ORDER BY version DESC LIMIT ?").all(kind, id2, before, limit).map((row) => record(row, recordMetadata(kind, JSON.parse(String(row.payload_json)))))).sort((left, right) => Number(right.version) - Number(left.version)).slice(0, limit);
   }
-  history(kind, id, before, limit) {
-    const databases = kind === "trace" || kind === "trace_archive" ? [this.database(this.shard(id), false)].filter((value) => value !== null) : this.existing().map(([, database]) => database);
-    return databases.flatMap((database) => database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version<? ORDER BY version DESC LIMIT ?").all(kind, id, before, limit).map((row) => record(row, this.payload(row)))).sort((left, right) => Number(right.version) - Number(left.version)).slice(0, limit);
+  history(kind, id2, before, limit) {
+    const databases = kind === "trace" || kind === "trace_archive" ? [this.database(this.shard(id2), false)].filter((value) => value !== null) : this.existing().map(([, database]) => database);
+    return databases.flatMap((database) => database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version<? ORDER BY version DESC LIMIT ?").all(kind, id2, before, limit).map((row) => record(row, this.payload(row)))).sort((left, right) => Number(right.version) - Number(left.version)).slice(0, limit);
   }
   list(kind, limit, predicate) {
     const records = [];
@@ -3987,8 +4032,8 @@ var TraceShardStore = class {
       const database = this.database(this.shard(traceId), true);
       let changes = Number(database.prepare("DELETE FROM records WHERE kind='trace' AND id=?").run(traceId).changes);
       for (const [kind, ids] of [["trace_event", eventIds], ["trace_feedback", feedbackIds], ["telemetry_event", telemetryIds]])
-        for (const id of ids)
-          changes += Number(database.prepare("DELETE FROM records WHERE kind=? AND id=? AND json_extract(payload_json,'$.trace_id')=?").run(kind, id, traceId).changes);
+        for (const id2 of ids)
+          changes += Number(database.prepare("DELETE FROM records WHERE kind=? AND id=? AND json_extract(payload_json,'$.trace_id')=?").run(kind, id2, traceId).changes);
       changes += Number(database.prepare("DELETE FROM events WHERE stream=?").run(`trace:${traceId}`).changes);
       return changes;
     });
@@ -4088,7 +4133,7 @@ var TraceShardStore = class {
 };
 
 // ../craft-common/craft-common-store-local/dist/codebase-shards.js
-import { createHash as createHash11 } from "node:crypto";
+import { createHash as createHash12 } from "node:crypto";
 import { existsSync as existsSync9, lstatSync as lstatSync6, mkdirSync as mkdirSync6 } from "node:fs";
 import { dirname as dirname6, join as join10 } from "node:path";
 import { DatabaseSync as DatabaseSync3 } from "node:sqlite";
@@ -4133,13 +4178,13 @@ var CodebaseShardStore = class {
   constructor(dataRoot2) {
     this.directory = join10(dataRoot2, "codebase", "legacy-graph-v1");
   }
-  shard(id) {
-    if (!id)
+  shard(id2) {
+    if (!id2)
       throw new Error("Codebase graph id must not be empty");
-    return createHash11("sha256").update(id).digest()[0] % SHARD_COUNT2;
+    return createHash12("sha256").update(id2).digest()[0] % SHARD_COUNT2;
   }
-  database(id, create) {
-    return this.databaseForShard(this.shard(id), create);
+  database(id2, create) {
+    return this.databaseForShard(this.shard(id2), create);
   }
   databaseForShard(shard, create) {
     const key = `${shard}:${create ? "write" : "read"}`;
@@ -4206,26 +4251,26 @@ var CodebaseShardStore = class {
     }
     return result;
   }
-  raw(kind, id, version2) {
+  raw(kind, id2, version2) {
     if (!CODEBASE_GRAPH_KINDS.has(kind))
       throw new Error("Unsupported Codebase graph kind");
-    const database = this.database(id, false);
+    const database = this.database(id2, false);
     if (!database)
       return null;
-    const row = version2 === void 0 ? database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id) : database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version=?").get(kind, id, version2);
+    const row = version2 === void 0 ? database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id2) : database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version=?").get(kind, id2, version2);
     return row ?? null;
   }
-  findMetadata(kind, id, version2) {
+  findMetadata(kind, id2, version2) {
     if (!CODEBASE_GRAPH_KINDS.has(kind))
       throw new Error("Unsupported Codebase graph kind");
-    const database = this.database(id, false);
+    const database = this.database(id2, false);
     if (!database)
       return null;
-    const row = version2 === void 0 ? database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id) : database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version=?").get(kind, id, version2);
+    const row = version2 === void 0 ? database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id2) : database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version=?").get(kind, id2, version2);
     return row ? { ...recordMetadata(kind, JSON.parse(String(row.payload_json))), id: row.id, version: row.version, created_at: row.created_at, updated_at: row.updated_at } : null;
   }
-  find(kind, id, version2) {
-    const row = this.raw(kind, id, version2);
+  find(kind, id2, version2) {
+    const row = this.raw(kind, id2, version2);
     return row ? {
       ...this.payload(row),
       id: row.id,
@@ -4234,21 +4279,21 @@ var CodebaseShardStore = class {
       updated_at: row.updated_at
     } : null;
   }
-  historyMetadata(kind, id, before, limit) {
+  historyMetadata(kind, id2, before, limit) {
     if (!CODEBASE_GRAPH_KINDS.has(kind))
       throw new Error("Unsupported Codebase graph kind");
-    const database = this.database(id, false);
+    const database = this.database(id2, false);
     if (!database)
       return [];
-    return database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version<? ORDER BY version DESC LIMIT ?").all(kind, id, before, limit).map((row) => ({ ...recordMetadata(kind, JSON.parse(String(row.payload_json))), id: row.id, version: row.version, created_at: row.created_at, updated_at: row.updated_at }));
+    return database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version<? ORDER BY version DESC LIMIT ?").all(kind, id2, before, limit).map((row) => ({ ...recordMetadata(kind, JSON.parse(String(row.payload_json))), id: row.id, version: row.version, created_at: row.created_at, updated_at: row.updated_at }));
   }
-  history(kind, id, before, limit) {
+  history(kind, id2, before, limit) {
     if (!CODEBASE_GRAPH_KINDS.has(kind))
       throw new Error("Unsupported Codebase graph kind");
-    const database = this.database(id, false);
+    const database = this.database(id2, false);
     if (!database)
       return [];
-    return database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version<? ORDER BY version DESC LIMIT ?").all(kind, id, before, limit).map((row) => ({
+    return database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version<? ORDER BY version DESC LIMIT ?").all(kind, id2, before, limit).map((row) => ({
       ...this.payload(row),
       id: row.id,
       version: row.version,
@@ -4256,33 +4301,33 @@ var CodebaseShardStore = class {
       updated_at: row.updated_at
     }));
   }
-  save(kind, id, value, version2) {
+  save(kind, id2, value, version2) {
     this.assertWritable();
     if (!CODEBASE_GRAPH_KINDS.has(kind))
       throw new Error("Unsupported Codebase graph kind");
-    const database = this.database(id, true);
+    const database = this.database(id2, true);
     database.exec("BEGIN IMMEDIATE");
     try {
       const payload2 = Object.fromEntries(Object.entries(value).filter(([key]) => !RESERVED2.has(key)));
-      const next = version2 ?? Number(database.prepare("SELECT COALESCE(MAX(version),0)+1 n FROM records WHERE kind=? AND id=?").get(kind, id).n);
+      const next = version2 ?? Number(database.prepare("SELECT COALESCE(MAX(version),0)+1 n FROM records WHERE kind=? AND id=?").get(kind, id2).n);
       const now = (/* @__PURE__ */ new Date()).toISOString();
-      database.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, id, next, this.stored({ kind, id, version: next, payload_json: JSON.stringify(payload2), created_at: now, updated_at: now }), now, now);
+      database.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, id2, next, this.stored({ kind, id: id2, version: next, payload_json: JSON.stringify(payload2), created_at: now, updated_at: now }), now, now);
       database.exec("COMMIT");
-      return { ...payload2, id, version: next, created_at: now, updated_at: now };
+      return { ...payload2, id: id2, version: next, created_at: now, updated_at: now };
     } catch (error) {
       database.exec("ROLLBACK");
       throw error;
     }
   }
-  importLegacy(id, rows) {
+  importLegacy(id2, rows) {
     this.assertWritable();
-    const database = this.database(id, true);
+    const database = this.database(id2, true);
     database.exec("BEGIN IMMEDIATE");
     try {
       const read2 = database.prepare("SELECT kind,id,version,payload_json,created_at,updated_at FROM records WHERE kind=? AND id=? AND version=?");
       const insert = database.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)");
       for (const row of rows) {
-        if (!CODEBASE_GRAPH_KINDS.has(row.kind) || row.id !== id)
+        if (!CODEBASE_GRAPH_KINDS.has(row.kind) || row.id !== id2)
           throw new Error("Codebase migration record has a different owner");
         const current = read2.get(row.kind, row.id, row.version);
         if (current) {
@@ -4374,9 +4419,9 @@ function projectTracePartition(projectId) {
   const stableId = projectId.startsWith("project:") ? projectId.slice("project:".length) : projectId;
   if (!stableId)
     throw new Error("Project Trace identity is invalid");
-  return createHash12("sha256").update(stableId).digest("hex");
+  return createHash13("sha256").update(stableId).digest("hex");
 }
-function projectCatalogPayloadMatches(raw, projectId, kind, id) {
+function projectCatalogPayloadMatches(raw, projectId, kind, id2) {
   let payload2;
   try {
     payload2 = JSON.parse(raw);
@@ -4385,7 +4430,7 @@ function projectCatalogPayloadMatches(raw, projectId, kind, id) {
   }
   if (!payload2 || typeof payload2 !== "object" || Array.isArray(payload2))
     return false;
-  if (kind === "project_identity" && id === projectId) {
+  if (kind === "project_identity" && id2 === projectId) {
     const identity = payload2.canonical_scope;
     return Boolean(identity && typeof identity === "object" && !Array.isArray(identity) && identity.kind === "project" && (identity.id === projectId || identity.id === projectId.slice("project:".length)));
   }
@@ -4438,10 +4483,10 @@ function projectCatalogPayloadMatches(raw, projectId, kind, id) {
 function scopedListFilter(scope) {
   const selected = scope === "global" ? [{ kind: "global", id: "global" }, { kind: "global", id: "" }, { kind: "user", id: "local" }] : (() => {
     const separator = scope.indexOf(":");
-    const kind = scope.slice(0, separator), id = scope.slice(separator + 1);
-    if (separator < 1 || !/^[a-z][a-z0-9_-]*$/u.test(kind) || !id.trim())
+    const kind = scope.slice(0, separator), id2 = scope.slice(separator + 1);
+    if (separator < 1 || !/^[a-z][a-z0-9_-]*$/u.test(kind) || !id2.trim())
       throw new Error("scope must be global or kind:id");
-    return [{ kind, id }];
+    return [{ kind, id: id2 }];
   })();
   const clauses = [];
   const parameters = [];
@@ -4469,13 +4514,13 @@ function scopedListFilter(scope) {
 }
 var RESERVED_FIELDS = /* @__PURE__ */ new Set(["id", "version", "created_at", "updated_at", "_craft_logical_record_id"]);
 function scopeAliasDigest(alias) {
-  return `sha256:${createHash12("sha256").update(JSON.stringify(alias)).digest("hex")}`;
+  return `sha256:${createHash13("sha256").update(JSON.stringify(alias)).digest("hex")}`;
 }
 function projectIdentityDigest(canonical, projectKind, remoteDigest) {
   if (Object.keys(canonical).length !== 2 || typeof canonical.id !== "string" || canonical.kind !== "project" || typeof projectKind !== "string" || !(remoteDigest === null || typeof remoteDigest === "string"))
     return null;
   const serialized = `{"canonical":{"id":${JSON.stringify(canonical.id)},"kind":"project"},"project_kind":${JSON.stringify(projectKind)},"remote_digest":${JSON.stringify(remoteDigest)}}`;
-  return `sha256:${createHash12("sha256").update(serialized).digest("hex")}`;
+  return `sha256:${createHash13("sha256").update(serialized).digest("hex")}`;
 }
 var CONTENT_REFERENCE_RECORD_KINDS = [
   "knowledge_claim",
@@ -4754,7 +4799,7 @@ var CraftStore = class {
     const canonicalRoot2 = realpathSync4(projectRoot);
     if (!statSync2(canonicalRoot2).isDirectory())
       throw new Error("Project root must be a directory");
-    const pathId = createHash12("sha256").update(canonicalRoot2).digest("hex");
+    const pathId = createHash13("sha256").update(canonicalRoot2).digest("hex");
     const identityForRoot = () => {
       const aliases = this.#projectAliasSource ?? this;
       const records = aliases.list("scope_alias", 100001, (alias) => alias.status === "active" && alias.alias_kind === "path" && typeof alias.alias === "string", false);
@@ -4786,16 +4831,16 @@ var CraftStore = class {
       return ids.values().next().value ?? pathId;
     };
     this.assertProjectLifecycle(pathId);
-    const id = identityForRoot();
+    const id2 = identityForRoot();
     const authority = this.projectLifecycleSource();
     const acquire = authority?.withProjectFenceLock?.bind(authority) ?? (!authority ? this.withProjectFenceLock.bind(this) : null);
     if (!acquire)
       throw new Error("Project lifecycle authority does not support write fencing");
-    return acquire(id, () => {
+    return acquire(id2, () => {
       if (realpathSync4(projectRoot) !== canonicalRoot2 || !statSync2(canonicalRoot2).isDirectory())
         throw new Error("Project root changed during write; retry");
       this.assertProjectLifecycle(pathId);
-      if (identityForRoot() !== id)
+      if (identityForRoot() !== id2)
         throw new Error("Project root identity changed during write; retry");
       return operation();
     });
@@ -4813,19 +4858,19 @@ var CraftStore = class {
     this.#projectAuthorityGuard?.();
     if (this.projectLifecycleSource())
       throw new Error("Project fence requires the project lifecycle authority store");
-    const id = projectId.startsWith("project:") ? projectId.slice("project:".length) : projectId;
-    if (!id || typeof operation !== "function")
+    const id2 = projectId.startsWith("project:") ? projectId.slice("project:".length) : projectId;
+    if (!id2 || typeof operation !== "function")
       throw new Error("Project fence identity is invalid");
-    if (this.#projectFenceHeld.has(id))
+    if (this.#projectFenceHeld.has(id2))
       return synchronousProjectFenceResult(operation());
     const directory = join11(this.paths.runtimeDir, "project-write-fences");
     mkdirSync7(directory, { recursive: true, mode: 448 });
     const directoryStat = lstatSync7(directory);
     if (directoryStat.isSymbolicLink() || !directoryStat.isDirectory())
       throw new Error("Project fence directory is unsafe");
-    const file = join11(directory, `${createHash12("sha256").update(id).digest("hex")}.db`);
+    const file = join11(directory, `${createHash13("sha256").update(id2).digest("hex")}.db`);
     const context2 = projectFenceTransaction.getStore();
-    const leaseKey = join11(realpathSync4(directory), `${createHash12("sha256").update(id).digest("hex")}.db`);
+    const leaseKey = join11(realpathSync4(directory), `${createHash13("sha256").update(id2).digest("hex")}.db`);
     if (context2?.active && context2.leases.has(leaseKey))
       return synchronousProjectFenceResult(operation());
     const fileStat = lstatSync7(file, { throwIfNoEntry: false });
@@ -4842,14 +4887,14 @@ var CraftStore = class {
           throw new Error("Project write fence is busy; retry", { cause: error });
         throw error;
       }
-      this.#projectFenceHeld.add(id);
+      this.#projectFenceHeld.add(id2);
       if (context2?.active) {
         retained = true;
         context2.leases.set(leaseKey, () => {
           try {
             database.exec("ROLLBACK");
           } finally {
-            this.#projectFenceHeld.delete(id);
+            this.#projectFenceHeld.delete(id2);
             database.close();
           }
         });
@@ -4863,15 +4908,15 @@ var CraftStore = class {
         database.exec("ROLLBACK");
         throw error;
       } finally {
-        this.#projectFenceHeld.delete(id);
+        this.#projectFenceHeld.delete(id2);
       }
     } finally {
       if (!retained)
         database.close();
     }
   }
-  findScopeAliasAuthority(id) {
-    return this.#projectAliasSource ? this.#projectAliasSource.find("scope_alias", id, void 0, false) : this.find("scope_alias", id, void 0, false);
+  findScopeAliasAuthority(id2) {
+    return this.#projectAliasSource ? this.#projectAliasSource.find("scope_alias", id2, void 0, false) : this.find("scope_alias", id2, void 0, false);
   }
   async open(options = {}) {
     if (this.#database)
@@ -5006,9 +5051,9 @@ var CraftStore = class {
   }) {
     const groups = /* @__PURE__ */ new Map();
     for (const row of rows) {
-      const kind = String(row.kind), id = String(row.id);
+      const kind = String(row.kind), id2 = String(row.id);
       const payload2 = JSON.parse(String(row.payload_json));
-      const scope = this.memoryScope(kind, { ...payload2, id }, domain !== "experience");
+      const scope = this.memoryScope(kind, { ...payload2, id: id2 }, domain !== "experience");
       const key = `${scope.kind}:${scope.id}`;
       const group = groups.get(key) ?? { scope, rows: [] };
       group.rows.push(row);
@@ -5064,7 +5109,7 @@ var CraftStore = class {
       ...snapshots.length ? { content_snapshots: snapshots } : {}
     })}
 `;
-    const digest2 = createHash12("sha256").update(content).digest("hex");
+    const digest2 = createHash13("sha256").update(content).digest("hex");
     const target = join11(backupsDir, `legacy-partition-${digest2}.json`);
     if (existsSync10(target)) {
       const targetStat = lstatSync7(target);
@@ -5148,8 +5193,8 @@ var CraftStore = class {
         updated_at: String(row.updated_at)
       });
     }
-    for (const [path10, domain] of entries) {
-      const index = new DatabaseSync4(path10);
+    for (const [path11, domain] of entries) {
+      const index = new DatabaseSync4(path11);
       try {
         index.exec(`PRAGMA busy_timeout=${sqliteBusyTimeoutMs()};`);
         await ensureJournalModeWithRetry(index, "index");
@@ -5288,8 +5333,8 @@ var CraftStore = class {
     this.#readSnapshotDepth -= 1;
     return result;
   }
-  readTraceMigrationBackup(path10) {
-    const fd = openSync4(path10, constants4.O_RDONLY | constants4.O_NOFOLLOW);
+  readTraceMigrationBackup(path11) {
+    const fd = openSync4(path11, constants4.O_RDONLY | constants4.O_NOFOLLOW);
     try {
       if (!fstatSync4(fd).isFile())
         throw new Error("Trace migration backup must be a regular file");
@@ -5302,7 +5347,7 @@ var CraftStore = class {
   projectTraceSourceDigest(traceId) {
     if (this.legacyTrace(traceId) || this.traceShards.find("trace_archive", traceId) || !this.traceShards.find("trace", traceId))
       return null;
-    return `sha256:${createHash12("sha256").update(JSON.stringify({ snapshot: this.traceShards.exportTrace(traceId), cold_refs: this.traceShards.traceColdReferences(traceId) })).digest("hex")}`;
+    return `sha256:${createHash13("sha256").update(JSON.stringify({ snapshot: this.traceShards.exportTrace(traceId), cold_refs: this.traceShards.traceColdReferences(traceId) })).digest("hex")}`;
   }
   projectTraceMigrationReceipt(traceId) {
     if (!this.database.prepare("SELECT 1 FROM sqlite_master WHERE name='trace_project_migrations'").get())
@@ -5340,7 +5385,7 @@ var CraftStore = class {
         if (!receipt || receipt.project_id !== projectId || receipt.root !== roots[0] || receipt.digest !== expectedDigest || !this.traceStore(traceId).find("trace", traceId) || !existsSync10(receipt.backup_path))
           throw new Error("Trace migration requires reconciliation");
         const backupBytes = this.readTraceMigrationBackup(receipt.backup_path);
-        if (`sha256:${createHash12("sha256").update(backupBytes).digest("hex")}` !== expectedDigest)
+        if (`sha256:${createHash13("sha256").update(backupBytes).digest("hex")}` !== expectedDigest)
           throw new Error("Trace migration backup requires reconciliation");
         const backup2 = JSON.parse(backupBytes.toString("utf8"));
         if (!Array.isArray(backup2.cold_refs) || !backup2.snapshot || !Array.isArray(backup2.snapshot.records) || !Array.isArray(backup2.snapshot.events))
@@ -5362,18 +5407,18 @@ var CraftStore = class {
         throw new Error("Trace source requires reconciliation");
       const snapshot = this.traceShards.exportTrace(traceId), coldRefs = this.traceShards.traceColdReferences(traceId);
       const contents = JSON.stringify({ snapshot, cold_refs: coldRefs });
-      if (`sha256:${createHash12("sha256").update(contents).digest("hex")}` !== expectedDigest)
+      if (`sha256:${createHash13("sha256").update(contents).digest("hex")}` !== expectedDigest)
         throw new Error("Trace source changed; preview again");
       const storage = join11(this.paths.root, "project", projectTracePartition(traceIdentity.canonicalId));
       const directory = join11(storage, "trace", "migration-backups");
-      for (const path10 of [join11(this.paths.root, "project"), storage, join11(storage, "trace"), directory]) {
+      for (const path11 of [join11(this.paths.root, "project"), storage, join11(storage, "trace"), directory]) {
         try {
-          mkdirSync7(path10, { mode: 448 });
+          mkdirSync7(path11, { mode: 448 });
         } catch (error) {
           if (error.code !== "EEXIST")
             throw error;
         }
-        const info = lstatSync7(path10);
+        const info = lstatSync7(path11);
         if (info.isSymbolicLink() || !info.isDirectory())
           throw new Error("Trace migration backup directory is unsafe");
       }
@@ -5460,8 +5505,8 @@ var CraftStore = class {
   }
   assertProjectLifecycle(projectId) {
     const bareId = projectId.startsWith("project:") ? projectId.slice(8) : projectId;
-    for (const id of /* @__PURE__ */ new Set([projectId, bareId, `project:${bareId}`])) {
-      const lifecycle = this.find("project_lifecycle", id, void 0, false);
+    for (const id2 of /* @__PURE__ */ new Set([projectId, bareId, `project:${bareId}`])) {
+      const lifecycle = this.find("project_lifecycle", id2, void 0, false);
       if (lifecycle && lifecycle.status !== "available")
         throw new Error("PROJECT_LIFECYCLE_BLOCKED: project requires lifecycle review");
     }
@@ -5485,14 +5530,14 @@ var CraftStore = class {
     let shard = this.#projectTraceShards.get(canonicalId);
     if (!shard) {
       const projectDirectory = join11(this.paths.root, "project"), storage = join11(projectDirectory, canonicalPartition);
-      for (const path10 of [projectDirectory, storage]) {
+      for (const path11 of [projectDirectory, storage]) {
         try {
-          mkdirSync7(path10, { mode: 448 });
+          mkdirSync7(path11, { mode: 448 });
         } catch (error) {
           if (error.code !== "EEXIST")
             throw error;
         }
-        const info = lstatSync7(path10);
+        const info = lstatSync7(path11);
         if (info.isSymbolicLink() || !info.isDirectory())
           throw new Error("Project Trace directory is unsafe");
       }
@@ -5547,17 +5592,17 @@ var CraftStore = class {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const projectIds = group2.map((owner) => owner.project_id);
-        for (const id of projectIds) {
+        for (const id2 of projectIds) {
           const identity = {};
           try {
-            this.projectRoots(id, identity);
+            this.projectRoots(id2, identity);
           } catch {
           }
-          const canonical = identity.canonicalId ?? id;
+          const canonical = identity.canonicalId ?? id2;
           omittedIds.add(canonical.startsWith("project:") ? canonical.slice(8) : canonical);
         }
         const reason = /PROJECT_LIFECYCLE_BLOCKED/u.test(message) ? "lifecycle_blocked" : /PROJECT_SCOPE_CONFLICT|legacy identity is ambiguous|legacy alias digest is invalid|legacy partition requires reconciliation/u.test(message) ? "identity_conflict" : /owner is unavailable or ambiguous|storage root is unavailable or ambiguous/u.test(message) ? "unavailable_or_ambiguous" : "partition_read_failed";
-        omitted.push({ project_ids: projectIds, reason, error_fingerprint: `sha256:${createHash12("sha256").update(`${error instanceof Error ? error.name : "NonErrorThrow"}:${message}`).digest("hex")}` });
+        omitted.push({ project_ids: projectIds, reason, error_fingerprint: `sha256:${createHash13("sha256").update(`${error instanceof Error ? error.name : "NonErrorThrow"}:${message}`).digest("hex")}` });
       }
     };
     let group = [], rootCursor = null, projectCursor = "";
@@ -5582,44 +5627,44 @@ var CraftStore = class {
       scanGroup(group);
     return { values, omitted, omittedCount: omittedIds.size };
   }
-  indexProjectTraceChild(kind, id, payload2) {
+  indexProjectTraceChild(kind, id2, payload2) {
     if (!["trace_event", "trace_feedback", "telemetry_event"].includes(kind) || typeof payload2.trace_id !== "string")
       return;
     if (this.traceStore(payload2.trace_id) === this.traceShards)
       return;
     this.database.exec("CREATE TABLE IF NOT EXISTS trace_project_children(kind TEXT NOT NULL,id TEXT NOT NULL,trace_id TEXT NOT NULL,PRIMARY KEY(kind,id))");
-    const readOwner = () => this.database.prepare("SELECT trace_id FROM trace_project_children WHERE kind=? AND id=?").get(kind, id);
+    const readOwner = () => this.database.prepare("SELECT trace_id FROM trace_project_children WHERE kind=? AND id=?").get(kind, id2);
     const previous = readOwner();
     if (previous && previous.trace_id !== payload2.trace_id) {
       const priorStore = this.traceStore(previous.trace_id);
-      const exists = priorStore.transaction(previous.trace_id, () => Boolean(priorStore.find(kind, id, void 0, previous.trace_id)));
+      const exists = priorStore.transaction(previous.trace_id, () => Boolean(priorStore.find(kind, id2, void 0, previous.trace_id)));
       if (exists)
         throw new Error("Trace child id is already bound to another Trace");
-      this.database.prepare("DELETE FROM trace_project_children WHERE kind=? AND id=? AND trace_id=?").run(kind, id, previous.trace_id);
+      this.database.prepare("DELETE FROM trace_project_children WHERE kind=? AND id=? AND trace_id=?").run(kind, id2, previous.trace_id);
     }
-    this.database.prepare("INSERT OR IGNORE INTO trace_project_children(kind,id,trace_id) VALUES(?,?,?)").run(kind, id, payload2.trace_id);
+    this.database.prepare("INSERT OR IGNORE INTO trace_project_children(kind,id,trace_id) VALUES(?,?,?)").run(kind, id2, payload2.trace_id);
     if (readOwner()?.trace_id !== payload2.trace_id)
       throw new Error("Trace child id is already bound to another Trace");
   }
-  findProjectTraceRecord(kind, id, version2, metadata = false) {
+  findProjectTraceRecord(kind, id2, version2, metadata = false) {
     if (kind === "trace" || kind === "trace_archive") {
-      const shard = this.traceStore(id);
-      return shard === this.traceShards ? null : metadata ? shard.findMetadata(kind, id, version2) : shard.find(kind, id, version2);
+      const shard = this.traceStore(id2);
+      return shard === this.traceShards ? null : metadata ? shard.findMetadata(kind, id2, version2) : shard.find(kind, id2, version2);
     }
     if (!this.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='trace_project_owners'").get())
       return null;
     if (this.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='trace_project_children'").get()) {
-      const index = this.database.prepare("SELECT trace_id FROM trace_project_children WHERE kind=? AND id=?").get(kind, id);
+      const index = this.database.prepare("SELECT trace_id FROM trace_project_children WHERE kind=? AND id=?").get(kind, id2);
       if (index) {
         const shard = this.traceStore(index.trace_id);
-        const record2 = metadata ? shard.findMetadata(kind, id, version2) : shard.find(kind, id, version2, index.trace_id);
+        const record2 = metadata ? shard.findMetadata(kind, id2, version2) : shard.find(kind, id2, version2, index.trace_id);
         if (record2 && record2.trace_id === index.trace_id)
           return record2;
       }
     }
     let result = null;
     for (const shard of this.projectTraceStores()) {
-      const value = metadata ? shard.findMetadata(kind, id, version2) : shard.find(kind, id, version2);
+      const value = metadata ? shard.findMetadata(kind, id2, version2) : shard.find(kind, id2, version2);
       if (value && result)
         throw new Error("Trace child id is ambiguous across project owners");
       if (value)
@@ -5651,21 +5696,21 @@ var CraftStore = class {
   legacyTrace(traceId) {
     return this.database.prepare("SELECT 1 FROM records WHERE kind='trace' AND id=? LIMIT 1").get(traceId) !== void 0;
   }
-  traceWriteIsLegacy(kind, id, payload2) {
-    if (this.database.prepare("SELECT 1 FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id))
+  traceWriteIsLegacy(kind, id2, payload2) {
+    if (this.database.prepare("SELECT 1 FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id2))
       return true;
-    const traceId = kind === "trace" || kind === "trace_archive" ? id : payload2.trace_id;
+    const traceId = kind === "trace" || kind === "trace_archive" ? id2 : payload2.trace_id;
     return typeof traceId === "string" && this.legacyTrace(traceId);
   }
   /** Recheck a legacy Trace route while holding the primary writer before a direct record write. */
-  writeTraceRecord(kind, id, payload2, writeLegacy, writeShard) {
-    const traceId = kind === "trace" || kind === "trace_archive" ? id : String(payload2.trace_id ?? "");
-    return this.withTraceProjectFence(traceId, () => this.writeTraceRecordFenced(kind, id, payload2, writeLegacy, writeShard));
+  writeTraceRecord(kind, id2, payload2, writeLegacy, writeShard) {
+    const traceId = kind === "trace" || kind === "trace_archive" ? id2 : String(payload2.trace_id ?? "");
+    return this.withTraceProjectFence(traceId, () => this.writeTraceRecordFenced(kind, id2, payload2, writeLegacy, writeShard));
   }
-  writeTraceRecordFenced(kind, id, payload2, writeLegacy, writeShard) {
-    if (!this.traceWriteIsLegacy(kind, id, payload2))
+  writeTraceRecordFenced(kind, id2, payload2, writeLegacy, writeShard) {
+    if (!this.traceWriteIsLegacy(kind, id2, payload2))
       return writeShard();
-    const routed = this.transaction((database) => this.traceWriteIsLegacy(kind, id, payload2) ? { legacy: true, value: writeLegacy(database) } : { legacy: false });
+    const routed = this.transaction((database) => this.traceWriteIsLegacy(kind, id2, payload2) ? { legacy: true, value: writeLegacy(database) } : { legacy: false });
     return routed.legacy ? routed.value : writeShard();
   }
   cleanupMemoryRows(rows) {
@@ -5727,7 +5772,7 @@ var CraftStore = class {
     }
     if (requestedHost)
       return sessionStorageScopeId(requestedHost, sessionId);
-    const digest2 = createHash12("sha256").update(sessionId).digest("hex");
+    const digest2 = createHash13("sha256").update(sessionId).digest("hex");
     const bindings = this.list("session_storage_identity", 1e4, (item) => item.session_digest === digest2 && item.session_id === sessionId, false);
     const scopeIds = [...new Set(bindings.map((item) => String(item.scope_id ?? "")).filter(Boolean))];
     if (scopeIds.length > 1)
@@ -5744,7 +5789,7 @@ var CraftStore = class {
       this.assertOwnerWritable();
     const parsed2 = parseSessionStorageScopeId(sessionId);
     if (parsed2) {
-      const identityId = `session_storage_${createHash12("sha256").update(sessionId).digest("hex")}`;
+      const identityId = `session_storage_${createHash13("sha256").update(sessionId).digest("hex")}`;
       const binding = this.find("session_storage_identity", identityId);
       if (binding && (binding.scope_id !== sessionId || binding.host !== parsed2.host || binding.session_digest !== parsed2.digest))
         throw new Error("Session storage Host identity conflicts with its scope ID");
@@ -5757,7 +5802,7 @@ var CraftStore = class {
       return create ? ensureSessionStorageDirectoryForScopeId(this.paths, scopeId) : sessionStorageDirectoryForScopeId(this.paths, scopeId);
     }
     sessionStorageDirectory(this.paths, "craft-mcp", sessionId);
-    const digest2 = createHash12("sha256").update(sessionId).digest("hex");
+    const digest2 = createHash13("sha256").update(sessionId).digest("hex");
     const bindings = this.list("session_storage_identity", 1e4, (item) => item.session_digest === digest2 && item.session_id === sessionId, false);
     const hosts = [...new Set(bindings.map((item) => String(item.host)))];
     if (hosts.length > 1)
@@ -5821,7 +5866,7 @@ var CraftStore = class {
     return file;
   }
   learningAuthorityId(scopeId) {
-    return createHash12("sha256").update(scopeId).digest("hex");
+    return createHash13("sha256").update(scopeId).digest("hex");
   }
   prepareLearningEnrollmentAuthority(scopeId) {
     this.assertOwnerWritable();
@@ -5850,8 +5895,8 @@ var CraftStore = class {
     }
   }
   initializeLearningEnrollmentAuthority(scopeId) {
-    const id = this.learningAuthorityId(scopeId);
-    const existing = this.find("interaction_authority_registration", id, void 0, false);
+    const id2 = this.learningAuthorityId(scopeId);
+    const existing = this.find("interaction_authority_registration", id2, void 0, false);
     if (existing) {
       if (!this.learningEnrollmentAuthority(scopeId))
         this.recoverBootstrapLearningAuthority(scopeId);
@@ -5873,7 +5918,7 @@ var CraftStore = class {
       db.exec("BEGIN IMMEDIATE");
       db.prepare("INSERT INTO authority(id,registration,revision,generation,pending,phase) VALUES(1,?,?,?,1,'bootstrap') ON CONFLICT(id) DO UPDATE SET registration=excluded.registration,revision=excluded.revision,generation=excluded.generation,pending=1,phase='bootstrap'").run(token, randomUUID6(), randomUUID6());
       db.exec("COMMIT");
-      this.create("interaction_authority_registration", id, { scope: { kind: "project", id: scopeId }, token, root: roots[0] });
+      this.create("interaction_authority_registration", id2, { scope: { kind: "project", id: scopeId }, token, root: roots[0] });
       db.exec("BEGIN IMMEDIATE");
       if (Number(db.prepare("UPDATE authority SET pending=0,phase='stable' WHERE id=1 AND registration=? AND pending=1 AND phase='bootstrap'").run(token).changes) !== 1)
         throw new Error("Interaction authority changed");
@@ -6119,11 +6164,11 @@ var CraftStore = class {
       }
     }, protectedEntries.length > 1);
   }
-  protectedLearningMutation(kind, id, payload2, operation, preflight = () => {
+  protectedLearningMutation(kind, id2, payload2, operation, preflight = () => {
   }, forceInvalidate = false) {
     if (this.#learningMutationDepth)
       return operation();
-    const scope = kind === "project_identity" ? payload2.canonical_scope : payload2.scope, current = this.find(kind, id, void 0, false);
+    const scope = kind === "project_identity" ? payload2.canonical_scope : payload2.scope, current = this.find(kind, id2, void 0, false);
     const oldScope = kind === "project_identity" ? current?.canonical_scope : current?.scope;
     const registered = (candidate) => candidate?.kind === "project" && typeof candidate.id === "string" && Boolean(this.find("interaction_authority_registration", this.learningAuthorityId(candidate.id), void 0, false));
     const isProtected = registered(scope) || registered(oldScope);
@@ -6190,75 +6235,75 @@ var CraftStore = class {
       }
     }
   }
-  assertOwnerScope(kind, id, payload2) {
+  assertOwnerScope(kind, id2, payload2) {
     if (!this.#ownerRecords)
       return;
-    const current = this.find(kind, id, void 0, false);
-    if (current && JSON.stringify(this.memoryScope(kind, { ...current, id }, true, true)) !== JSON.stringify(this.memoryScope(kind, { ...payload2, id }, true, true)))
+    const current = this.find(kind, id2, void 0, false);
+    if (current && JSON.stringify(this.memoryScope(kind, { ...current, id: id2 }, true, true)) !== JSON.stringify(this.memoryScope(kind, { ...payload2, id: id2 }, true, true)))
       throw new Error("Record cannot change storage scope");
   }
-  save(kind, id, payload2, version2) {
+  save(kind, id2, payload2, version2) {
     this.assertLearningPathRepair(kind, payload2);
     this.assertOwnerWritable();
     this.assertLifecycleAuthority(kind);
     if (["context_learning_enrollment", "scope_alias", "project_identity"].includes(kind) && !this.#learningMutationDepth)
-      return this.protectedLearningMutation(kind, id, payload2, () => this.save(kind, id, payload2, version2), () => {
-        if (version2 !== void 0 && this.find(kind, id, version2, false))
-          throw new Error(`${kind} version already exists: ${id}`);
+      return this.protectedLearningMutation(kind, id2, payload2, () => this.save(kind, id2, payload2, version2), () => {
+        if (version2 !== void 0 && this.find(kind, id2, version2, false))
+          throw new Error(`${kind} version already exists: ${id2}`);
       });
-    this.assertPartitionDomain(kind, id, payload2);
-    const existingPointer = this.partitionPointer(kind, id);
-    this.assertOwnerScope(kind, id, payload2);
-    if (this.memoryScope(kind, { ...payload2, id }, true, Boolean(existingPointer)) && (!this.#ownerRecords || INTERACTION_CANDIDATE_KINDS.has(kind) || ["experience", "notes"].includes(String(this.partitionDomain(kind, { ...payload2, id }))))) {
+    this.assertPartitionDomain(kind, id2, payload2);
+    const existingPointer = this.partitionPointer(kind, id2);
+    this.assertOwnerScope(kind, id2, payload2);
+    if (this.memoryScope(kind, { ...payload2, id: id2 }, true, Boolean(existingPointer)) && (!this.#ownerRecords || INTERACTION_CANDIDATE_KINDS.has(kind) || ["experience", "notes"].includes(String(this.partitionDomain(kind, { ...payload2, id: id2 }))))) {
       if (kind === "evolution_cycle" && existingPointer?.domain === "evolution")
-        return this.saveEvolutionPartition(id, payload2, version2);
-      return this.writeMemory(kind, id, payload2, "save", void 0, version2);
+        return this.saveEvolutionPartition(id2, payload2, version2);
+      return this.writeMemory(kind, id2, payload2, "save", void 0, version2);
     }
     if (TRACE_SHARDED_KINDS.has(kind))
-      return this.writeTraceRecord(kind, id, payload2, (database) => {
-        this.assertPartitionDomain(kind, id, payload2);
-        return this.insert(database, { kind, id, payload: payload2, version: version2 });
-      }, () => this.traceStore(kind === "trace" || kind === "trace_archive" ? id : String(payload2.trace_id)).save(kind, id, payload2, version2));
-    if (CODEBASE_GRAPH_KINDS.has(kind) && this.codebaseShards.raw(kind, id) && !this.database.prepare("SELECT 1 FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id))
-      return this.codebaseShards.save(kind, id, payload2, version2);
+      return this.writeTraceRecord(kind, id2, payload2, (database) => {
+        this.assertPartitionDomain(kind, id2, payload2);
+        return this.insert(database, { kind, id: id2, payload: payload2, version: version2 });
+      }, () => this.traceStore(kind === "trace" || kind === "trace_archive" ? id2 : String(payload2.trace_id)).save(kind, id2, payload2, version2));
+    if (CODEBASE_GRAPH_KINDS.has(kind) && this.codebaseShards.raw(kind, id2) && !this.database.prepare("SELECT 1 FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id2))
+      return this.codebaseShards.save(kind, id2, payload2, version2);
     return this.transaction((database) => {
-      this.assertPartitionDomain(kind, id, payload2);
-      return this.insert(database, { kind, id, payload: payload2, version: version2 });
+      this.assertPartitionDomain(kind, id2, payload2);
+      return this.insert(database, { kind, id: id2, payload: payload2, version: version2 });
     });
   }
-  create(kind, id, payload2) {
+  create(kind, id2, payload2) {
     this.assertLearningPathRepair(kind, payload2);
     this.assertOwnerWritable();
     this.assertLifecycleAuthority(kind);
     if (["context_learning_enrollment", "scope_alias", "project_identity"].includes(kind) && !this.#learningMutationDepth)
-      return this.protectedLearningMutation(kind, id, payload2, () => this.create(kind, id, payload2), () => {
-        if (this.find(kind, id, void 0, false))
-          throw new Error(`${kind} already exists: ${id}`);
+      return this.protectedLearningMutation(kind, id2, payload2, () => this.create(kind, id2, payload2), () => {
+        if (this.find(kind, id2, void 0, false))
+          throw new Error(`${kind} already exists: ${id2}`);
       });
-    if (this.memoryScope(kind, { ...payload2, id }) && (!this.#ownerRecords || INTERACTION_CANDIDATE_KINDS.has(kind) || ["experience", "notes"].includes(String(this.partitionDomain(kind, { ...payload2, id })))))
-      return this.writeMemory(kind, id, payload2, "create");
+    if (this.memoryScope(kind, { ...payload2, id: id2 }) && (!this.#ownerRecords || INTERACTION_CANDIDATE_KINDS.has(kind) || ["experience", "notes"].includes(String(this.partitionDomain(kind, { ...payload2, id: id2 })))))
+      return this.writeMemory(kind, id2, payload2, "create");
     if (TRACE_SHARDED_KINDS.has(kind))
-      return this.writeTraceRecord(kind, id, payload2, (database) => {
-        const existing = database.prepare("SELECT 1 present FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id);
+      return this.writeTraceRecord(kind, id2, payload2, (database) => {
+        const existing = database.prepare("SELECT 1 present FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id2);
         if (existing)
-          throw new Error(`${kind} already exists: ${id}`);
-        return this.insert(database, { kind, id, payload: payload2, version: 1 });
+          throw new Error(`${kind} already exists: ${id2}`);
+        return this.insert(database, { kind, id: id2, payload: payload2, version: 1 });
       }, () => {
-        const traceId = kind === "trace" || kind === "trace_archive" ? id : String(payload2.trace_id);
+        const traceId = kind === "trace" || kind === "trace_archive" ? id2 : String(payload2.trace_id);
         const shard = this.traceStore(traceId);
         return shard.transaction(traceId, () => {
-          const result = shard.create(kind, id, payload2);
-          this.indexProjectTraceChild(kind, id, payload2);
+          const result = shard.create(kind, id2, payload2);
+          this.indexProjectTraceChild(kind, id2, payload2);
           return result;
         });
       });
-    if (CODEBASE_GRAPH_KINDS.has(kind) && this.codebaseShards.raw(kind, id))
-      throw new Error(`${kind} already exists: ${id}`);
+    if (CODEBASE_GRAPH_KINDS.has(kind) && this.codebaseShards.raw(kind, id2))
+      throw new Error(`${kind} already exists: ${id2}`);
     return this.transaction((database) => {
-      const existing = database.prepare("SELECT 1 present FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id);
+      const existing = database.prepare("SELECT 1 present FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id2);
       if (existing)
-        throw new Error(`${kind} already exists: ${id}`);
-      return this.insert(database, { kind, id, payload: payload2, version: 1 });
+        throw new Error(`${kind} already exists: ${id2}`);
+      return this.insert(database, { kind, id: id2, payload: payload2, version: 1 });
     });
   }
   /** Create an immutable set atomically with one transaction/savepoint and bounded duplicate checks. */
@@ -6324,74 +6369,74 @@ var CraftStore = class {
     if (!entries.some((entry) => TRACE_SHARDED_KINDS.has(entry.kind)))
       return null;
     const ids = entries.map((entry) => TRACE_SHARDED_KINDS.has(entry.kind) ? entry.kind === "trace" || entry.kind === "trace_archive" ? entry.id : entry.payload.trace_id : null);
-    if (ids.some((id) => typeof id !== "string" || !id) || new Set(ids).size !== 1)
+    if (ids.some((id2) => typeof id2 !== "string" || !id2) || new Set(ids).size !== 1)
       throw new Error("Trace batch must contain one Trace and no unrelated records");
     return ids[0];
   }
-  updateIfVersion(kind, id, expectedVersion, payload2) {
+  updateIfVersion(kind, id2, expectedVersion, payload2) {
     this.assertLearningPathRepair(kind, payload2);
     this.assertOwnerWritable();
     this.assertLifecycleAuthority(kind);
     if (["context_learning_enrollment", "scope_alias", "project_identity"].includes(kind) && !this.#learningMutationDepth)
-      return this.protectedLearningMutation(kind, id, payload2, () => this.updateIfVersion(kind, id, expectedVersion, payload2), () => {
-        if (Number(this.find(kind, id, void 0, false)?.version ?? 0) !== expectedVersion)
-          throw new Error(`Concurrent update detected for ${kind}: ${id}`);
+      return this.protectedLearningMutation(kind, id2, payload2, () => this.updateIfVersion(kind, id2, expectedVersion, payload2), () => {
+        if (Number(this.find(kind, id2, void 0, false)?.version ?? 0) !== expectedVersion)
+          throw new Error(`Concurrent update detected for ${kind}: ${id2}`);
       });
-    this.assertPartitionDomain(kind, id, payload2);
-    this.assertOwnerScope(kind, id, payload2);
-    if (this.memoryScope(kind, { ...payload2, id }) && (!this.#ownerRecords || INTERACTION_CANDIDATE_KINDS.has(kind) || ["experience", "notes"].includes(String(this.partitionDomain(kind, { ...payload2, id })))))
-      return this.writeMemory(kind, id, payload2, "save", expectedVersion);
+    this.assertPartitionDomain(kind, id2, payload2);
+    this.assertOwnerScope(kind, id2, payload2);
+    if (this.memoryScope(kind, { ...payload2, id: id2 }) && (!this.#ownerRecords || INTERACTION_CANDIDATE_KINDS.has(kind) || ["experience", "notes"].includes(String(this.partitionDomain(kind, { ...payload2, id: id2 })))))
+      return this.writeMemory(kind, id2, payload2, "save", expectedVersion);
     if (TRACE_SHARDED_KINDS.has(kind)) {
-      const traceId = kind === "trace" || kind === "trace_archive" ? id : String(payload2.trace_id ?? "");
-      return this.writeTraceRecord(kind, id, payload2, (database) => {
-        this.assertPartitionDomain(kind, id, payload2);
-        const current = Number(database.prepare("SELECT COALESCE(MAX(version),0) AS version FROM records WHERE kind=? AND id=?").get(kind, id).version);
+      const traceId = kind === "trace" || kind === "trace_archive" ? id2 : String(payload2.trace_id ?? "");
+      return this.writeTraceRecord(kind, id2, payload2, (database) => {
+        this.assertPartitionDomain(kind, id2, payload2);
+        const current = Number(database.prepare("SELECT COALESCE(MAX(version),0) AS version FROM records WHERE kind=? AND id=?").get(kind, id2).version);
         if (current !== expectedVersion)
-          throw new Error(`Concurrent update detected for ${kind}: ${id}`);
-        return this.insert(database, { kind, id, payload: payload2, version: current + 1 });
+          throw new Error(`Concurrent update detected for ${kind}: ${id2}`);
+        return this.insert(database, { kind, id: id2, payload: payload2, version: current + 1 });
       }, () => this.traceStore(traceId).transaction(traceId, () => {
-        const current = this.traceStore(traceId).find(kind, id, void 0, traceId);
+        const current = this.traceStore(traceId).find(kind, id2, void 0, traceId);
         if (Number(current?.version ?? 0) !== expectedVersion)
-          throw new Error(`Concurrent update detected for ${kind}: ${id}`);
-        return this.traceStore(traceId).save(kind, id, payload2, expectedVersion + 1);
+          throw new Error(`Concurrent update detected for ${kind}: ${id2}`);
+        return this.traceStore(traceId).save(kind, id2, payload2, expectedVersion + 1);
       }));
     }
-    if (CODEBASE_GRAPH_KINDS.has(kind) && !this.database.prepare("SELECT 1 FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id)) {
-      const current = this.codebaseShards.raw(kind, id);
+    if (CODEBASE_GRAPH_KINDS.has(kind) && !this.database.prepare("SELECT 1 FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id2)) {
+      const current = this.codebaseShards.raw(kind, id2);
       if (current) {
         if (current.version !== expectedVersion)
-          throw new Error(`Concurrent update detected for ${kind}: ${id}`);
-        return this.codebaseShards.save(kind, id, payload2, expectedVersion + 1);
+          throw new Error(`Concurrent update detected for ${kind}: ${id2}`);
+        return this.codebaseShards.save(kind, id2, payload2, expectedVersion + 1);
       }
     }
     return this.transaction((database) => {
-      this.assertPartitionDomain(kind, id, payload2);
-      const current = Number(database.prepare("SELECT COALESCE(MAX(version),0) AS version FROM records WHERE kind=? AND id=?").get(kind, id).version);
+      this.assertPartitionDomain(kind, id2, payload2);
+      const current = Number(database.prepare("SELECT COALESCE(MAX(version),0) AS version FROM records WHERE kind=? AND id=?").get(kind, id2).version);
       if (current !== expectedVersion)
-        throw new Error(`Concurrent update detected for ${kind}: ${id}`);
-      return this.insert(database, { kind, id, payload: payload2, version: current + 1 });
+        throw new Error(`Concurrent update detected for ${kind}: ${id2}`);
+      return this.insert(database, { kind, id: id2, payload: payload2, version: current + 1 });
     });
   }
   insert(database, entry) {
-    const { kind, id, version: version2 } = entry;
+    const { kind, id: id2, version: version2 } = entry;
     const payload2 = payloadOnly2(entry.payload);
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const next = version2 ?? Number(database.prepare("SELECT COALESCE(MAX(version),0)+1 AS version FROM records WHERE kind=? AND id=?").get(kind, id).version);
-    const stored = this.#recordFiles?.write(kind, id, next, payload2, now, now) ?? payload2;
+    const next = version2 ?? Number(database.prepare("SELECT COALESCE(MAX(version),0)+1 AS version FROM records WHERE kind=? AND id=?").get(kind, id2).version);
+    const stored = this.#recordFiles?.write(kind, id2, next, payload2, now, now) ?? payload2;
     database.prepare(`INSERT INTO records(
-        kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)`).run(kind, id, next, JSON.stringify(stored), now, now);
-    return { ...payload2, id, version: next, created_at: now, updated_at: now };
+        kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)`).run(kind, id2, next, JSON.stringify(stored), now, now);
+    return { ...payload2, id: id2, version: next, created_at: now, updated_at: now };
   }
   /** Advance a project Evolution Cycle and append its event in one project-local transaction. */
-  advanceEvolutionCycle(id, expectedVersion, payload2, eventType, eventPayload) {
+  advanceEvolutionCycle(id2, expectedVersion, payload2, eventType, eventPayload) {
     this.assertOwnerWritable();
-    const pointer = this.partitionPointer("evolution_cycle", id);
+    const pointer = this.partitionPointer("evolution_cycle", id2);
     if (!this.#ownerRecords && pointer?.domain !== "evolution")
       throw new Error("Evolution Cycle project partition is unavailable");
     const database = this.#ownerRecords ? this.database : this.memoryDatabase(pointer.scope, "evolution").database;
-    const stream = `evolution:${id}`;
+    const stream = `evolution:${id2}`;
     return this.transactionOn(database, () => {
-      const priorRow = database.prepare("SELECT * FROM records WHERE kind='evolution_cycle' AND id=? ORDER BY version DESC LIMIT 1").get(id);
+      const priorRow = database.prepare("SELECT * FROM records WHERE kind='evolution_cycle' AND id=? ORDER BY version DESC LIMIT 1").get(id2);
       if (!priorRow)
         throw new Error("Evolution Cycle partition record is unavailable");
       const current = this.record(priorRow, false);
@@ -6408,29 +6453,29 @@ var CraftStore = class {
       if (Number(current.version) !== expectedVersion)
         throw new Error("Evolution Cycle version conflict; reread before advancing");
       const sequence = Number(database.prepare("SELECT COALESCE(MAX(sequence),0)+1 AS sequence FROM events WHERE stream=?").get(stream).sequence);
-      if (eventPayload.cycle_id !== id || Number(eventPayload.sequence) !== sequence)
+      if (eventPayload.cycle_id !== id2 || Number(eventPayload.sequence) !== sequence)
         throw new Error("Evolution Cycle event sequence is stale");
-      const saved = this.insert(database, { kind: "evolution_cycle", id, payload: payload2, version: expectedVersion + 1 });
+      const saved = this.insert(database, { kind: "evolution_cycle", id: id2, payload: payload2, version: expectedVersion + 1 });
       const created_at = (/* @__PURE__ */ new Date()).toISOString();
       database.prepare("INSERT INTO events(stream,sequence,event_type,payload_json,created_at) VALUES(?,?,?,?,?)").run(stream, sequence, eventType, JSON.stringify(this.eventProjection(stream, sequence, eventType, eventPayload, created_at)), created_at);
       return { cycle: saved, event: eventPayload, idempotent: false };
     });
   }
-  saveEvolutionPartition(id, payload2, version2) {
-    const pointer = this.partitionPointer("evolution_cycle", id);
+  saveEvolutionPartition(id2, payload2, version2) {
+    const pointer = this.partitionPointer("evolution_cycle", id2);
     if (pointer?.domain !== "evolution")
       throw new Error("Evolution Cycle project partition is unavailable");
     const { database } = this.memoryDatabase(pointer.scope, "evolution");
-    const current = this.find("evolution_cycle", id, void 0, false);
+    const current = this.find("evolution_cycle", id2, void 0, false);
     const expectedVersion = Number.isSafeInteger(payload2.version) ? Number(payload2.version) : Number(current.version);
     return this.transactionOn(database, () => {
-      const latest = Number(database.prepare("SELECT COALESCE(MAX(version),0) AS version FROM records WHERE kind='evolution_cycle' AND id=?").get(id).version);
+      const latest = Number(database.prepare("SELECT COALESCE(MAX(version),0) AS version FROM records WHERE kind='evolution_cycle' AND id=?").get(id2).version);
       if (latest !== expectedVersion)
-        throw new Error(`Concurrent update detected for evolution_cycle: ${id}`);
+        throw new Error(`Concurrent update detected for evolution_cycle: ${id2}`);
       const nextVersion = version2 ?? latest + 1;
       if (nextVersion !== latest + 1)
         throw new Error("Evolution Cycle versions must be appended in order");
-      return this.insert(database, { kind: "evolution_cycle", id, payload: payload2, version: nextVersion });
+      return this.insert(database, { kind: "evolution_cycle", id: id2, payload: payload2, version: nextVersion });
     });
   }
   partitionDomain(kind, payload2) {
@@ -6468,8 +6513,8 @@ var CraftStore = class {
       return "knowledge";
     return null;
   }
-  assertPartitionDomain(kind, id, payload2) {
-    const pointer = this.partitionPointer(kind, id);
+  assertPartitionDomain(kind, id2, payload2) {
+    const pointer = this.partitionPointer(kind, id2);
     if (pointer && pointer.domain !== this.partitionDomain(kind, payload2))
       throw new Error("Record cannot change capability storage owner");
   }
@@ -6486,9 +6531,9 @@ var CraftStore = class {
     if (declared2 === void 0 && typeof payload2.project_id === "string")
       declared2 = { kind: "project", id: payload2.project_id };
     const refs = [];
-    const ref3 = (parentKind, id) => {
-      if (typeof id === "string" && id)
-        refs.push([parentKind, id]);
+    const ref3 = (parentKind, id2) => {
+      if (typeof id2 === "string" && id2)
+        refs.push([parentKind, id2]);
     };
     if (kind !== "knowledge_claim")
       ref3("knowledge_claim", payload2.claim_id);
@@ -6498,22 +6543,22 @@ var CraftStore = class {
       ref3("knowledge_document", payload2.document_id);
     if (kind.startsWith("wiki_candidate_"))
       ref3("wiki_skill_candidate", payload2.candidate_id);
-    for (const id of Array.isArray(payload2.case_ids) ? payload2.case_ids : [])
-      ref3("knowledge_evaluation_case", id);
-    for (const id of Array.isArray(payload2.expected_claim_ids) ? payload2.expected_claim_ids : [])
-      ref3("knowledge_claim", id);
+    for (const id2 of Array.isArray(payload2.case_ids) ? payload2.case_ids : [])
+      ref3("knowledge_evaluation_case", id2);
+    for (const id2 of Array.isArray(payload2.expected_claim_ids) ? payload2.expected_claim_ids : [])
+      ref3("knowledge_claim", id2);
     for (const item of Array.isArray(payload2.candidate_claim_refs) ? payload2.candidate_claim_refs : [])
       ref3("knowledge_claim", item.claim_id ?? item.id);
-    for (const id of Array.isArray(payload2.claim_ids) ? payload2.claim_ids : [])
-      ref3("knowledge_claim", id);
+    for (const id2 of Array.isArray(payload2.claim_ids) ? payload2.claim_ids : [])
+      ref3("knowledge_claim", id2);
     for (const item of Array.isArray(payload2.claim_refs) ? payload2.claim_refs : [])
       ref3("knowledge_claim", item.claim_id ?? item.id);
     ref3("knowledge_claim", payload2.from_claim_id);
     ref3("knowledge_claim", payload2.to_claim_id);
-    for (const id of Array.isArray(payload2.evidence_ids) ? payload2.evidence_ids : [])
-      ref3("evidence", id);
-    for (const id of Array.isArray(payload2.source_evidence_ids) ? payload2.source_evidence_ids : [])
-      ref3("evidence", id);
+    for (const id2 of Array.isArray(payload2.evidence_ids) ? payload2.evidence_ids : [])
+      ref3("evidence", id2);
+    for (const id2 of Array.isArray(payload2.source_evidence_ids) ? payload2.source_evidence_ids : [])
+      ref3("evidence", id2);
     ref3("evidence", payload2.evidence_id);
     for (const endpoint of [payload2.source, payload2.target]) {
       if (endpoint && typeof endpoint === "object" && !Array.isArray(endpoint)) {
@@ -6522,20 +6567,20 @@ var CraftStore = class {
           ref3(item.kind, item.id);
       }
     }
-    const scopes = refs.map(([parentKind, id]) => {
-      const parent = this.find(parentKind, id, void 0, false);
-      if (parentKind === "knowledge_source" && id === "builtin.evidence-wiki")
+    const scopes = refs.map(([parentKind, id2]) => {
+      const parent = this.find(parentKind, id2, void 0, false);
+      if (parentKind === "knowledge_source" && id2 === "builtin.evidence-wiki")
         return [{ kind: "global", id: "global" }];
-      if (parentKind === "knowledge_source" && id === "builtin.serena-project-knowledge" && parent?.kind === "serena" && parent.locator === ".serena/memories") {
+      if (parentKind === "knowledge_source" && id2 === "builtin.serena-project-knowledge" && parent?.kind === "serena" && parent.locator === ".serena/memories") {
         const templateScope = this.memoryScope(parentKind, parent, false);
         return [templateScope];
       }
       if (!parent) {
         if (allowMissingParents)
           return [];
-        throw new Error(`Knowledge storage parent is unavailable: ${parentKind}/${id}`);
+        throw new Error(`Knowledge storage parent is unavailable: ${parentKind}/${id2}`);
       }
-      const pointer = this.partitionPointer(parentKind, id);
+      const pointer = this.partitionPointer(parentKind, id2);
       const scope = pointer?.domain === "knowledge" ? pointer.scope : this.memoryScope(parentKind, parent, false);
       return scope ? [scope] : [];
     }).flat();
@@ -6549,8 +6594,8 @@ var CraftStore = class {
           if (separator > 0)
             declaredScope = { kind: declared2.slice(0, separator), id: declared2.slice(separator + 1) };
           else if (["user", "task", "workspace"].includes(declared2)) {
-            const id = payload2[`${declared2}_id`];
-            declaredScope = { kind: declared2, id: typeof id === "string" && id.trim() ? id : "legacy" };
+            const id2 = payload2[`${declared2}_id`];
+            declaredScope = { kind: declared2, id: typeof id2 === "string" && id2.trim() ? id2 : "legacy" };
           } else
             throw new Error("Memory storage scope is malformed");
         }
@@ -6712,7 +6757,7 @@ var CraftStore = class {
   }
   assertSessionMemoryWritable(sessionId) {
     const scopeId = this.resolveSessionStorageScopeId(sessionId);
-    const digest2 = createHash12("sha256").update(scopeId).digest("hex");
+    const digest2 = createHash13("sha256").update(scopeId).digest("hex");
     if (this.find("memory_session_archive", `memory_session_archive_${digest2.slice(-32)}`)) {
       throw new Error("Archived session Memory cannot be written");
     }
@@ -6726,15 +6771,15 @@ var CraftStore = class {
       return join11(this.sessionStorageRoot(scope.id, create), "memory", "memory.db");
     }
     if (scope.kind === "task") {
-      const id = scope.id;
-      if (id.trim() !== id || Buffer.byteLength(id, "utf8") > 255 || id === "." || id === ".." || /[/\\\x00-\x1f\x7f]/u.test(id)) {
+      const id2 = scope.id;
+      if (id2.trim() !== id2 || Buffer.byteLength(id2, "utf8") > 255 || id2 === "." || id2 === ".." || /[/\\\x00-\x1f\x7f]/u.test(id2)) {
         throw new Error("task_id must be one bounded, safe directory name");
       }
-      const segment = /[:*?"<>|]/u.test(id) ? `task--${createHash12("sha256").update(id).digest("hex").slice(0, 32)}` : id;
+      const segment = /[:*?"<>|]/u.test(id2) ? `task--${createHash13("sha256").update(id2).digest("hex").slice(0, 32)}` : id2;
       return join11(this.paths.runtimeDir, "memory-tasks", segment, "memory.db");
     }
     if (scope.kind !== "project") {
-      const digest2 = createHash12("sha256").update(scope.id).digest("hex").slice(0, 24);
+      const digest2 = createHash13("sha256").update(scope.id).digest("hex").slice(0, 24);
       return join11(this.paths.memoryDir, "scopes", `${scope.kind}-${digest2}`, "memory.db");
     }
     const roots = this.projectRoots(scope.id);
@@ -6747,7 +6792,7 @@ var CraftStore = class {
     if (scope.kind === "global" || scope.kind === "user")
       return this.paths.experienceDatabaseFile;
     if (scope.kind !== "project") {
-      const digest2 = createHash12("sha256").update(`${scope.kind}:${scope.id}`).digest("hex").slice(0, 24);
+      const digest2 = createHash13("sha256").update(`${scope.kind}:${scope.id}`).digest("hex").slice(0, 24);
       return join11(this.paths.experienceDir, "scopes", `${scope.kind}-${digest2}`, "experience.db");
     }
     const roots = this.projectRoots(scope.id);
@@ -6789,7 +6834,7 @@ var CraftStore = class {
     if (scope.kind === "global" || scope.kind === "user")
       return this.paths.knowledgeDatabaseFile;
     if (scope.kind !== "project") {
-      const digest2 = createHash12("sha256").update(`${scope.kind}:${scope.id}`).digest("hex").slice(0, 24);
+      const digest2 = createHash13("sha256").update(`${scope.kind}:${scope.id}`).digest("hex").slice(0, 24);
       return join11(this.paths.knowledgeDir, "scopes", `${scope.kind}-${digest2}`, "knowledge.db");
     }
     const roots = this.projectRoots(scope.id);
@@ -6824,16 +6869,16 @@ var CraftStore = class {
     for (let current = dirname7(file); current !== referenceDirectory; current = dirname7(current)) {
       subdirectories.unshift(current);
     }
-    for (const path10 of [dirname7(dirname7(referenceDirectory)), dirname7(referenceDirectory), referenceDirectory, ...subdirectories, file]) {
+    for (const path11 of [dirname7(dirname7(referenceDirectory)), dirname7(referenceDirectory), referenceDirectory, ...subdirectories, file]) {
       let stat;
       try {
-        stat = lstatSync7(path10);
+        stat = lstatSync7(path11);
       } catch (error) {
         if (error.code === "ENOENT")
           return null;
         throw error;
       }
-      if (stat.isSymbolicLink() || (path10 === file ? !stat.isFile() : !stat.isDirectory())) {
+      if (stat.isSymbolicLink() || (path11 === file ? !stat.isFile() : !stat.isDirectory())) {
         throw new Error("Legacy project content path must use regular files and directories");
       }
     }
@@ -6864,7 +6909,7 @@ var CraftStore = class {
     this.assertProjectLifecycle(projectId);
     const acceptedProjectIds = /* @__PURE__ */ new Set([projectId, projectId.startsWith("project:") ? projectId : `project:${projectId}`]);
     const rows = this.#projectAliasSource ? this.#projectAliasSource.list("scope_alias", 1e5, void 0, false).map((alias) => ({ payload_json: JSON.stringify(alias) })) : this.database.prepare("SELECT r.payload_json FROM records r JOIN (SELECT id,MAX(version) version FROM records WHERE kind='scope_alias' GROUP BY id) latest ON latest.id=r.id AND latest.version=r.version WHERE r.kind='scope_alias'").all();
-    const comparable = (id) => id.startsWith("project:") ? id.slice("project:".length) : id;
+    const comparable = (id2) => id2.startsWith("project:") ? id2.slice("project:".length) : id2;
     const traceAliases = /* @__PURE__ */ new Set();
     let invalidTraceAlias = false;
     for (const row of rows) {
@@ -6890,11 +6935,11 @@ var CraftStore = class {
       traceIdentity.canonicalId = traceAliases.values().next().value ?? comparable(projectId);
     }
     const checkedLifecycles = /* @__PURE__ */ new Set();
-    for (const id of [...acceptedProjectIds, ...traceIdentity?.canonicalId ? [traceIdentity.canonicalId] : []]) {
-      const normalized = comparable(id);
+    for (const id2 of [...acceptedProjectIds, ...traceIdentity?.canonicalId ? [traceIdentity.canonicalId] : []]) {
+      const normalized = comparable(id2);
       if (checkedLifecycles.has(normalized))
         continue;
-      this.assertProjectLifecycle(id);
+      this.assertProjectLifecycle(id2);
       checkedLifecycles.add(normalized);
     }
     let unavailable = false;
@@ -6905,9 +6950,9 @@ var CraftStore = class {
         if (payload2.status !== "active" || payload2.alias_kind !== "path" || rowScope?.kind !== "project" || !acceptedProjectIds.has(String(rowScope.id)) || typeof payload2.alias !== "string" || payload2.alias_digest !== void 0 && payload2.alias_digest !== scopeAliasDigest(payload2.alias))
           return [];
         try {
-          const path10 = realpathSync4(payload2.alias);
-          if (statSync2(path10).isDirectory())
-            return [path10];
+          const path11 = realpathSync4(payload2.alias);
+          if (statSync2(path11).isDirectory())
+            return [path11];
           unavailable = true;
           return [];
         } catch {
@@ -6927,9 +6972,9 @@ var CraftStore = class {
         if (canonical?.kind !== "project" || canonical.id !== row.id || !acceptedProjectIds.has(String(canonical.id)) || typeof payload2.identity_digest !== "string" || payload2.identity_digest !== projectIdentityDigest(canonical, payload2.project_kind, payload2.remote_digest) || typeof payload2.local_path_alias !== "string" || !isAbsolute5(payload2.local_path_alias))
           return [];
         try {
-          const path10 = realpathSync4(payload2.local_path_alias);
-          if (statSync2(path10).isDirectory())
-            return [path10];
+          const path11 = realpathSync4(payload2.local_path_alias);
+          if (statSync2(path11).isDirectory())
+            return [path11];
           unavailable = true;
           return [];
         } catch {
@@ -6944,20 +6989,20 @@ var CraftStore = class {
       throw new Error("Project storage root is unavailable or ambiguous");
     const uniqueRoots = [...new Set(roots)].sort();
     if (uniqueRoots.length) {
-      const accepted = new Set([...acceptedProjectIds].map((id) => id.startsWith("project:") ? id.slice("project:".length) : id));
+      const accepted = new Set([...acceptedProjectIds].map((id2) => id2.startsWith("project:") ? id2.slice("project:".length) : id2));
       for (const row of rows) {
         try {
           const alias = JSON.parse(row.payload_json);
           const scope = alias.scope;
           if (alias.status !== "active" || alias.alias_kind !== "path" || scope?.kind !== "project" || typeof scope.id !== "string" || accepted.has(scope.id.startsWith("project:") ? scope.id.slice("project:".length) : scope.id) || typeof alias.alias !== "string" || alias.alias_digest !== void 0 && alias.alias_digest !== scopeAliasDigest(alias.alias))
             continue;
-          let path10;
+          let path11;
           try {
-            path10 = realpathSync4(alias.alias);
+            path11 = realpathSync4(alias.alias);
           } catch {
             continue;
           }
-          if (uniqueRoots.includes(path10))
+          if (uniqueRoots.includes(path11))
             throw new Error("PROJECT_SCOPE_CONFLICT: project root is bound to multiple scopes");
         } catch (error) {
           if (error instanceof Error && error.message.startsWith("PROJECT_SCOPE_CONFLICT:"))
@@ -7018,13 +7063,13 @@ var CraftStore = class {
       } else if (domain === "memory" && scope.kind === "session") {
         legacy = [
           join11("/tmp", ".craft_data", "memory", scope.id, "memory.db"),
-          join11("/tmp", ".craft_data", "memory", createHash12("sha256").update(scope.id).digest("hex").slice(0, 32), "memory.db")
+          join11("/tmp", ".craft_data", "memory", createHash13("sha256").update(scope.id).digest("hex").slice(0, 32), "memory.db")
         ];
       }
-      if (!legacy.some((path10) => canonicalCandidatePath(path10) === canonicalCandidatePath(file)))
+      if (!legacy.some((path11) => canonicalCandidatePath(path11) === canonicalCandidatePath(file)))
         throw new Error("Partition pointer leaves its registered legacy scope");
-      for (const path10 of [...scope.kind === "session" ? [join11("/tmp", ".craft_data")] : [], dirname7(dirname7(file)), dirname7(file)]) {
-        const stat = lstatSync7(path10);
+      for (const path11 of [...scope.kind === "session" ? [join11("/tmp", ".craft_data")] : [], dirname7(dirname7(file)), dirname7(file)]) {
+        const stat = lstatSync7(path11);
         if (stat.isSymbolicLink() || !stat.isDirectory())
           throw new Error("Legacy partition path must use regular directories");
       }
@@ -7072,9 +7117,9 @@ var CraftStore = class {
     this.backupLegacyPartitionRecords("memory", rows);
     const retiredContent = [];
     for (const row of rows) {
-      const kind = String(row.kind), id = String(row.id), version2 = Number(row.version);
+      const kind = String(row.kind), id2 = String(row.id), version2 = Number(row.version);
       const payload2 = JSON.parse(String(row.payload_json));
-      const scope = this.memoryScope(kind, { ...payload2, id });
+      const scope = this.memoryScope(kind, { ...payload2, id: id2 });
       let migratedPayload = { ...payload2 };
       if (kind === "memory_ledger")
         migratedPayload = {
@@ -7093,7 +7138,7 @@ var CraftStore = class {
         const expectedRoot = roots[0];
         const next = this.contentStore.writeSync({
           kind: "memory",
-          record_id: id,
+          record_id: id2,
           version: version2,
           scope: manifest.scope,
           status: String(payload2.status ?? "active"),
@@ -7108,28 +7153,28 @@ var CraftStore = class {
       }
       const { database: partition, file } = this.memoryDatabase(scope);
       this.transactionOn(partition, () => {
-        const existing = partition.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? AND version=?").get(kind, id, version2);
+        const existing = partition.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? AND version=?").get(kind, id2, version2);
         if (existing) {
           if (String(existing.payload_json) !== JSON.stringify(migratedPayload))
-            throw new Error(`Memory migration collision: ${kind}/${id}@${version2}`);
+            throw new Error(`Memory migration collision: ${kind}/${id2}@${version2}`);
         } else {
-          partition.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, id, version2, JSON.stringify(migratedPayload), String(row.created_at), String(row.updated_at));
+          partition.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, id2, version2, JSON.stringify(migratedPayload), String(row.created_at), String(row.updated_at));
         }
-        this.updateMemoryContentIndex(partition, kind, id, version2, migratedPayload, String(row.updated_at));
+        this.updateMemoryContentIndex(partition, kind, id2, version2, migratedPayload, String(row.updated_at));
       });
       const header = this.memoryHeader(migratedPayload, scope, file);
-      const result = database.prepare("UPDATE records SET payload_json=? WHERE kind=? AND id=? AND version=? AND payload_json=?").run(JSON.stringify(header), kind, id, version2, String(row.payload_json));
+      const result = database.prepare("UPDATE records SET payload_json=? WHERE kind=? AND id=? AND version=? AND payload_json=?").run(JSON.stringify(header), kind, id2, version2, String(row.payload_json));
       if (Number(result.changes) === 0) {
-        const current = database.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? AND version=?").get(kind, id, version2);
+        const current = database.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? AND version=?").get(kind, id2, version2);
         if (current?.payload_json !== JSON.stringify(header))
-          throw new Error(`Memory migration changed concurrently: ${kind}/${id}@${version2}`);
+          throw new Error(`Memory migration changed concurrently: ${kind}/${id2}@${version2}`);
       }
     }
-    for (const path10 of retiredContent) {
-      if (!path10.startsWith(this.paths.memoryContentDir + sep4))
+    for (const path11 of retiredContent) {
+      if (!path11.startsWith(this.paths.memoryContentDir + sep4))
         continue;
       try {
-        unlinkSync4(path10);
+        unlinkSync4(path11);
       } catch (error) {
         if (error.code !== "ENOENT")
           throw error;
@@ -7145,30 +7190,30 @@ var CraftStore = class {
       return;
     this.backupLegacyPartitionRecords("experience", rows);
     for (const row of rows) {
-      const kind = String(row.kind), id = String(row.id), version2 = Number(row.version);
+      const kind = String(row.kind), id2 = String(row.id), version2 = Number(row.version);
       const payload2 = JSON.parse(String(row.payload_json));
-      const scope = this.memoryScope(kind, { ...payload2, id }, false);
+      const scope = this.memoryScope(kind, { ...payload2, id: id2 }, false);
       const migratedPayload = { ...payload2 };
       if (kind === "experience_procedure" && scope.kind === "project" && payload2.content_ref) {
         migratedPayload.content_ref = this.contentStore.relocateSync(payload2.content_ref, `project:${scope.id}`);
       }
       const { database: partition, file } = this.memoryDatabase(scope, "experience");
       this.transactionOn(partition, () => {
-        const existing = partition.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? AND version=?").get(kind, id, version2);
+        const existing = partition.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? AND version=?").get(kind, id2, version2);
         if (existing) {
           if (String(existing.payload_json) !== JSON.stringify(migratedPayload))
-            throw new Error(`Experience migration collision: ${kind}/${id}@${version2}`);
+            throw new Error(`Experience migration collision: ${kind}/${id2}@${version2}`);
         } else {
-          partition.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, id, version2, JSON.stringify(migratedPayload), String(row.created_at), String(row.updated_at));
+          partition.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, id2, version2, JSON.stringify(migratedPayload), String(row.created_at), String(row.updated_at));
         }
-        this.updateMemoryContentIndex(partition, kind, id, version2, migratedPayload, String(row.updated_at), "experience");
+        this.updateMemoryContentIndex(partition, kind, id2, version2, migratedPayload, String(row.updated_at), "experience");
       });
       const header = this.memoryHeader(migratedPayload, scope, file, "experience");
-      const result = database.prepare("UPDATE records SET payload_json=? WHERE kind=? AND id=? AND version=? AND payload_json=?").run(JSON.stringify(header), kind, id, version2, String(row.payload_json));
+      const result = database.prepare("UPDATE records SET payload_json=? WHERE kind=? AND id=? AND version=? AND payload_json=?").run(JSON.stringify(header), kind, id2, version2, String(row.payload_json));
       if (Number(result.changes) === 0) {
-        const current = database.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? AND version=?").get(kind, id, version2);
+        const current = database.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? AND version=?").get(kind, id2, version2);
         if (current?.payload_json !== JSON.stringify(header))
-          throw new Error(`Experience migration changed concurrently: ${kind}/${id}@${version2}`);
+          throw new Error(`Experience migration changed concurrently: ${kind}/${id2}@${version2}`);
       }
     }
   }
@@ -7181,22 +7226,22 @@ var CraftStore = class {
     let eligible = [];
     const pending = [], observedScopes = /* @__PURE__ */ new Map(), unresolved = /* @__PURE__ */ new Set();
     for (const row of rows) {
-      const kind = String(row.kind), id = String(row.id), version2 = Number(row.version);
-      const groupKey = JSON.stringify([kind, id]);
+      const kind = String(row.kind), id2 = String(row.id), version2 = Number(row.version);
+      const groupKey = JSON.stringify([kind, id2]);
       const payload2 = this.recordPayload(row);
       if (kind === "experience_replay_candidate" && this.recordDomain(kind, payload2) === null) {
         unresolved.add(groupKey);
-        pending.push({ kind, id, version: version2, reason: "project_scope_unavailable" });
+        pending.push({ kind, id: id2, version: version2, reason: "project_scope_unavailable" });
         continue;
       }
       if (this.recordDomain(kind, payload2) !== "experience")
         continue;
       let scope;
       try {
-        scope = this.memoryScope(kind, { ...payload2, id }, false, true);
+        scope = this.memoryScope(kind, { ...payload2, id: id2 }, false, true);
       } catch {
         unresolved.add(groupKey);
-        pending.push({ kind, id, version: version2, reason: "project_scope_unavailable" });
+        pending.push({ kind, id: id2, version: version2, reason: "project_scope_unavailable" });
         continue;
       }
       const scopes = observedScopes.get(groupKey) ?? /* @__PURE__ */ new Set();
@@ -7206,16 +7251,16 @@ var CraftStore = class {
         continue;
       const roots = this.projectRoots(scope.id);
       if (roots.length !== 1) {
-        pending.push({ kind, id, version: version2, reason: "project_root_unavailable_or_ambiguous" });
+        pending.push({ kind, id: id2, version: version2, reason: "project_root_unavailable_or_ambiguous" });
         continue;
       }
       eligible.push({
         kind,
-        id,
+        id: id2,
         version: version2,
         scope,
-        root_digest: `sha256:${createHash12("sha256").update(roots[0]).digest("hex")}`,
-        payload_digest: `sha256:${createHash12("sha256").update(JSON.stringify(payload2)).digest("hex")}`
+        root_digest: `sha256:${createHash13("sha256").update(roots[0]).digest("hex")}`,
+        payload_digest: `sha256:${createHash13("sha256").update(JSON.stringify(payload2)).digest("hex")}`
       });
     }
     eligible = eligible.filter((entry) => {
@@ -7226,7 +7271,7 @@ var CraftStore = class {
       return false;
     });
     const manifest = { eligible, pending };
-    return { ...manifest, digest: `sha256:${createHash12("sha256").update(JSON.stringify(manifest)).digest("hex")}` };
+    return { ...manifest, digest: `sha256:${createHash13("sha256").update(JSON.stringify(manifest)).digest("hex")}` };
   }
   /** Back up, stage and publish the exact previewed owner versions; retry is idempotent. */
   applyLegacyOwnerExperienceMigration(expectedDigest) {
@@ -7241,7 +7286,7 @@ var CraftStore = class {
         throw new Error("Experience owner migration receipt is invalid");
       for (const entry of entries) {
         const record2 = this.find(String(entry.kind), String(entry.id), Number(entry.version), false);
-        if (!record2 || `sha256:${createHash12("sha256").update(JSON.stringify(payloadOnly2(record2))).digest("hex")}` !== entry.payload_digest)
+        if (!record2 || `sha256:${createHash13("sha256").update(JSON.stringify(payloadOnly2(record2))).digest("hex")}` !== entry.payload_digest)
           throw new Error("Experience owner migration readback changed");
       }
       return { migrated: entries.length, pending: Number(previous.pending ?? 0), digest: expectedDigest, idempotent: true };
@@ -7265,7 +7310,7 @@ var CraftStore = class {
     return this.transaction((main) => {
       if (this.previewLegacyOwnerExperienceMigration().digest !== expectedDigest)
         throw new Error("Experience owner migration preview changed");
-      const owner = createHash12("sha256").update(this.paths.databaseFile).digest("hex");
+      const owner = createHash13("sha256").update(this.paths.databaseFile).digest("hex");
       const migratedEntries = [];
       for (const entry of eligible) {
         const row = main.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version=?").get(String(entry.kind), String(entry.id), Number(entry.version));
@@ -7292,12 +7337,12 @@ var CraftStore = class {
         });
         if (inserted)
           this.#pendingMemoryRows.push({ file, kind: String(entry.kind), id: String(entry.id), version: Number(entry.version) });
-        if (this.projectRoots(scope.id).length !== 1 || `sha256:${createHash12("sha256").update(this.projectRoots(scope.id)[0]).digest("hex")}` !== entry.root_digest)
+        if (this.projectRoots(scope.id).length !== 1 || `sha256:${createHash13("sha256").update(this.projectRoots(scope.id)[0]).digest("hex")}` !== entry.root_digest)
           throw new Error("Experience owner migration project root changed");
         const header = this.memoryHeader(relocated, scope, file, "experience");
         if (Number(main.prepare("UPDATE records SET payload_json=? WHERE kind=? AND id=? AND version=? AND payload_json=?").run(JSON.stringify(header), String(entry.kind), String(entry.id), Number(entry.version), original).changes) !== 1)
           throw new Error("Experience owner migration source changed");
-        migratedEntries.push({ kind: entry.kind, id: entry.id, version: entry.version, payload_digest: `sha256:${createHash12("sha256").update(JSON.stringify(relocated)).digest("hex")}` });
+        migratedEntries.push({ kind: entry.kind, id: entry.id, version: entry.version, payload_digest: `sha256:${createHash13("sha256").update(JSON.stringify(relocated)).digest("hex")}` });
       }
       this.create("experience_owner_migration_receipt", receiptId, { digest: expectedDigest, entries: migratedEntries, pending: preview.pending.length, content_stored: false });
       return { migrated: eligible.length, pending: preview.pending.length, digest: expectedDigest, idempotent: false };
@@ -7444,17 +7489,17 @@ var CraftStore = class {
         const partition = this.memoryDatabase(scope, "knowledge").database;
         failure_phase = "partition_stage";
         const staged = this.transactionOn(partition, () => groupRows.map((row) => {
-          const kind = String(row.kind), id = String(row.id), version2 = Number(row.version);
+          const kind = String(row.kind), id2 = String(row.id), version2 = Number(row.version);
           const payload2 = JSON.parse(String(row.payload_json));
           const ref3 = payload2.content_ref;
           const migratedPayload = scope.kind === "project" && ref3?.kind === "knowledge" ? { ...payload2, content_ref: this.contentStore.relocateSync(ref3, `project:${scope.id}`) } : payload2;
           const encoded = JSON.stringify(migratedPayload);
-          const prior = partition.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? AND version=?").get(kind, id, version2);
+          const prior = partition.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? AND version=?").get(kind, id2, version2);
           if (prior && prior.payload_json !== encoded)
             throw new Error("Knowledge migration collision");
           if (!prior)
-            partition.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, id, version2, encoded, String(row.created_at), String(row.updated_at));
-          this.updateMemoryContentIndex(partition, kind, id, version2, migratedPayload, String(row.updated_at), "knowledge");
+            partition.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, id2, version2, encoded, String(row.created_at), String(row.updated_at));
+          this.updateMemoryContentIndex(partition, kind, id2, version2, migratedPayload, String(row.updated_at), "knowledge");
           return { row, header: this.memoryHeader(migratedPayload, scope, file, "knowledge") };
         }));
         pendingPublications.push(...staged);
@@ -7546,15 +7591,15 @@ var CraftStore = class {
   memoryContentScopeMatches(value, scope) {
     return value === `${scope.kind}:${scope.id}` || value === "global" && scope.kind === "global" && scope.id === "global";
   }
-  legacyKnowledgeSnapshot(path10) {
-    return this.legacyContentSnapshot(path10, this.paths.knowledgeContentDir, "Knowledge");
+  legacyKnowledgeSnapshot(path11) {
+    return this.legacyContentSnapshot(path11, this.paths.knowledgeContentDir, "Knowledge");
   }
-  legacyContentSnapshot(path10, directory, capability) {
-    const root = resolve6(directory), rootStat = lstatSync7(root), stat = lstatSync7(path10);
-    if (rootStat.isSymbolicLink() || !rootStat.isDirectory() || stat.isSymbolicLink() || !stat.isFile() || stat.size > 8 * 1024 * 1024 || !realpathSync4(path10).startsWith(realpathSync4(root) + sep4) || !resolve6(path10).startsWith(root + sep4))
+  legacyContentSnapshot(path11, directory, capability) {
+    const root = resolve6(directory), rootStat = lstatSync7(root), stat = lstatSync7(path11);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory() || stat.isSymbolicLink() || !stat.isFile() || stat.size > 8 * 1024 * 1024 || !realpathSync4(path11).startsWith(realpathSync4(root) + sep4) || !resolve6(path11).startsWith(root + sep4))
       throw new Error(`Legacy ${capability} content must be a bounded regular file`);
-    const markdown = readFileSync6(path10, "utf8");
-    return { path: path10, digest: `sha256:${createHash12("sha256").update(markdown).digest("hex")}`, markdown };
+    const markdown = readFileSync6(path11, "utf8");
+    return { path: path11, digest: `sha256:${createHash13("sha256").update(markdown).digest("hex")}`, markdown };
   }
   /** Files themselves are the retry queue: never remove a legacy body before
    * its scoped copy, self-contained backup and all versioned references agree. */
@@ -7573,16 +7618,16 @@ var CraftStore = class {
     const referencedPaths = new Set(this.database.prepare(`SELECT DISTINCT json_extract(payload_json,'$.content_ref.path') path
       FROM records WHERE kind IN (${placeholders}) AND json_extract(payload_json,'$.content_ref.path') IS NOT NULL`).all(...CONTENT_REFERENCE_RECORD_KINDS).map((row) => String(row.path)));
     for (const name of page) {
-      const path10 = join11(root, name);
-      const identity = { kind: "knowledge_content", id: createHash12("sha256").update(name).digest("hex"), version: 1 };
+      const path11 = join11(root, name);
+      const identity = { kind: "knowledge_content", id: createHash13("sha256").update(name).digest("hex"), version: 1 };
       try {
-        const snapshot = this.legacyKnowledgeSnapshot(path10);
-        const { manifest, body } = this.contentStore.readUncheckedSync(path10);
+        const snapshot = this.legacyKnowledgeSnapshot(path11);
+        const { manifest, body } = this.contentStore.readUncheckedSync(path11);
         if (manifest.record_kind !== "knowledge" || !manifest.scope.startsWith("project:")) {
           skipped++;
           continue;
         }
-        if (referencedPaths.has(path10)) {
+        if (referencedPaths.has(path11)) {
           blocked.push({ ...identity, reason: "legacy_content_still_referenced" });
           continue;
         }
@@ -7592,7 +7637,7 @@ var CraftStore = class {
           kind: "knowledge",
           record_id: manifest.record_id,
           version: manifest.record_version,
-          path: path10,
+          path: path11,
           scope: manifest.scope,
           digest: manifest.body_digest,
           bytes: Buffer.byteLength(body),
@@ -7606,12 +7651,12 @@ var CraftStore = class {
         const moved = this.contentStore.relocateSync(ref3, manifest.scope);
         this.writeLegacyPartitionBackup("knowledge", scope, dirname7(file), [], { write: writeFileSync4, rename: renameSync2, unlink: unlinkSync4 }, [snapshot]);
         this.transaction(() => {
-          if (referenced.get(...CONTENT_REFERENCE_RECORD_KINDS, path10))
+          if (referenced.get(...CONTENT_REFERENCE_RECORD_KINDS, path11))
             throw new Error("Legacy Knowledge content acquired a reference");
           this.contentStore.readSync(moved);
-          if (this.legacyKnowledgeSnapshot(path10).digest !== snapshot.digest)
+          if (this.legacyKnowledgeSnapshot(path11).digest !== snapshot.digest)
             throw new Error("Legacy Knowledge content changed concurrently");
-          unlinkSync4(path10);
+          unlinkSync4(path11);
         });
         retired++;
       } catch {
@@ -7637,17 +7682,17 @@ var CraftStore = class {
   memoryHeader(payload2, scope, file, domain = "memory") {
     const projection = { scope };
     if (domain === "context")
-      projection.context_payload_digest = `sha256:${createHash12("sha256").update(JSON.stringify(payloadOnly2(payload2))).digest("hex")}`;
+      projection.context_payload_digest = `sha256:${createHash13("sha256").update(JSON.stringify(payloadOnly2(payload2))).digest("hex")}`;
     for (const key of ["source_id", "document_id", "claim_id", "content_ref", "content_digest", "memory_id", "memory_version", "procedure_id", "scenario_key", "source_session_id", ...domain === "context" ? ["session_id", "session_host", "session_scope_id"] : []]) {
       if (payload2[key] !== void 0)
         projection[key] = payload2[key];
     }
     return { ...projection, [`_${domain}_partition`]: { file, scope } };
   }
-  partitionPointer(kind, id, version2) {
-    let row = version2 === void 0 ? this.database.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id) : this.database.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? AND version=?").get(kind, id, version2);
+  partitionPointer(kind, id2, version2) {
+    let row = version2 === void 0 ? this.database.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id2) : this.database.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? AND version=?").get(kind, id2, version2);
     if (!row && kind === "evolution_cycle")
-      row = this.database.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id);
+      row = this.database.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id2);
     if (!row)
       return null;
     return this.partitionPointerFromPayload(JSON.parse(String(row.payload_json)));
@@ -7667,18 +7712,18 @@ var CraftStore = class {
     }
     return null;
   }
-  memoryPointer(kind, id, version2) {
-    const pointer = this.partitionPointer(kind, id, version2);
+  memoryPointer(kind, id2, version2) {
+    const pointer = this.partitionPointer(kind, id2, version2);
     return pointer?.domain === "memory" ? { file: pointer.file, scope: pointer.scope } : null;
   }
-  writeMemory(kind, id, payload2, mode, expectedVersion, version2, partitionRetry = 0, projectFenced = false) {
+  writeMemory(kind, id2, payload2, mode, expectedVersion, version2, partitionRetry = 0, projectFenced = false) {
     const domain = this.partitionDomain(kind, payload2);
-    const current = this.find(kind, id, void 0, false);
-    const currentPointer = mode === "save" && current ? this.partitionPointer(kind, id) : null;
-    const scope = this.memoryScope(kind, { ...payload2, id }, true, Boolean(currentPointer));
+    const current = this.find(kind, id2, void 0, false);
+    const currentPointer = mode === "save" && current ? this.partitionPointer(kind, id2) : null;
+    const scope = this.memoryScope(kind, { ...payload2, id: id2 }, true, Boolean(currentPointer));
     if (scope.kind === "project" && !projectFenced) {
       try {
-        return this.withProjectWriteFence(scope.id, () => this.writeMemory(kind, id, payload2, mode, expectedVersion, version2, partitionRetry, true));
+        return this.withProjectWriteFence(scope.id, () => this.writeMemory(kind, id2, payload2, mode, expectedVersion, version2, partitionRetry, true));
       } catch (error) {
         if (error instanceof Error && (error.message === "Project storage root is not registered" || error.message === "Project storage root is ambiguous"))
           this.partitionDatabaseFile(domain, scope, false);
@@ -7686,32 +7731,32 @@ var CraftStore = class {
       }
     }
     if (mode === "create" && current)
-      throw new Error(`${kind} already exists: ${id}`);
+      throw new Error(`${kind} already exists: ${id2}`);
     if (mode === "save" && current && JSON.stringify(currentPointer?.scope ?? this.memoryScope(kind, current)) !== JSON.stringify(scope)) {
       throw new Error("Memory record cannot change storage scope");
     }
     const payloadVersion = Number.isSafeInteger(payload2.version) ? Number(payload2.version) : Number(current?.version ?? 0);
     const requiredVersion = mode === "save" ? expectedVersion ?? payloadVersion : expectedVersion;
     if (requiredVersion !== void 0 && Number(current?.version ?? 0) !== requiredVersion)
-      throw new Error(`Concurrent update detected for ${kind}: ${id}`);
+      throw new Error(`Concurrent update detected for ${kind}: ${id2}`);
     const { database: partition, file } = this.memoryDatabase(scope, domain);
     const persist = () => this.transaction((main) => {
       if ((domain === "memory" || domain === "context") && scope.kind === "session")
         this.assertSessionMemoryWritable(scope.id);
       if (domain === "experience")
-        this.memoryScope(kind, { ...payload2, id });
-      this.assertPartitionDomain(kind, id, payload2);
-      const latestRow = main.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id);
+        this.memoryScope(kind, { ...payload2, id: id2 });
+      this.assertPartitionDomain(kind, id2, payload2);
+      const latestRow = main.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id2);
       const latest = latestRow ? this.record(latestRow, false) : null;
       if (mode === "create" && latest)
-        throw new Error(`${kind} already exists: ${id}`);
+        throw new Error(`${kind} already exists: ${id2}`);
       const latestScope = latest ? this.partitionPointerFromPayload(latest)?.scope ?? this.memoryScope(kind, latest) : null;
       if (latest && JSON.stringify(latestScope) !== JSON.stringify(scope))
         throw new Error("Memory record cannot change storage scope");
       if (requiredVersion !== void 0 && Number(latest?.version ?? 0) !== requiredVersion) {
-        throw new Error(`Concurrent update detected for ${kind}: ${id}`);
+        throw new Error(`Concurrent update detected for ${kind}: ${id2}`);
       }
-      const workItemOwner = createHash12("sha256").update(this.paths.databaseFile).digest("hex");
+      const workItemOwner = createHash13("sha256").update(this.paths.databaseFile).digest("hex");
       const partitionPayload = {
         ...payloadOnly2(payload2),
         ...domain === "memory" ? { scope } : {},
@@ -7721,36 +7766,36 @@ var CraftStore = class {
       const partitionVersion = version2 ?? Number(latest?.version ?? 0) + 1;
       const saved = this.transactionOn(partition, () => {
         if (kind === "experience_learning_work_item") {
-          const staged = partition.prepare("SELECT id,version FROM records WHERE kind='experience_evaluation_dispatch' AND json_extract(payload_json,'$._work_item_storage_owner')=? AND json_extract(payload_json,'$.learning_work_item_id')=?").all(workItemOwner, id);
+          const staged = partition.prepare("SELECT id,version FROM records WHERE kind='experience_evaluation_dispatch' AND json_extract(payload_json,'$._work_item_storage_owner')=? AND json_extract(payload_json,'$.learning_work_item_id')=?").all(workItemOwner, id2);
           const published = main.prepare("SELECT 1 FROM records WHERE kind='experience_evaluation_dispatch' AND id=? AND version=?");
           const remove = partition.prepare("DELETE FROM records WHERE kind='experience_evaluation_dispatch' AND id=? AND version=?");
           for (const entry of staged)
             if (!published.get(entry.id, entry.version))
               remove.run(entry.id, entry.version);
         }
-        const prior = partition.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version=?").get(kind, id, partitionVersion);
+        const prior = partition.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version=?").get(kind, id2, partitionVersion);
         if (prior) {
           if (JSON.stringify(this.recordPayload(prior)) !== JSON.stringify(partitionPayload)) {
             const priorOwner = this.recordPayload(prior)._work_item_storage_owner;
-            if (kind !== "experience_learning_work_item" || priorOwner !== partitionPayload._work_item_storage_owner || main.prepare("SELECT 1 FROM records WHERE kind=? AND id=? AND version=?").get(kind, id, partitionVersion)) {
-              throw new Error(mode === "create" ? `${kind} already exists: ${id}` : `Unpublished partition version conflicts for ${kind}: ${id}`);
+            if (kind !== "experience_learning_work_item" || priorOwner !== partitionPayload._work_item_storage_owner || main.prepare("SELECT 1 FROM records WHERE kind=? AND id=? AND version=?").get(kind, id2, partitionVersion)) {
+              throw new Error(mode === "create" ? `${kind} already exists: ${id2}` : `Unpublished partition version conflicts for ${kind}: ${id2}`);
             }
-            partition.prepare("DELETE FROM records WHERE kind=? AND id=? AND version=?").run(kind, id, partitionVersion);
+            partition.prepare("DELETE FROM records WHERE kind=? AND id=? AND version=?").run(kind, id2, partitionVersion);
           } else {
             return this.record(prior, false);
           }
         }
         const record2 = domain === "experience" && this.#ownerRecords ? (() => {
           const now = (/* @__PURE__ */ new Date()).toISOString();
-          partition.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, id, partitionVersion, JSON.stringify(partitionPayload), now, now);
-          return { ...partitionPayload, id, version: partitionVersion, created_at: now, updated_at: now };
-        })() : this.insert(partition, { kind, id, payload: partitionPayload, version: partitionVersion });
-        this.updateMemoryContentIndex(partition, kind, id, Number(record2.version), partitionPayload, String(record2.updated_at), domain);
+          partition.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, id2, partitionVersion, JSON.stringify(partitionPayload), now, now);
+          return { ...partitionPayload, id: id2, version: partitionVersion, created_at: now, updated_at: now };
+        })() : this.insert(partition, { kind, id: id2, payload: partitionPayload, version: partitionVersion });
+        this.updateMemoryContentIndex(partition, kind, id2, Number(record2.version), partitionPayload, String(record2.updated_at), domain);
         return record2;
       });
-      this.#pendingMemoryRows.push({ file, kind, id, version: partitionVersion });
+      this.#pendingMemoryRows.push({ file, kind, id: id2, version: partitionVersion });
       const header = this.memoryHeader(partitionPayload, scope, file, domain);
-      main.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, id, Number(saved.version), JSON.stringify(header), String(saved.created_at), String(saved.updated_at));
+      main.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, id2, Number(saved.version), JSON.stringify(header), String(saved.created_at), String(saved.updated_at));
       return saved;
     });
     try {
@@ -7760,7 +7805,7 @@ var CraftStore = class {
       if (partitionRetry >= 3 || details?.database_role !== "capability_partition" || details.phase !== "transaction_begin" || details.retryable !== true)
         throw error;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)), 0, 0, 25);
-      return this.writeMemory(kind, id, payload2, mode, expectedVersion, version2, partitionRetry + 1, projectFenced);
+      return this.writeMemory(kind, id2, payload2, mode, expectedVersion, version2, partitionRetry + 1, projectFenced);
     }
   }
   /** Bounded keyset scan for background asset maintenance, including historical revisions. */
@@ -7773,7 +7818,7 @@ var CraftStore = class {
     return rows.map((row) => this.recordFromSnapshot(row, false));
   }
   /** Change only a checked definition's physical location; logical history remains immutable. */
-  relocateExperienceDefinition(id, version2, expected, next) {
+  relocateExperienceDefinition(id2, version2, expected, next) {
     this.assertOwnerWritable();
     for (const key of ["format", "procedure_id", "procedure_version", "kind", "digest"]) {
       if (expected[key] !== next[key])
@@ -7781,12 +7826,12 @@ var CraftStore = class {
     }
     if (typeof next.path !== "string" || !next.path.trim())
       throw new Error("Experience definition relocation requires a path");
-    const pointer = this.partitionPointer("experience_procedure", id, version2);
+    const pointer = this.partitionPointer("experience_procedure", id2, version2);
     if (!pointer && !this.#ownerRecords)
       throw new Error("Experience definition relocation record is missing");
     const database = this.#ownerRecords ? this.database : this.memoryDatabase(pointer.scope, "experience").database;
     this.transactionOn(database, () => {
-      const row = database.prepare("SELECT * FROM records WHERE kind='experience_procedure' AND id=? AND version=?").get(pointer?.recordId ?? id, version2);
+      const row = database.prepare("SELECT * FROM records WHERE kind='experience_procedure' AND id=? AND version=?").get(pointer?.recordId ?? id2, version2);
       if (!row)
         throw new Error("Experience definition relocation record is missing");
       const payload2 = this.recordPayload(row);
@@ -7797,7 +7842,7 @@ var CraftStore = class {
         return;
       if (current !== JSON.stringify(expected))
         throw new Error("Experience definition relocation changed concurrently");
-      database.prepare("UPDATE records SET payload_json=? WHERE kind='experience_procedure' AND id=? AND version=?").run(JSON.stringify(this.#recordFiles?.write("experience_procedure", pointer?.recordId ?? id, version2, { ...payload2, definition_ref: next }, String(row.created_at), String(row.updated_at)) ?? { ...payload2, definition_ref: next }), pointer?.recordId ?? id, version2);
+      database.prepare("UPDATE records SET payload_json=? WHERE kind='experience_procedure' AND id=? AND version=?").run(JSON.stringify(this.#recordFiles?.write("experience_procedure", pointer?.recordId ?? id2, version2, { ...payload2, definition_ref: next }, String(row.created_at), String(row.updated_at)) ?? { ...payload2, definition_ref: next }), pointer?.recordId ?? id2, version2);
     });
   }
   transactionOn(database, operation) {
@@ -7852,26 +7897,26 @@ var CraftStore = class {
         database.exec(`PRAGMA busy_timeout=${previous};`);
     }
   }
-  updateMemoryContentIndex(database, kind, id, version2, payload2, updatedAt, domain = "memory") {
+  updateMemoryContentIndex(database, kind, id2, version2, payload2, updatedAt, domain = "memory") {
     const ref3 = payload2.content_ref;
     if (!ref3 || typeof ref3 !== "object" || Array.isArray(ref3) || ref3.kind !== domain) {
-      database.prepare("DELETE FROM content_index WHERE kind=? AND id=? AND version=?").run(kind, id, version2);
+      database.prepare("DELETE FROM content_index WHERE kind=? AND id=? AND version=?").run(kind, id2, version2);
       return;
     }
-    database.prepare("INSERT OR REPLACE INTO content_index(kind,id,version,content_ref,updated_at) VALUES(?,?,?,?,?)").run(kind, id, version2, JSON.stringify(ref3), updatedAt);
+    database.prepare("INSERT OR REPLACE INTO content_index(kind,id,version,content_ref,updated_at) VALUES(?,?,?,?,?)").run(kind, id2, version2, JSON.stringify(ref3), updatedAt);
   }
   assertContextPartitionDigest(header, source) {
     const expected = JSON.parse(String(header.payload_json)).context_payload_digest;
-    if (typeof expected !== "string" || typeof source.payload_json !== "string" || expected !== `sha256:${createHash12("sha256").update(JSON.stringify(this.recordPayload(source))).digest("hex")}`)
+    if (typeof expected !== "string" || typeof source.payload_json !== "string" || expected !== `sha256:${createHash13("sha256").update(JSON.stringify(this.recordPayload(source))).digest("hex")}`)
       throw new Error("Context partition digest mismatch");
   }
   /** Pre-authorization index view; never reads authoritative record or Markdown files. */
-  findMetadata(kind, id, version2) {
-    let row = version2 === void 0 ? this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id) : this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version=?").get(kind, id, version2);
+  findMetadata(kind, id2, version2) {
+    let row = version2 === void 0 ? this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id2) : this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version=?").get(kind, id2, version2);
     if (!row && kind === "evolution_cycle" && (!this.#ownerRecords || version2 === void 0))
-      row = this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id);
+      row = this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id2);
     if (!row)
-      return TRACE_SHARDED_KINDS.has(kind) ? this.findProjectTraceRecord(kind, id, version2, true) ?? this.traceShards.findMetadata(kind, id, version2) : CODEBASE_GRAPH_KINDS.has(kind) ? this.codebaseShards.findMetadata(kind, id, version2) : null;
+      return TRACE_SHARDED_KINDS.has(kind) ? this.findProjectTraceRecord(kind, id2, version2, true) ?? this.traceShards.findMetadata(kind, id2, version2) : CODEBASE_GRAPH_KINDS.has(kind) ? this.codebaseShards.findMetadata(kind, id2, version2) : null;
     return this.recordMetadataFromSnapshot(row, version2);
   }
   recordMetadataFromSnapshot(row, version2) {
@@ -7886,29 +7931,29 @@ var CraftStore = class {
     }
     return { ...recordMetadata(String(row.kind), JSON.parse(String(source.payload_json))), id: row.id, version: source.version, created_at: source.created_at, updated_at: source.updated_at };
   }
-  find(kind, id, version2, hydrate = true) {
+  find(kind, id2, version2, hydrate = true) {
     if (kind === "scope_alias" || PROJECT_LIFECYCLE_KINDS.has(kind))
       this.#projectAuthorityGuard?.();
     if (kind === "scope_alias" && this.#projectAliasSource)
-      return this.#projectAliasSource.find(kind, id, version2, hydrate);
+      return this.#projectAliasSource.find(kind, id2, version2, hydrate);
     const lifecycleSource = PROJECT_LIFECYCLE_KINDS.has(kind) ? this.projectLifecycleSource() : null;
     if (lifecycleSource)
-      return lifecycleSource.find(kind, id, version2, hydrate);
-    let row = version2 === void 0 ? this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id) : this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version=?").get(kind, id, version2);
+      return lifecycleSource.find(kind, id2, version2, hydrate);
+    let row = version2 === void 0 ? this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id2) : this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version=?").get(kind, id2, version2);
     if (!row && kind === "evolution_cycle" && (!this.#ownerRecords || version2 === void 0))
-      row = this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id);
+      row = this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id2);
     if (!row)
-      return TRACE_SHARDED_KINDS.has(kind) ? this.findProjectTraceRecord(kind, id, version2) ?? this.traceShards.find(kind, id, version2) : CODEBASE_GRAPH_KINDS.has(kind) ? this.codebaseShards.find(kind, id, version2) : null;
+      return TRACE_SHARDED_KINDS.has(kind) ? this.findProjectTraceRecord(kind, id2, version2) ?? this.traceShards.find(kind, id2, version2) : CODEBASE_GRAPH_KINDS.has(kind) ? this.codebaseShards.find(kind, id2, version2) : null;
     const raw = row;
     const partition = this.partitionPointerFromPayload(JSON.parse(String(raw.payload_json)));
     if (partition) {
       const target = this.memoryDatabaseForRead(partition.scope, partition.domain, partition.file).database;
-      const source = partition.domain === "evolution" && version2 === void 0 ? target.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, partition.recordId ?? id) : target.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version=?").get(kind, partition.recordId ?? id, Number(version2 ?? raw.version));
+      const source = partition.domain === "evolution" && version2 === void 0 ? target.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, partition.recordId ?? id2) : target.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version=?").get(kind, partition.recordId ?? id2, Number(version2 ?? raw.version));
       if (!source)
-        throw new Error(`${PARTITION_LABELS[partition.domain]} partition record is missing: ${kind}/${id}@${String(version2 ?? raw.version)}`);
+        throw new Error(`${PARTITION_LABELS[partition.domain]} partition record is missing: ${kind}/${id2}@${String(version2 ?? raw.version)}`);
       if (partition.domain === "context")
         this.assertContextPartitionDigest(raw, source);
-      return this.record({ ...source, id }, hydrate);
+      return this.record({ ...source, id: id2 }, hydrate);
     }
     return this.record(raw, hydrate);
   }
@@ -7928,12 +7973,12 @@ var CraftStore = class {
   findMany(kind, ids, hydrate = true) {
     if (typeof kind !== "string" || !kind.trim())
       throw new Error("kind must not be empty");
-    if (!Array.isArray(ids) || ids.length > 1e4 || ids.some((id) => typeof id !== "string" || !id.trim()))
+    if (!Array.isArray(ids) || ids.length > 1e4 || ids.some((id2) => typeof id2 !== "string" || !id2.trim()))
       throw new Error("record ids exceed read bounds");
     const unique = [...new Set(ids)];
     if (TRACE_SHARDED_KINDS.has(kind) || CODEBASE_GRAPH_KINDS.has(kind))
-      return unique.flatMap((id) => {
-        const found = this.find(kind, id, void 0, hydrate);
+      return unique.flatMap((id2) => {
+        const found = this.find(kind, id2, void 0, hydrate);
         return found ? [found] : [];
       });
     const byId = /* @__PURE__ */ new Map();
@@ -7946,12 +7991,12 @@ var CraftStore = class {
       for (const row of rows)
         byId.set(String(row.id), this.recordFromSnapshot(row, hydrate));
     }
-    return unique.flatMap((id) => byId.has(id) ? [byId.get(id)] : []);
+    return unique.flatMap((id2) => byId.has(id2) ? [byId.get(id2)] : []);
   }
-  get(kind, id, version2) {
-    const record2 = this.find(kind, id, version2);
+  get(kind, id2, version2) {
+    const record2 = this.find(kind, id2, version2);
     if (!record2)
-      throw new Error(`Unknown ${kind}: ${id}`);
+      throw new Error(`Unknown ${kind}: ${id2}`);
     return record2;
   }
   list(kind, limit = 20, predicate, hydrate = true, dependencies, scope) {
@@ -8137,9 +8182,9 @@ var CraftStore = class {
     return [...merged.values()].sort((a, b) => String(a.last_event_at ?? a.updated_at).localeCompare(String(b.last_event_at ?? b.updated_at))).slice(0, bounded2);
   }
   /** Resolve a Trace child without scanning unrelated Trace shards. */
-  findTraceChild(kind, id, traceId) {
-    const row = this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id);
-    return row ? this.record(row, true) : this.traceStore(traceId).find(kind, id, void 0, traceId);
+  findTraceChild(kind, id2, traceId) {
+    const row = this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? ORDER BY version DESC LIMIT 1").get(kind, id2);
+    return row ? this.record(row, true) : this.traceStore(traceId).find(kind, id2, void 0, traceId);
   }
   /** Read only one trace's latest child records; used to build an archive outside write transactions. */
   listTraceChildren(kind, traceId) {
@@ -8289,10 +8334,10 @@ var CraftStore = class {
   latestRecordsDigest(kind, ids) {
     if (typeof kind !== "string" || !kind.trim())
       throw new Error("kind must not be empty");
-    if (!Array.isArray(ids) || ids.length > 1e4 || ids.some((id) => typeof id !== "string" || !id.trim()))
+    if (!Array.isArray(ids) || ids.length > 1e4 || ids.some((id2) => typeof id2 !== "string" || !id2.trim()))
       throw new Error("record ids exceed digest bounds");
     const requested = [...new Set(ids)].sort();
-    const hash2 = createHash12("sha256");
+    const hash2 = createHash13("sha256");
     hash2.update(kind).update("\0");
     if (requested.length) {
       const placeholders = requested.map(() => "?").join(",");
@@ -8301,43 +8346,43 @@ var CraftStore = class {
         ) latest ON latest.id=r.id AND latest.version=r.version WHERE r.kind=? ORDER BY r.id`).all(kind, ...requested, kind);
       const byId = new Map(rows.map((row) => [row.id, row]));
       if (CODEBASE_GRAPH_KINDS.has(kind))
-        for (const id of requested) {
-          if (byId.has(id))
+        for (const id2 of requested) {
+          if (byId.has(id2))
             continue;
-          const row = this.codebaseShards.raw(kind, id);
+          const row = this.codebaseShards.raw(kind, id2);
           if (row)
-            byId.set(id, row);
+            byId.set(id2, row);
         }
-      for (const id of requested) {
-        const row = byId.get(id);
+      for (const id2 of requested) {
+        const row = byId.get(id2);
         if (!row) {
-          hash2.update(id).update("\0missing\0");
+          hash2.update(id2).update("\0missing\0");
           continue;
         }
-        hash2.update(id).update("\0").update(String(row.version)).update("\0").update(String(Buffer.byteLength(row.payload_json, "utf8"))).update("\0").update(row.payload_json).update("\0");
+        hash2.update(id2).update("\0").update(String(row.version)).update("\0").update(String(Buffer.byteLength(row.payload_json, "utf8"))).update("\0").update(row.payload_json).update("\0");
       }
     }
     return hash2.digest("hex");
   }
   /** Bounded metadata history for one asset. Scope/ACL checks belong to its caller. */
-  historyMetadata(kind, id, before, limit) {
+  historyMetadata(kind, id2, before, limit) {
     if (!Number.isSafeInteger(before) || before < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 101)
       throw new Error("Invalid history bounds");
-    if (TRACE_SHARDED_KINDS.has(kind) && !this.database.prepare("SELECT 1 FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id))
-      return [...this.traceShards.historyMetadata(kind, id, before, limit), ...this.projectTraceStores().flatMap((shard) => shard.historyMetadata(kind, id, before, limit))].sort((a, b) => Number(b.version) - Number(a.version)).slice(0, limit);
-    if (CODEBASE_GRAPH_KINDS.has(kind) && !this.database.prepare("SELECT 1 FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id))
-      return this.codebaseShards.historyMetadata(kind, id, before, limit);
-    return this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version<? ORDER BY version DESC LIMIT ?").all(kind, id, before, limit).map((row) => this.recordMetadataFromSnapshot(row, Number(row.version)));
+    if (TRACE_SHARDED_KINDS.has(kind) && !this.database.prepare("SELECT 1 FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id2))
+      return [...this.traceShards.historyMetadata(kind, id2, before, limit), ...this.projectTraceStores().flatMap((shard) => shard.historyMetadata(kind, id2, before, limit))].sort((a, b) => Number(b.version) - Number(a.version)).slice(0, limit);
+    if (CODEBASE_GRAPH_KINDS.has(kind) && !this.database.prepare("SELECT 1 FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id2))
+      return this.codebaseShards.historyMetadata(kind, id2, before, limit);
+    return this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version<? ORDER BY version DESC LIMIT ?").all(kind, id2, before, limit).map((row) => this.recordMetadataFromSnapshot(row, Number(row.version)));
   }
-  history(kind, id, before, limit) {
+  history(kind, id2, before, limit) {
     if (!Number.isSafeInteger(before) || before < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 101)
       throw new Error("Invalid history bounds");
-    if (TRACE_SHARDED_KINDS.has(kind) && !this.database.prepare("SELECT 1 FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id))
-      return [...this.traceShards.history(kind, id, before, limit), ...this.projectTraceStores().flatMap((shard) => shard.history(kind, id, before, limit))].sort((a, b) => Number(b.version) - Number(a.version)).slice(0, limit);
-    if (CODEBASE_GRAPH_KINDS.has(kind) && !this.database.prepare("SELECT 1 FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id))
-      return this.codebaseShards.history(kind, id, before, limit);
-    const rows = this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version<? ORDER BY version DESC LIMIT ?").all(kind, id, before, limit);
-    return rows.map((row) => this.find(kind, id, Number(row.version), false)).filter(Boolean);
+    if (TRACE_SHARDED_KINDS.has(kind) && !this.database.prepare("SELECT 1 FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id2))
+      return [...this.traceShards.history(kind, id2, before, limit), ...this.projectTraceStores().flatMap((shard) => shard.history(kind, id2, before, limit))].sort((a, b) => Number(b.version) - Number(a.version)).slice(0, limit);
+    if (CODEBASE_GRAPH_KINDS.has(kind) && !this.database.prepare("SELECT 1 FROM records WHERE kind=? AND id=? LIMIT 1").get(kind, id2))
+      return this.codebaseShards.history(kind, id2, before, limit);
+    const rows = this.database.prepare("SELECT * FROM records WHERE kind=? AND id=? AND version<? ORDER BY version DESC LIMIT ?").all(kind, id2, before, limit);
+    return rows.map((row) => this.find(kind, id2, Number(row.version), false)).filter(Boolean);
   }
   /** Return every stored version without hydrating Markdown content. Used by
    * reversible content migrations and integrity tooling only. */
@@ -8359,9 +8404,9 @@ var CraftStore = class {
   }
   /** Migration-only in-place payload replacement. The caller must create a
    * database backup first; ordinary domain updates remain append-only. */
-  replacePayload(kind, id, version2, payload2) {
+  replacePayload(kind, id2, version2, payload2) {
     this.assertOwnerWritable();
-    this.replacePayloadBatch([{ kind, id, version: version2, payload: payload2 }]);
+    this.replacePayloadBatch([{ kind, id: id2, version: version2, payload: payload2 }]);
   }
   replacePayloadBatch(entries) {
     this.assertOwnerWritable();
@@ -8371,42 +8416,42 @@ var CraftStore = class {
       return;
     if (entries.some((entry) => ["context_learning_enrollment", "scope_alias", "project_identity"].includes(entry.kind)))
       throw new Error("Learning authorization history is immutable");
-    for (const { kind, id, version: version2 } of entries) {
-      const pointer = this.partitionPointer(kind, id, version2);
+    for (const { kind, id: id2, version: version2 } of entries) {
+      const pointer = this.partitionPointer(kind, id2, version2);
       if (pointer) {
         this.assertCurrentPartitionPointer(pointer);
         this.memoryDatabase(pointer.scope, pointer.domain);
       }
     }
     this.transaction((main) => {
-      for (const { kind, id, version: version2, payload: payload2 } of entries) {
-        const current = this.find(kind, id, version2, false);
+      for (const { kind, id: id2, version: version2, payload: payload2 } of entries) {
+        const current = this.find(kind, id2, version2, false);
         if (!current)
-          throw new Error(`Unknown record version: ${kind}/${id}/${version2}`);
-        const pointer = this.partitionPointer(kind, id, version2);
+          throw new Error(`Unknown record version: ${kind}/${id2}/${version2}`);
+        const pointer = this.partitionPointer(kind, id2, version2);
         const clean = payloadOnly2(payload2), updatedAt = (/* @__PURE__ */ new Date()).toISOString();
         if (!pointer) {
-          main.prepare("UPDATE records SET payload_json=?,updated_at=? WHERE kind=? AND id=? AND version=?").run(JSON.stringify(this.#recordFiles?.write(kind, id, version2, clean, String(current.created_at), updatedAt) ?? clean), updatedAt, kind, id, version2);
+          main.prepare("UPDATE records SET payload_json=?,updated_at=? WHERE kind=? AND id=? AND version=?").run(JSON.stringify(this.#recordFiles?.write(kind, id2, version2, clean, String(current.created_at), updatedAt) ?? clean), updatedAt, kind, id2, version2);
           continue;
         }
         const { scope, domain, file } = pointer;
         if (domain !== this.partitionDomain(kind, clean))
           throw new Error("Record cannot change capability storage owner");
-        if (JSON.stringify(this.memoryScope(kind, { ...clean, id })) !== JSON.stringify(scope))
+        if (JSON.stringify(this.memoryScope(kind, { ...clean, id: id2 })) !== JSON.stringify(scope))
           throw new Error("Memory record cannot change storage scope");
         const target = this.memoryDatabase(scope, domain).database;
-        const recordId = `${id}:revision:${randomUUID6()}`;
+        const recordId = `${id2}:revision:${randomUUID6()}`;
         this.transactionOn(target, () => {
-          const exists = target.prepare("SELECT 1 present FROM records WHERE kind=? AND id=? AND version=?").get(kind, pointer.recordId ?? id, version2);
+          const exists = target.prepare("SELECT 1 present FROM records WHERE kind=? AND id=? AND version=?").get(kind, pointer.recordId ?? id2, version2);
           if (!exists)
-            throw new Error(`Unknown record version: ${kind}/${id}/${version2}`);
-          target.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, recordId, version2, JSON.stringify(this.#recordFiles?.write(kind, recordId, version2, { ...clean, _craft_logical_record_id: id }, String(current.created_at), updatedAt) ?? { ...clean, _craft_logical_record_id: id }), String(current.created_at), updatedAt);
+            throw new Error(`Unknown record version: ${kind}/${id2}/${version2}`);
+          target.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, recordId, version2, JSON.stringify(this.#recordFiles?.write(kind, recordId, version2, { ...clean, _craft_logical_record_id: id2 }, String(current.created_at), updatedAt) ?? { ...clean, _craft_logical_record_id: id2 }), String(current.created_at), updatedAt);
           this.updateMemoryContentIndex(target, kind, recordId, version2, clean, updatedAt, domain);
         });
-        this.#pendingMemoryRows.push({ file, kind, id: recordId, logicalId: id, version: version2 });
+        this.#pendingMemoryRows.push({ file, kind, id: recordId, logicalId: id2, version: version2 });
         const header = this.memoryHeader(clean, scope, file, domain);
         header[`_${domain}_partition`].record_id = recordId;
-        main.prepare("UPDATE records SET payload_json=?,updated_at=? WHERE kind=? AND id=? AND version=?").run(JSON.stringify(header), updatedAt, kind, id, version2);
+        main.prepare("UPDATE records SET payload_json=?,updated_at=? WHERE kind=? AND id=? AND version=?").run(JSON.stringify(header), updatedAt, kind, id2, version2);
       }
     });
   }
@@ -8428,7 +8473,7 @@ var CraftStore = class {
     const seen = /* @__PURE__ */ new Set();
     for (const row of rows) {
       const key = JSON.stringify([row.kind, row.id, row.version]);
-      if (!row.kind || !row.id || !Number.isSafeInteger(row.version) || row.version < 1 || seen.has(key) || !projectCatalogPayloadMatches(row.payload_json, projectId, row.kind, row.id) || `sha256:${createHash12("sha256").update(row.payload_json).digest("hex")}` !== row.payload_digest)
+      if (!row.kind || !row.id || !Number.isSafeInteger(row.version) || row.version < 1 || seen.has(key) || !projectCatalogPayloadMatches(row.payload_json, projectId, row.kind, row.id) || `sha256:${createHash13("sha256").update(row.payload_json).digest("hex")}` !== row.payload_digest)
         throw new Error("Project catalog retirement row is invalid");
       seen.add(key);
     }
@@ -8453,7 +8498,7 @@ var CraftStore = class {
     const seen = /* @__PURE__ */ new Set();
     for (const row of rows) {
       const key = JSON.stringify([row.kind, row.id, row.version]);
-      if (!row.kind || !row.id || !Number.isSafeInteger(row.version) || row.version < 1 || seen.has(key) || !projectCatalogPayloadMatches(row.payload_json, projectId, row.kind, row.id) || `sha256:${createHash12("sha256").update(row.payload_json).digest("hex")}` !== row.payload_digest)
+      if (!row.kind || !row.id || !Number.isSafeInteger(row.version) || row.version < 1 || seen.has(key) || !projectCatalogPayloadMatches(row.payload_json, projectId, row.kind, row.id) || `sha256:${createHash13("sha256").update(row.payload_json).digest("hex")}` !== row.payload_digest)
         throw new Error("Project catalog restore row is invalid");
       seen.add(key);
     }
@@ -8481,7 +8526,7 @@ var CraftStore = class {
     const seen = /* @__PURE__ */ new Set();
     for (const row of rows) {
       const key = JSON.stringify([row.kind, row.id, row.version]);
-      if (!row.kind || !row.id || !Number.isSafeInteger(row.version) || row.version < 1 || seen.has(key) || !projectCatalogPayloadMatches(row.payload_json, projectId, row.kind, row.id) || `sha256:${createHash12("sha256").update(row.payload_json).digest("hex")}` !== row.payload_digest)
+      if (!row.kind || !row.id || !Number.isSafeInteger(row.version) || row.version < 1 || seen.has(key) || !projectCatalogPayloadMatches(row.payload_json, projectId, row.kind, row.id) || `sha256:${createHash13("sha256").update(row.payload_json).digest("hex")}` !== row.payload_digest)
         throw new Error("Project catalog retirement row is invalid");
       seen.add(key);
     }
@@ -8507,7 +8552,7 @@ var CraftStore = class {
     const seen = /* @__PURE__ */ new Set();
     for (const row of rows) {
       const key = JSON.stringify([row.kind, row.id, row.version]);
-      if (!row.kind || !row.id || !Number.isSafeInteger(row.version) || row.version < 1 || seen.has(key) || !projectCatalogPayloadMatches(row.payload_json, projectId, row.kind, row.id) || `sha256:${createHash12("sha256").update(row.payload_json).digest("hex")}` !== row.payload_digest)
+      if (!row.kind || !row.id || !Number.isSafeInteger(row.version) || row.version < 1 || seen.has(key) || !projectCatalogPayloadMatches(row.payload_json, projectId, row.kind, row.id) || `sha256:${createHash13("sha256").update(row.payload_json).digest("hex")}` !== row.payload_digest)
         throw new Error("Project catalog restore row is invalid");
       seen.add(key);
     }
@@ -8526,21 +8571,21 @@ var CraftStore = class {
       return { restored, idempotent: restored === 0 };
     });
   }
-  remove(kind, id) {
+  remove(kind, id2) {
     this.assertOwnerWritable();
     this.assertLifecycleAuthority(kind);
     if (this.#learningPathRepair)
       throw new Error("Learning path repair cannot remove records");
     if (["context_learning_enrollment", "scope_alias", "project_identity"].includes(kind) && !this.#learningMutationDepth) {
-      const current = this.find(kind, id);
+      const current = this.find(kind, id2);
       if (current)
-        return this.protectedLearningMutation(kind, id, current, () => this.remove(kind, id));
+        return this.protectedLearningMutation(kind, id2, current, () => this.remove(kind, id2));
     }
     return this.transaction((main) => {
-      const rows = main.prepare("SELECT version FROM records WHERE kind=? AND id=?").all(kind, id);
+      const rows = main.prepare("SELECT version FROM records WHERE kind=? AND id=?").all(kind, id2);
       const partitions = /* @__PURE__ */ new Map();
       for (const row of rows) {
-        const pointer = this.partitionPointer(kind, id, Number(row.version));
+        const pointer = this.partitionPointer(kind, id2, Number(row.version));
         if (pointer) {
           this.assertCurrentPartitionPointer(pointer);
           if (!partitions.has(pointer.file))
@@ -8548,11 +8593,11 @@ var CraftStore = class {
         }
       }
       for (const [file, target] of partitions) {
-        const versions = target.prepare("SELECT id,version FROM records WHERE kind=? AND (id=? OR json_extract(payload_json,'$._craft_logical_record_id')=?)").all(kind, id, id);
+        const versions = target.prepare("SELECT id,version FROM records WHERE kind=? AND (id=? OR json_extract(payload_json,'$._craft_logical_record_id')=?)").all(kind, id2, id2);
         for (const row of versions)
-          this.#pendingMemoryDeletes.push({ file, kind, id: String(row.id), logicalId: id, version: Number(row.version) });
+          this.#pendingMemoryDeletes.push({ file, kind, id: String(row.id), logicalId: id2, version: Number(row.version) });
       }
-      return Number(main.prepare("DELETE FROM records WHERE kind=? AND id=?").run(kind, id).changes);
+      return Number(main.prepare("DELETE FROM records WHERE kind=? AND id=?").run(kind, id2).changes);
     });
   }
   assertCurrentPartitionPointer(pointer) {
@@ -8580,7 +8625,7 @@ var CraftStore = class {
         throw new Error("Context migration source is missing");
       const payload2 = JSON.parse(String(row.payload_json));
       const pointer = this.partitionPointerFromPayload(payload2);
-      if (!pointer && entry.source_digest !== void 0 && entry.source_digest !== `sha256:${createHash12("sha256").update(String(row.payload_json)).digest("hex")}`)
+      if (!pointer && entry.source_digest !== void 0 && entry.source_digest !== `sha256:${createHash13("sha256").update(String(row.payload_json)).digest("hex")}`)
         throw new Error("Context migration preflight source changed");
       if (pointer) {
         if (pointer.domain !== "context")
@@ -8641,16 +8686,16 @@ var CraftStore = class {
     if (!/^legacy-partition-[a-f0-9]{64}\.json$/u.test(name))
       throw new Error("Context migration backup name is invalid");
     const directory = join11(this.paths.backupsDir, "context-migration", "backups");
-    for (const path11 of [this.paths.root, this.paths.backupsDir, join11(this.paths.backupsDir, "context-migration"), directory]) {
-      const stat2 = lstatSync7(path11);
+    for (const path12 of [this.paths.root, this.paths.backupsDir, join11(this.paths.backupsDir, "context-migration"), directory]) {
+      const stat2 = lstatSync7(path12);
       if (stat2.isSymbolicLink() || !stat2.isDirectory())
         throw new Error("Context migration backup directory is unsafe");
     }
-    const path10 = join11(directory, name), stat = lstatSync7(path10);
+    const path11 = join11(directory, name), stat = lstatSync7(path11);
     if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 21e7)
       throw new Error("Context migration backup is unsafe");
-    const content = readFileSync6(path10, "utf8");
-    if (name !== `legacy-partition-${createHash12("sha256").update(content).digest("hex")}.json`)
+    const content = readFileSync6(path11, "utf8");
+    if (name !== `legacy-partition-${createHash13("sha256").update(content).digest("hex")}.json`)
       throw new Error("Context migration backup digest mismatch");
     const backup2 = JSON.parse(content);
     if (backup2.schema !== "craft.capability-partition-migration-backup.v1" || backup2.domain !== "context" || backup2.scope?.kind !== "session" || !parseSessionStorageScopeId(backup2.scope.id) || !Array.isArray(backup2.records) || backup2.records.length < 1 || backup2.records.length > 500)
@@ -8694,7 +8739,7 @@ var CraftStore = class {
       grouped.set(String(row.id), group);
     }
     const eligible = [], pending = [];
-    for (const [id, versions] of grouped) {
+    for (const [id2, versions] of grouped) {
       const payloads = versions.map((row) => this.recordPayload(row));
       if (payloads.every((value) => value.subject_type === "device"))
         continue;
@@ -8706,18 +8751,18 @@ var CraftStore = class {
       if (typeof project === "string" && /^project:[a-f0-9]{64}$/u.test(project) && typeof key === "string" && key.startsWith("local:") && payloads.every((value) => value.device_id === "local" && ["directory", "file"].includes(String(value.subject_type)))) {
         try {
           const roots = this.projectRoots(project);
-          const path10 = realpathSync4(key.slice("local:".length));
+          const path11 = realpathSync4(key.slice("local:".length));
           if (roots.length === 1) {
-            const inside = relative4(roots[0], path10);
+            const inside = relative4(roots[0], path11);
             verified = inside !== ".." && !inside.startsWith(`..${sep4}`) && !isAbsolute5(inside);
           }
         } catch {
         }
       }
       if (verified)
-        eligible.push({ kind: "craft_note", id, project_id: project, versions: versions.map((row) => Number(row.version)), rows_digest: `sha256:${createHash12("sha256").update(JSON.stringify(versions)).digest("hex")}` });
+        eligible.push({ kind: "craft_note", id: id2, project_id: project, versions: versions.map((row) => Number(row.version)), rows_digest: `sha256:${createHash13("sha256").update(JSON.stringify(versions)).digest("hex")}` });
       else
-        pending.push({ kind: "craft_note", id, reason: "project_or_path_unverified" });
+        pending.push({ kind: "craft_note", id: id2, reason: "project_or_path_unverified" });
     }
     const relatedGroups = /* @__PURE__ */ new Map();
     for (const row of rows.filter((row2) => row2.kind !== "craft_note")) {
@@ -8727,7 +8772,7 @@ var CraftStore = class {
       relatedGroups.set(groupKey, group);
     }
     for (const versions of relatedGroups.values()) {
-      const kind = String(versions[0].kind), id = String(versions[0].id);
+      const kind = String(versions[0].kind), id2 = String(versions[0].id);
       const payloads = versions.map((row) => this.recordPayload(row));
       const references2 = payloads.map((value) => kind === "craft_note_qualification_cursor" ? typeof value.note_id === "string" && value.note_id ? `id:${value.note_id}` : null : kind === "craft_note_usage" ? typeof value.subject_type === "string" && typeof value.subject_key === "string" ? `subject:${value.subject_type}:${value.subject_key}` : null : typeof value.path === "string" && value.path ? `subject:directory:${String(value.device_id ?? "local")}:${value.path}` : null);
       const matches = /* @__PURE__ */ new Set();
@@ -8739,12 +8784,12 @@ var CraftStore = class {
         }
       const linked = matches.size === 1 ? eligible.find((item) => item.kind === "craft_note" && item.id === [...matches][0]) : void 0;
       if (linked)
-        eligible.push({ kind, id, project_id: linked.project_id, parent_note_id: linked.id, versions: versions.map((row) => Number(row.version)), rows_digest: `sha256:${createHash12("sha256").update(JSON.stringify(versions)).digest("hex")}` });
+        eligible.push({ kind, id: id2, project_id: linked.project_id, parent_note_id: linked.id, versions: versions.map((row) => Number(row.version)), rows_digest: `sha256:${createHash13("sha256").update(JSON.stringify(versions)).digest("hex")}` });
       else
-        pending.push({ kind, id, reason: "related_scope_unverified" });
+        pending.push({ kind, id: id2, reason: "related_scope_unverified" });
     }
     const manifest = { eligible, pending };
-    return { ...manifest, digest: `sha256:${createHash12("sha256").update(JSON.stringify(manifest)).digest("hex")}` };
+    return { ...manifest, digest: `sha256:${createHash13("sha256").update(JSON.stringify(manifest)).digest("hex")}` };
   }
   /** Copy all versions, verify each copy, then atomically publish the central pointers. */
   migrateLegacyNotes(expectedDigest) {
@@ -8760,27 +8805,27 @@ var CraftStore = class {
       plan = this.create("notes_migration_plan", planId, { digest: expectedDigest, eligible: preview.eligible, pending: preview.pending });
     }
     const manifest = { eligible: plan.eligible, pending: plan.pending };
-    if (plan.digest !== expectedDigest || !Array.isArray(plan.eligible) || !Array.isArray(plan.pending) || `sha256:${createHash12("sha256").update(JSON.stringify(manifest)).digest("hex")}` !== expectedDigest)
+    if (plan.digest !== expectedDigest || !Array.isArray(plan.eligible) || !Array.isArray(plan.pending) || `sha256:${createHash13("sha256").update(JSON.stringify(manifest)).digest("hex")}` !== expectedDigest)
       throw new Error("Notes migration plan changed");
     const eligible = plan.eligible;
     let migrated = 0, alreadyCurrent = 0;
     for (const entry of eligible) {
-      const kind = String(entry.kind), id = String(entry.id), project = String(entry.project_id);
+      const kind = String(entry.kind), id2 = String(entry.id), project = String(entry.project_id);
       const scope = { kind: "project", id: project };
       const plannedVersions = entry.versions;
-      const pointers = plannedVersions.map((version2) => this.partitionPointer(kind, id, version2));
+      const pointers = plannedVersions.map((version2) => this.partitionPointer(kind, id2, version2));
       if (pointers.every((pointer) => pointer?.domain === "notes")) {
         if (pointers.some((pointer) => pointer.scope.kind !== "project" || pointer.scope.id !== project))
           throw new Error("Notes migration project scope changed");
         for (const version2 of plannedVersions)
-          this.get(kind, id, version2);
+          this.get(kind, id2, version2);
         alreadyCurrent++;
         continue;
       }
       if (pointers.some((pointer) => pointer !== null))
         throw new Error("Notes migration version pointers changed");
-      const rows = this.database.prepare("SELECT kind,id,version,payload_json,created_at,updated_at FROM records WHERE kind=? AND id=? AND json_extract(payload_json,'$._notes_partition') IS NULL ORDER BY version").all(kind, id);
-      if (JSON.stringify(rows.map((row) => Number(row.version))) !== JSON.stringify(entry.versions) || `sha256:${createHash12("sha256").update(JSON.stringify(rows)).digest("hex")}` !== entry.rows_digest)
+      const rows = this.database.prepare("SELECT kind,id,version,payload_json,created_at,updated_at FROM records WHERE kind=? AND id=? AND json_extract(payload_json,'$._notes_partition') IS NULL ORDER BY version").all(kind, id2);
+      if (JSON.stringify(rows.map((row) => Number(row.version))) !== JSON.stringify(entry.versions) || `sha256:${createHash13("sha256").update(JSON.stringify(rows)).digest("hex")}` !== entry.rows_digest)
         throw new Error("Notes migration versions changed");
       if (kind === "craft_note") {
         const note = this.recordPayload(rows[0]);
@@ -8788,8 +8833,8 @@ var CraftStore = class {
         let inside = false;
         try {
           if (roots.length === 1 && typeof note.subject_key === "string" && note.subject_key.startsWith("local:")) {
-            const path10 = realpathSync4(note.subject_key.slice("local:".length));
-            const relativePath = relative4(roots[0], path10);
+            const path11 = realpathSync4(note.subject_key.slice("local:".length));
+            const relativePath = relative4(roots[0], path11);
             inside = relativePath !== ".." && !relativePath.startsWith(`..${sep4}`) && !isAbsolute5(relativePath);
           }
         } catch {
@@ -8813,16 +8858,16 @@ var CraftStore = class {
             if (kind === "craft_note" && payload2.project_assignment_status === "pending")
               delete payload2.project_assignment_status;
             const encoded = JSON.stringify(payload2), version2 = Number(row.version);
-            const prior = target.database.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? AND version=?").get(kind, id, version2);
+            const prior = target.database.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? AND version=?").get(kind, id2, version2);
             if (prior && prior.payload_json !== encoded)
               throw new Error("Notes migration target collision");
             if (!prior)
-              target.database.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, id, version2, encoded, String(row.created_at), String(row.updated_at));
-            const copied = target.database.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? AND version=?").get(kind, id, version2);
+              target.database.prepare("INSERT INTO records(kind,id,version,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?)").run(kind, id2, version2, encoded, String(row.created_at), String(row.updated_at));
+            const copied = target.database.prepare("SELECT payload_json FROM records WHERE kind=? AND id=? AND version=?").get(kind, id2, version2);
             if (copied.payload_json !== encoded)
               throw new Error("Notes migration readback mismatch");
           }
-          const publishedRows = main.prepare("SELECT version,payload_json FROM records WHERE kind=? AND id=? AND json_extract(payload_json,'$._notes_partition') IS NOT NULL ORDER BY version").all(kind, id);
+          const publishedRows = main.prepare("SELECT version,payload_json FROM records WHERE kind=? AND id=? AND json_extract(payload_json,'$._notes_partition') IS NOT NULL ORDER BY version").all(kind, id2);
           const publishedVersions = publishedRows.map((row) => {
             const pointer = this.partitionPointerFromPayload(JSON.parse(row.payload_json));
             if (pointer?.domain !== "notes" || pointer.scope.kind !== "project" || pointer.scope.id !== project)
@@ -8830,7 +8875,7 @@ var CraftStore = class {
             return Number(row.version);
           });
           const expectedVersions = [.../* @__PURE__ */ new Set([...plannedVersions, ...publishedVersions])].sort((a, b) => a - b);
-          const targetVersions = target.database.prepare("SELECT version FROM records WHERE kind=? AND id=? ORDER BY version").all(kind, id);
+          const targetVersions = target.database.prepare("SELECT version FROM records WHERE kind=? AND id=? ORDER BY version").all(kind, id2);
           if (JSON.stringify(targetVersions.map((row) => Number(row.version))) !== JSON.stringify(expectedVersions))
             throw new Error("Notes migration target version set conflicts");
         });
@@ -8839,7 +8884,7 @@ var CraftStore = class {
           if (kind === "craft_note" && payload2.project_assignment_status === "pending")
             delete payload2.project_assignment_status;
           const header = JSON.stringify(this.memoryHeader(payload2, scope, target.file, "notes"));
-          const changed = main.prepare("UPDATE records SET payload_json=? WHERE kind=? AND id=? AND version=? AND payload_json=?").run(header, kind, id, Number(row.version), String(row.payload_json));
+          const changed = main.prepare("UPDATE records SET payload_json=? WHERE kind=? AND id=? AND version=? AND payload_json=?").run(header, kind, id2, Number(row.version), String(row.payload_json));
           if (Number(changed.changes) !== 1)
             throw new Error("Notes migration changed concurrently");
         }
@@ -8858,14 +8903,14 @@ var CraftStore = class {
     const moves = [];
     let alreadyCurrent = 0;
     const unique = /* @__PURE__ */ new Set();
-    for (const { kind, id, version: version2 } of entries) {
-      if (!kind || !id || !Number.isSafeInteger(version2) || version2 < 1)
+    for (const { kind, id: id2, version: version2 } of entries) {
+      if (!kind || !id2 || !Number.isSafeInteger(version2) || version2 < 1)
         throw new Error("Legacy partition identity is invalid");
-      const key = JSON.stringify([kind, id, version2]);
+      const key = JSON.stringify([kind, id2, version2]);
       if (unique.has(key))
         throw new Error("Legacy partition migration page repeats an identity");
       unique.add(key);
-      const central = this.database.prepare("SELECT payload_json,created_at,updated_at FROM records WHERE kind=? AND id=? AND version=?").get(kind, id, version2);
+      const central = this.database.prepare("SELECT payload_json,created_at,updated_at FROM records WHERE kind=? AND id=? AND version=?").get(kind, id2, version2);
       if (!central)
         throw new Error("Legacy partition pointer is missing");
       const pointer = this.partitionPointerFromPayload(JSON.parse(central.payload_json));
@@ -8877,13 +8922,13 @@ var CraftStore = class {
         continue;
       }
       const source = this.memoryDatabaseForRead(pointer.scope, pointer.domain, pointer.file);
-      const physicalId = pointer.recordId ?? id;
+      const physicalId = pointer.recordId ?? id2;
       const row = source.database.prepare("SELECT payload_json,created_at,updated_at FROM records WHERE kind=? AND id=? AND version=?").get(kind, physicalId, version2);
       if (!row)
         throw new Error("Legacy partition row is missing");
       moves.push({
         kind,
-        id,
+        id: id2,
         version: version2,
         domain: pointer.domain,
         scope: pointer.scope,
@@ -8899,8 +8944,8 @@ var CraftStore = class {
     if (!moves.length)
       return { migrated: 0, already_current: alreadyCurrent, backup_directory: null };
     const migrationRoot = join11(this.paths.backupsDir, "storage-migration");
-    for (const path10 of [this.paths.root, this.paths.backupsDir]) {
-      const stat = lstatSync7(path10);
+    for (const path11 of [this.paths.root, this.paths.backupsDir]) {
+      const stat = lstatSync7(path11);
       if (stat.isSymbolicLink() || !stat.isDirectory())
         throw new Error("Storage migration backup path must use regular directories");
     }
@@ -8923,7 +8968,7 @@ var CraftStore = class {
     }
     const backupManifest = [];
     for (const [source, database] of sources) {
-      const destination = join11(backupDirectory, `${backupManifest.length}-${createHash12("sha256").update(source).digest("hex").slice(0, 16)}.db`);
+      const destination = join11(backupDirectory, `${backupManifest.length}-${createHash13("sha256").update(source).digest("hex").slice(0, 16)}.db`);
       await backup(database, destination);
       const check = new DatabaseSync4(destination, { readOnly: true });
       try {
@@ -9003,27 +9048,27 @@ var CraftStore = class {
       file,
       ...isLegacySafeSessionId(scope.id) ? [
         join11("/tmp", ".craft_data", "memory", scope.id, "memory.db"),
-        join11("/tmp", ".craft_data", "memory", createHash12("sha256").update(scope.id).digest("hex").slice(0, 32), "memory.db")
+        join11("/tmp", ".craft_data", "memory", createHash13("sha256").update(scope.id).digest("hex").slice(0, 32), "memory.db")
       ] : []
     ] : [file];
     const canonicalFiles = new Set(files.map(canonicalCandidatePath));
     for (const databases of [this.#memoryDatabases, this.#memoryReadDatabases]) {
-      for (const [path10, database] of databases) {
-        if (!canonicalFiles.has(canonicalCandidatePath(path10)))
+      for (const [path11, database] of databases) {
+        if (!canonicalFiles.has(canonicalCandidatePath(path11)))
           continue;
         database.close();
-        databases.delete(path10);
+        databases.delete(path11);
       }
     }
   }
   closeContextScope(scope) {
     const file = canonicalCandidatePath(this.partitionDatabaseFile("context", scope, false));
     for (const databases of [this.#memoryDatabases, this.#memoryReadDatabases]) {
-      for (const [path10, database] of databases) {
-        if (canonicalCandidatePath(path10) !== file)
+      for (const [path11, database] of databases) {
+        if (canonicalCandidatePath(path11) !== file)
           continue;
         database.close();
-        databases.delete(path10);
+        databases.delete(path11);
       }
     }
   }
@@ -9104,12 +9149,12 @@ var CraftStore = class {
       return this.traceStore(traceId).remove(traceId, eventIds, feedbackIds, telemetryIds);
     return this.transaction((database) => {
       let changes = Number(database.prepare("DELETE FROM records WHERE kind='trace' AND id=?").run(traceId).changes);
-      for (const id of eventIds)
-        changes += Number(database.prepare("DELETE FROM records WHERE kind='trace_event' AND id=?").run(id).changes);
-      for (const id of feedbackIds)
-        changes += Number(database.prepare("DELETE FROM records WHERE kind='trace_feedback' AND id=?").run(id).changes);
-      for (const id of telemetryIds)
-        changes += Number(database.prepare("DELETE FROM records WHERE kind='telemetry_event' AND id=? AND json_extract(payload_json, '$.trace_id')=?").run(id, traceId).changes);
+      for (const id2 of eventIds)
+        changes += Number(database.prepare("DELETE FROM records WHERE kind='trace_event' AND id=?").run(id2).changes);
+      for (const id2 of feedbackIds)
+        changes += Number(database.prepare("DELETE FROM records WHERE kind='trace_feedback' AND id=?").run(id2).changes);
+      for (const id2 of telemetryIds)
+        changes += Number(database.prepare("DELETE FROM records WHERE kind='telemetry_event' AND id=? AND json_extract(payload_json, '$.trace_id')=?").run(id2, traceId).changes);
       changes += Number(database.prepare("DELETE FROM events WHERE stream=?").run(`trace:${traceId}`).changes);
       return changes;
     });
@@ -9159,7 +9204,7 @@ var CraftStore = class {
 };
 
 // ../craft-common/craft-common-log/dist/telemetry.js
-import { createHash as createHash13, randomUUID as randomUUID7 } from "node:crypto";
+import { createHash as createHash14, randomUUID as randomUUID7 } from "node:crypto";
 var SAFE_KEY = /^(?:reason_code|database_(?:role|phase)|busy_timeout_ms|waited_ms|retryable|(?:[a-z][a-z0-9_]*_)?(?:id|digest|count|bytes|duration_ms|status|stage|provider|model|unit|cost_usd|input_tokens|output_tokens|name))$/u;
 var SECRET2 = /(?:api[_-]?key|authorization|cookie|password|secret|token)\s*[:=]/iu;
 function required(value, field) {
@@ -9195,7 +9240,7 @@ function telemetryEvent(input) {
   const evidence = input.evidence_ids ?? [];
   if (!Array.isArray(evidence) || evidence.length > 32)
     throw new Error("telemetry evidence_ids must be a bounded array");
-  const evidence_ids = [...new Set(evidence.map((id) => required(id, "evidence_id")))];
+  const evidence_ids = [...new Set(evidence.map((id2) => required(id2, "evidence_id")))];
   if (input.signal === "evaluation" && input.outcome === "verified" && !evidence_ids.length)
     throw new Error("verified evaluation requires evidence_ids");
   if (input.signal === "usage") {
@@ -9230,7 +9275,7 @@ function telemetryEvent(input) {
 }
 
 // ../craft-common/craft-common-log/dist/otlp.js
-import { createHash as createHash14 } from "node:crypto";
+import { createHash as createHash15 } from "node:crypto";
 
 // ../craft-common/craft-common-log/dist/store-sink.js
 var StoreTelemetrySink = class {
@@ -9256,7 +9301,7 @@ var StoreTelemetrySink = class {
 };
 
 // ../craft-common/craft-common-log/dist/journal-sink.js
-import { createHash as createHash15 } from "node:crypto";
+import { createHash as createHash16 } from "node:crypto";
 import { appendFile, mkdir as mkdir2 } from "node:fs/promises";
 import { join as join12 } from "node:path";
 var queueKey = /* @__PURE__ */ Symbol.for("craft.telemetry.journal.pending");
@@ -9337,17 +9382,17 @@ function operationResultStatus(result) {
 function references(result) {
   const outer = object(result), value = Array.isArray(outer.args) ? object(outer.args.find((item) => item && typeof item === "object" && !Array.isArray(item))) : outer, refs = [];
   for (const key of ["receipt", "pack_receipt", "working_set", "procedure", "invocation", "run", "observation", "evidence", "claim", "source", "memory", "index", "workspace", "artifact", "document", "dispatch", "request", "candidate", "proposal", "support"]) {
-    const id = object(value[key]).id;
-    if (ref2(id))
-      refs.push(id);
+    const id2 = object(value[key]).id;
+    if (ref2(id2))
+      refs.push(id2);
   }
   for (const key of ["receipt_id", "invocation_id", "procedure_id", "workspace_id", "index_id", "snapshot_id", "task_id", "task_run_id", "evidence_id", "source_id", "memory_id", "claim_id", "dispatch_id", "request_id", "candidate_id", "proposal_id", "support_id"])
     if (ref2(value[key]))
       refs.push(value[key]);
   for (const key of ["input_refs", "output_refs"])
-    for (const id of Object.values(object(value[key])))
-      if (ref2(id))
-        refs.push(id);
+    for (const id2 of Object.values(object(value[key])))
+      if (ref2(id2))
+        refs.push(id2);
   return [...new Set(refs)].slice(0, 8);
 }
 function currentOperation(store) {
@@ -9383,7 +9428,7 @@ function observeOperation(store, component, operation, input, run, options = {})
           status,
           duration_ms: Math.max(0, performance.now() - started),
           ...phase === "started" ? { input_digest: stableDigest(input ?? null) } : phase === "failed" ? { reason_code: operationErrorCode(error), error_digest: stableDigest(error instanceof Error ? `${error.name}:${error.message}` : String(error)), ...storageFailureAttributes(error) } : { result_digest: stableDigest(result ?? null) },
-          ...Object.fromEntries(refs.map((id, index) => [`${phase === "started" ? "input" : "output"}_ref_${index}_id`, id]))
+          ...Object.fromEntries(refs.map((id2, index) => [`${phase === "started" ? "input" : "output"}_ref_${index}_id`, id2]))
         }
       });
       if (!active.persist) {
@@ -9449,8 +9494,8 @@ var Bm25Index = class {
   get size() {
     return this.#entries.size;
   }
-  add(id, value) {
-    const key = text(id, "id");
+  add(id2, value) {
+    const key = text(id2, "id");
     if (this.#entries.has(key))
       throw new Error(`BM25 document ${key} already exists`);
     const tokens = tokenize(text(value, "value"));
@@ -9483,16 +9528,16 @@ var Bm25Index = class {
         continue;
       const df = this.#documentFrequency.get(term);
       const idf = Math.log(1 + (total - df + 0.5) / (df + 0.5));
-      for (const [id, frequency] of posting) {
-        const entry = this.#entries.get(id);
+      for (const [id2, frequency] of posting) {
+        const entry = this.#entries.get(id2);
         const contribution = idf * (frequency * (this.#k1 + 1) / (frequency + this.#k1 * (1 - this.#b + this.#b * (entry.length / averageLength))));
-        scores.set(id, (scores.get(id) ?? 0) + contribution);
+        scores.set(id2, (scores.get(id2) ?? 0) + contribution);
       }
     }
     const results = [];
-    for (const [id, score] of scores) {
-      const exact = queryIdentifiers.some((term) => this.#entries.get(id).joined.includes(term));
-      results.push({ id, score: score + (exact ? 10 : 0), exact_identifier: exact });
+    for (const [id2, score] of scores) {
+      const exact = queryIdentifiers.some((term) => this.#entries.get(id2).joined.includes(term));
+      results.push({ id: id2, score: score + (exact ? 10 : 0), exact_identifier: exact });
     }
     return results.sort((left, right) => right.score - left.score || left.id.localeCompare(right.id));
   }
@@ -9677,26 +9722,26 @@ var CodeSymbolSearchIndex = class {
   constructor(nodes, searchContext = /* @__PURE__ */ new Map(), enclosingTypeContext = /* @__PURE__ */ new Map(), usage = /* @__PURE__ */ new Map()) {
     this.#usage = usage;
     for (const node of nodes) {
-      const id = String(node.id ?? "");
-      if (!id || this.#byId.has(id)) continue;
+      const id2 = String(node.id ?? "");
+      if (!id2 || this.#byId.has(id2)) continue;
       const name = String(node.name ?? "");
-      const path10 = String(node.path ?? "");
-      const context2 = searchContext.get(id) ?? "";
-      const nameTerms = identifierTerms(name), pathTerms = identifierTerms(path10);
+      const path11 = String(node.path ?? "");
+      const context2 = searchContext.get(id2) ?? "";
+      const nameTerms = identifierTerms(name), pathTerms = identifierTerms(path11);
       const contextTerms = identifierTerms(context2);
-      this.#index.add(id, [...nameTerms, ...pathTerms, String(node.kind ?? ""), String(node.declaration_kind ?? ""), String(node.language ?? "")].join(" "));
-      if (contextTerms.length) this.#contextIndex.add(id, contextTerms.join(" "));
-      this.#byId.set(id, node);
-      this.#nameTermsById.set(id, new Set(nameTerms));
-      this.#pathTermsById.set(id, new Set(pathTerms));
-      this.#ownerTermsById.set(id, new Set(identifierTerms(enclosingTypeContext.get(id) ?? "")));
-      this.#contextTermsById.set(id, new Set(contextTerms));
+      this.#index.add(id2, [...nameTerms, ...pathTerms, String(node.kind ?? ""), String(node.declaration_kind ?? ""), String(node.language ?? "")].join(" "));
+      if (contextTerms.length) this.#contextIndex.add(id2, contextTerms.join(" "));
+      this.#byId.set(id2, node);
+      this.#nameTermsById.set(id2, new Set(nameTerms));
+      this.#pathTermsById.set(id2, new Set(pathTerms));
+      this.#ownerTermsById.set(id2, new Set(identifierTerms(enclosingTypeContext.get(id2) ?? "")));
+      this.#contextTermsById.set(id2, new Set(contextTerms));
       if (node.declaration_kind === "method") this.#methodNames.add(name.toLowerCase());
       const characters = [...name.toLowerCase()];
       for (let offset = 0; offset + 3 <= characters.length; offset++) {
         const trigram = characters.slice(offset, offset + 3).join("");
         const matches = this.#partialNamesByTrigram.get(trigram) ?? /* @__PURE__ */ new Set();
-        matches.add(id);
+        matches.add(id2);
         this.#partialNamesByTrigram.set(trigram, matches);
       }
     }
@@ -9765,10 +9810,10 @@ var CodeSymbolSearchIndex = class {
       return [hit.id, { node, context_boost: contextBoost, usage_boost: usageBoost, score: hit.score + contextBoost + fieldMatch + domainMatches * 30 + ownerDomainMatch + contextMatches * CONTEXT_MATCH_SCORE + explicitContextMatches * 32 + structureMatch + declarationMatch + actionMatch + exactIdentifierMatch + exactWordMatch + namedMethodMatch + constructorMatch + namedActionMatch + ticketNameMatch - genericNamePenalty - compositeNamePenalty - testPathPenalty - actionConflictPenalty + languageMatch + (name === lowered ? 20 : name.startsWith(lowered) ? 5 : name.includes(lowered) ? 2 : 0) + usageBoost }];
     }));
     const characters = [...lowered];
-    const partialCandidates = characters.length >= 3 ? [...this.#partialNamesByTrigram.get(characters.slice(0, 3).join("")) ?? []].map((id) => [id, this.#byId.get(id)]) : [...this.#byId.entries()];
-    for (const [id, node] of partialCandidates) {
+    const partialCandidates = characters.length >= 3 ? [...this.#partialNamesByTrigram.get(characters.slice(0, 3).join("")) ?? []].map((id2) => [id2, this.#byId.get(id2)]) : [...this.#byId.entries()];
+    for (const [id2, node] of partialCandidates) {
       const name = String(node.name ?? "").toLowerCase();
-      if (!results.has(id) && name.includes(lowered)) results.set(id, { node, score: 1, context_boost: 0, usage_boost: 0 });
+      if (!results.has(id2) && name.includes(lowered)) results.set(id2, { node, score: 1, context_boost: 0, usage_boost: 0 });
     }
     return [...results.values()].sort((a, b) => b.score - a.score || String(a.node.path).localeCompare(String(b.node.path)) || String(a.node.id).localeCompare(String(b.node.id))).slice(0, limit);
   }
@@ -9910,13 +9955,13 @@ function locateBody(source, symbolOffset) {
   visit(source);
   return found;
 }
-function buildControlFlowGraph(content, path10, symbolId, symbolOffset) {
+function buildControlFlowGraph(content, path11, symbolId, symbolOffset) {
   if (!Number.isSafeInteger(symbolOffset) || symbolOffset < 0 || symbolOffset > content.length) throw new Error("Control-flow symbol offset is outside the source snapshot");
   if (content.length > 1e6) throw new Error("Control-flow source exceeds the 1 MiB budget");
-  const extension2 = path10.split(".").at(-1)?.toLowerCase();
+  const extension2 = path11.split(".").at(-1)?.toLowerCase();
   if (!extension2 || !["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"].includes(extension2)) throw new Error("Control-flow query requires a TypeScript or JavaScript source file");
   const scriptKind = extension2 === "tsx" ? getTypeScript().ScriptKind.TSX : extension2 === "jsx" ? getTypeScript().ScriptKind.JSX : extension2 === "js" || extension2 === "mjs" || extension2 === "cjs" ? getTypeScript().ScriptKind.JS : getTypeScript().ScriptKind.TS;
-  const source = getTypeScript().createSourceFile(path10, content, getTypeScript().ScriptTarget.Latest, true, scriptKind);
+  const source = getTypeScript().createSourceFile(path11, content, getTypeScript().ScriptTarget.Latest, true, scriptKind);
   const body = locateBody(source, symbolOffset);
   if (!body) throw new Error("Control-flow query requires an indexed function, method, or function-valued declaration");
   const blocks = [];
@@ -9932,10 +9977,10 @@ function buildControlFlowGraph(content, path10, symbolId, symbolOffset) {
     if (blocks.length >= MAX_BLOCKS) throw new Error(`Control-flow graph exceeds ${MAX_BLOCKS} block budget`);
     const start = node ? node.getStart(source) : 0;
     const end = node ? node.getEnd() : 0;
-    const id = `control_flow_block_${stableDigest([symbolId, blocks.length, kind, start, end]).slice(-16)}`;
+    const id2 = `control_flow_block_${stableDigest([symbolId, blocks.length, kind, start, end]).slice(-16)}`;
     const startPosition = sourcePosition(start), endPosition = sourcePosition(end);
     const block = {
-      id,
+      id: id2,
       kind,
       span: {
         start_offset: start,
@@ -10013,7 +10058,7 @@ function buildControlFlowGraph(content, path10, symbolId, symbolOffset) {
       if (incrementor) addEdge(continueTo, condition.id, "loop_back", true);
     }
     const exits = hasCondition ? [{ from_block_id: condition.id, kind: "false" }] : [];
-    for (const id of breaks) exits.push({ from_block_id: id, kind: "break" });
+    for (const id2 of breaks) exits.push({ from_block_id: id2, kind: "break" });
     return { entry: loopEntry, exits };
   };
   const compile = (statement, loop) => {
@@ -10080,8 +10125,8 @@ function buildControlFlowGraph(content, path10, symbolId, symbolOffset) {
   if (fragment.entry) addEdge(entry.id, fragment.entry, "entry");
   else addEdge(entry.id, normalExit.id, "normal");
   connect(fragment.exits, normalExit.id);
-  for (const id of returns) addEdge(id, normalExit.id, "return");
-  for (const id of throws) addEdge(id, exceptionExit.id, "exception");
+  for (const id2 of returns) addEdge(id2, normalExit.id, "return");
+  for (const id2 of throws) addEdge(id2, exceptionExit.id, "exception");
   const parseErrors = source.parseDiagnostics.length;
   if (parseErrors) unsupported.add("SyntaxErrors");
   return {
@@ -10228,17 +10273,17 @@ function solveDataFlowFixedPoint(blocks, edges, definitionsByBlock, definitions,
     changed = false;
     steps++;
     for (const block of blocks) {
-      const id = String(block.id), nextIn = /* @__PURE__ */ new Set();
-      if (!reachable.has(id)) continue;
-      for (const predecessor of predecessors.get(id)) for (const definition of outgoing.get(predecessor)) nextIn.add(definition);
-      const blockDefinitions = definitionsByBlock.get(id) ?? [];
+      const id2 = String(block.id), nextIn = /* @__PURE__ */ new Set();
+      if (!reachable.has(id2)) continue;
+      for (const predecessor of predecessors.get(id2)) for (const definition of outgoing.get(predecessor)) nextIn.add(definition);
+      const blockDefinitions = definitionsByBlock.get(id2) ?? [];
       const generated = blockDefinitions.at(-1);
       const killed = blockDefinitions.length ? new Set(definitions.map((definition) => definition.id)) : /* @__PURE__ */ new Set();
       const nextOut = new Set([...nextIn].filter((definition) => !killed.has(definition)));
       if (generated) nextOut.add(generated.id);
-      if (!sameSet(incoming.get(id), nextIn) || !sameSet(outgoing.get(id), nextOut)) {
-        incoming.set(id, nextIn);
-        outgoing.set(id, nextOut);
+      if (!sameSet(incoming.get(id2), nextIn) || !sameSet(outgoing.get(id2), nextOut)) {
+        incoming.set(id2, nextIn);
+        outgoing.set(id2, nextOut);
         changed = true;
       }
     }
@@ -10254,14 +10299,14 @@ function createDataFlowCompilerHost(fileName, content, source) {
   host.getSourceFile = (value) => value === fileName ? source : void 0;
   return host;
 }
-function buildDataFlowGraph(content, path10, symbolId, symbolOffset, requestedName, queryOptions = {}) {
+function buildDataFlowGraph(content, path11, symbolId, symbolOffset, requestedName, queryOptions = {}) {
   if (!Number.isSafeInteger(symbolOffset) || symbolOffset < 0 || symbolOffset > content.length) throw new Error("Data-flow symbol offset is outside the source snapshot");
   if (content.length > MAX_SOURCE_CHARS) throw new Error("Data-flow source exceeds the 1 MiB budget");
   if (typeof requestedName !== "string" || !requestedName.trim() || requestedName.length > 256) throw new Error("Data-flow variable name is invalid");
-  const extension2 = path10.split(".").at(-1)?.toLowerCase();
+  const extension2 = path11.split(".").at(-1)?.toLowerCase();
   if (!extension2 || !["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"].includes(extension2)) throw new Error("Data-flow query requires a TypeScript or JavaScript source file");
   const scriptKind = extension2 === "tsx" ? getTypeScript().ScriptKind.TSX : extension2 === "jsx" ? getTypeScript().ScriptKind.JSX : ["js", "mjs", "cjs"].includes(extension2) ? getTypeScript().ScriptKind.JS : getTypeScript().ScriptKind.TS;
-  const fileName = `/craft-checkpoint/${path10}`;
+  const fileName = `/craft-checkpoint/${path11}`;
   const source = getTypeScript().createSourceFile(fileName, content, getTypeScript().ScriptTarget.Latest, true, scriptKind);
   const target = locateFunction(source, symbolOffset);
   if (!target) throw new Error("Data-flow query requires an indexed function, method, or function-valued declaration");
@@ -10295,7 +10340,7 @@ function buildDataFlowGraph(content, path10, symbolId, symbolOffset, requestedNa
   else walk(target.body);
   for (const parameter of target.functionLike.parameters) walk(parameter, true);
   if (!variables.size) return { symbol_id: symbolId, variable: requestedName, status: "not_found", candidates: [], definitions: [], uses: [], flows: [], partial_reasons: [], source_content_included: false };
-  const control = buildControlFlowGraph(content, path10, symbolId, symbolOffset);
+  const control = buildControlFlowGraph(content, path11, symbolId, symbolOffset);
   if (control.status !== "complete") for (const reason of control.partial_reasons) unsupported.add(reason);
   const blocks = control.blocks;
   const edges = control.edges;
@@ -10422,11 +10467,11 @@ function buildDataFlowGraph(content, path10, symbolId, symbolOffset, requestedNa
       reachable: fixedPoint.reachable.has(definition.block)
     });
     for (const block of blocks) {
-      const id = String(block.id), state = new Set(fixedPoint.incoming.get(id));
-      const local = variableEvents.filter((event) => event.block === id);
+      const id2 = String(block.id), state = new Set(fixedPoint.incoming.get(id2));
+      const local = variableEvents.filter((event) => event.block === id2);
       for (const event of local) {
         if (event.use) {
-          const reachable = fixedPoint.reachable.has(id);
+          const reachable = fixedPoint.reachable.has(id2);
           uses.push({ id: event.use.id, variable_id: variable.id, name: variable.name, span: event.use.span, reachable });
           if (!reachable) continue;
           for (const definitionId of [...state].sort()) {
@@ -10476,13 +10521,13 @@ import { dirname as dirname8, join as join14, relative as relative7, resolve as 
 
 // craft-codebase/lsp-stdio-client.ts
 import { spawn } from "node:child_process";
-import { createHash as createHash18 } from "node:crypto";
+import { createHash as createHash19 } from "node:crypto";
 import { realpathSync as realpathSync6 } from "node:fs";
 import { relative as relative6, resolve as resolve9, isAbsolute as isAbsolute7, sep as sep5 } from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL as pathToFileURL2 } from "node:url";
 
 // craft-codebase/lsp-config.ts
-import { createHash as createHash16 } from "node:crypto";
+import { createHash as createHash17 } from "node:crypto";
 import { accessSync, closeSync as closeSync5, constants as constants5, existsSync as existsSync11, lstatSync as lstatSync8, openSync as openSync5, readFileSync as readFileSync7, readSync as readSync3, realpathSync as realpathSync5 } from "node:fs";
 import { isAbsolute as isAbsolute6, join as join13, resolve as resolve7 } from "node:path";
 var CODEBASE_LSP_CONFIG = "codebase-lsp.json";
@@ -10623,7 +10668,7 @@ function configuredLspWorkerEnvironment(language2, codebaseDataRoot, inherited =
   return minimalLspEnv(extra, inherited);
 }
 function executableDigest(command) {
-  const hash2 = createHash16("sha256");
+  const hash2 = createHash17("sha256");
   try {
     const stat = lstatSync8(command);
     if (stat.isFile() && !stat.isSymbolicLink()) {
@@ -10642,14 +10687,14 @@ function executableDigest(command) {
     }
   } catch {
   }
-  return `sha256:${createHash16("sha256").update(command, "utf8").digest("hex")}`;
+  return `sha256:${createHash17("sha256").update(command, "utf8").digest("hex")}`;
 }
 function readTrustedLspConfig(configDir) {
-  const path10 = resolve7(configDir, CODEBASE_LSP_CONFIG);
-  if (!existsSync11(path10)) return { path: path10, digest: "none", adapters: [], diagnostics: [] };
+  const path11 = resolve7(configDir, CODEBASE_LSP_CONFIG);
+  if (!existsSync11(path11)) return { path: path11, digest: "none", adapters: [], diagnostics: [] };
   try {
-    if (!lstatSync8(path10).isFile() || lstatSync8(path10).isSymbolicLink()) throw new Error("config_not_regular_file");
-    const raw = readFileSync7(path10, "utf8");
+    if (!lstatSync8(path11).isFile() || lstatSync8(path11).isSymbolicLink()) throw new Error("config_not_regular_file");
+    const raw = readFileSync7(path11, "utf8");
     if (Buffer.byteLength(raw) > 64 * 1024) throw new Error("config_exceeds_budget");
     const parsed2 = JSON.parse(raw);
     if (!parsed2 || typeof parsed2 !== "object" || Array.isArray(parsed2)) throw new Error("invalid_config_shape");
@@ -10666,10 +10711,10 @@ function readTrustedLspConfig(configDir) {
         diagnostics.push({ status: "unavailable", reason: safeReason(error) });
       }
     }
-    return { path: path10, digest: stableDigest({ raw, binaries: adapters.map((adapter) => [adapter.language, adapter.binary_digest ?? null]) }), adapters, diagnostics };
+    return { path: path11, digest: stableDigest({ raw, binaries: adapters.map((adapter) => [adapter.language, adapter.binary_digest ?? null]) }), adapters, diagnostics };
   } catch (error) {
     const reason = safeReason(error);
-    return { path: path10, digest: stableDigest({ error: reason }), adapters: [], diagnostics: [{ status: "unavailable", reason }] };
+    return { path: path11, digest: stableDigest({ error: reason }), adapters: [], diagnostics: [{ status: "unavailable", reason }] };
   }
 }
 function safeReason(error) {
@@ -10703,13 +10748,13 @@ function validateAdapter(value) {
   if (typeof request_timeout_ms !== "number" || !Number.isSafeInteger(request_timeout_ms) || request_timeout_ms < 1 || request_timeout_ms > 12e4) throw new Error("invalid_request_timeout");
   return { language: language2, command, args, analyzer_version, relations, max_documents, relation_symbol_limit, request_timeout_ms, binary_digest };
 }
-function languageIdForFile(path10) {
-  const extension2 = path10.split(".").pop()?.toLowerCase();
+function languageIdForFile(path11) {
+  const extension2 = path11.split(".").pop()?.toLowerCase();
   return extension2 ? LSP_LANGUAGE_IDS[extension2] : void 0;
 }
 
 // craft-codebase/lsp-adapter.ts
-import { createHash as createHash17 } from "node:crypto";
+import { createHash as createHash18 } from "node:crypto";
 
 // craft-codebase/symbol-kind.ts
 var LSP_SYMBOL_KINDS = [
@@ -10794,7 +10839,7 @@ function normalizeLspSymbols(input) {
     documents.set(doc.path, doc);
     const documentEndpoints = /* @__PURE__ */ new Map();
     endpoints.set(doc.path, documentEndpoints);
-    const sourceDigest = createHash17("sha256").update(doc.content).digest("hex");
+    const sourceDigest = createHash18("sha256").update(doc.content).digest("hex");
     if (sourceDigest !== doc.source_digest) throw new Error("LSP source digest mismatch");
     const lines = doc.content.split("\n"), offsets = [0];
     for (let i = 0; i < lines.length - 1; i++) offsets.push(offsets[i] + lines[i].length + 1);
@@ -10814,12 +10859,12 @@ function normalizeLspSymbols(input) {
         if (end < start) throw new Error("LSP range is reversed");
         if (nodes.length >= MAX_LSP_SYMBOLS) omittedSymbols++;
         else {
-          const id = `lsp_${createHash17("sha256").update(JSON.stringify([doc.path, symbol.name, start, end])).digest("hex").slice(0, 24)}`;
+          const id2 = `lsp_${createHash18("sha256").update(JSON.stringify([doc.path, symbol.name, start, end])).digest("hex").slice(0, 24)}`;
           const declarationKind2 = lspDeclarationKind(symbol.kind);
           const declarationStart = fullRange ? offset(fullRange.start) : void 0;
           const declarationEnd = fullRange ? offset(fullRange.end) : void 0;
           const node = {
-            id,
+            id: id2,
             kind: "symbol",
             path: doc.path,
             language: doc.language,
@@ -10870,21 +10915,21 @@ function normalizeLspSymbols(input) {
 // craft-codebase/lsp-relations.ts
 import { fileURLToPath } from "node:url";
 import { relative as relative5, resolve as resolve8 } from "node:path";
-function checkpointPath(path10) {
-  return path10.replaceAll("\\", "/");
+function checkpointPath(path11) {
+  return path11.replaceAll("\\", "/");
 }
-function isCheckpointRelativePath(path10) {
-  const normalized = checkpointPath(path10);
+function isCheckpointRelativePath(path11) {
+  const normalized = checkpointPath(path11);
   return Boolean(normalized) && normalized !== ".." && !normalized.startsWith("../") && !normalized.startsWith("/") && !/^[A-Za-z]:\//u.test(normalized);
 }
 function selectLspRelationSymbols(nodes, limit, prioritizeCallables = false) {
   if (!Number.isSafeInteger(limit) || limit < 1) return [];
   const byPath = /* @__PURE__ */ new Map();
   for (const node of nodes) {
-    const path10 = String(node.path ?? "");
-    const group = byPath.get(path10) ?? [];
+    const path11 = String(node.path ?? "");
+    const group = byPath.get(path11) ?? [];
     group.push(node);
-    byPath.set(path10, group);
+    byPath.set(path11, group);
   }
   const compareText = (left, right) => left < right ? -1 : left > right ? 1 : 0;
   const compareSymbol = (left, right) => {
@@ -10927,17 +10972,17 @@ function collectLspRelations(input) {
   const nodesById = new Map(input.nodes.map((node) => [String(node.id), node]));
   const nodesByPathOffset = /* @__PURE__ */ new Map();
   for (const node of input.nodes) {
-    const path10 = checkpointPath(String(node.path)), offset = Number(node.span.start_offset);
-    if (!nodesByPathOffset.has(path10)) nodesByPathOffset.set(path10, /* @__PURE__ */ new Map());
-    const at = nodesByPathOffset.get(path10);
+    const path11 = checkpointPath(String(node.path)), offset = Number(node.span.start_offset);
+    if (!nodesByPathOffset.has(path11)) nodesByPathOffset.set(path11, /* @__PURE__ */ new Map());
+    const at = nodesByPathOffset.get(path11);
     if (!at.has(offset)) at.set(offset, node);
   }
   for (const raw of input.documents) {
-    const path10 = checkpointPath(String(raw.path)), content = String(raw.content), uri = String(raw.uri);
-    const index = textIndex(content), symbols = flatten(raw.symbols, index, nodesByPathOffset.get(path10) ?? /* @__PURE__ */ new Map());
-    const info = { path: path10, content, uri, index, symbols };
+    const path11 = checkpointPath(String(raw.path)), content = String(raw.content), uri = String(raw.uri);
+    const index = textIndex(content), symbols = flatten(raw.symbols, index, nodesByPathOffset.get(path11) ?? /* @__PURE__ */ new Map());
+    const info = { path: path11, content, uri, index, symbols };
     byUri.set(uri, info);
-    byPath.set(path10, info);
+    byPath.set(path11, info);
   }
   const edges = [], seen = /* @__PURE__ */ new Set();
   let omitted = 0;
@@ -11174,9 +11219,9 @@ function documentForUri(uri, root, byUri, byPath) {
   try {
     const url = new URL(uri);
     if (url.protocol !== "file:") return void 0;
-    const path10 = checkpointPath(relative5(root, resolve8(fileURLToPath(url))));
-    if (!isCheckpointRelativePath(path10)) return void 0;
-    return byPath.get(path10);
+    const path11 = checkpointPath(relative5(root, resolve8(fileURLToPath(url))));
+    if (!isCheckpointRelativePath(path11)) return void 0;
+    return byPath.get(path11);
   } catch {
     return void 0;
   }
@@ -11332,19 +11377,19 @@ async function analyzeLspSnapshot(input, timeoutMs = input.request_timeout_ms ??
   };
   child.stdout.on("data", receive);
   const request = (method, params) => {
-    const id = ++nextId;
+    const id2 = ++nextId;
     return new Promise((resolveRequest, rejectRequest) => {
       const timer = setTimeout(() => {
-        pending.delete(id);
+        pending.delete(id2);
         rejectRequest(new Error(`Language server request timed out: ${method}`));
         child.kill();
       }, timeoutMs);
-      pending.set(id, { method, resolve: resolveRequest, reject: rejectRequest, timer });
+      pending.set(id2, { method, resolve: resolveRequest, reject: rejectRequest, timer });
       try {
-        write({ id, method, ...params === null ? {} : { params } });
+        write({ id: id2, method, ...params === null ? {} : { params } });
       } catch (error) {
         clearTimeout(timer);
-        pending.delete(id);
+        pending.delete(id2);
         rejectRequest(error);
       }
     });
@@ -11758,7 +11803,7 @@ function validateRequest(input, timeoutMs) {
     if (bytes > MAX_DOCUMENT_BYTES) throw new Error("LSP document exceeds byte budget");
     totalBytes += bytes;
     if (totalBytes > MAX_TOTAL_BYTES2) throw new Error("LSP checkpoint exceeds byte budget");
-    if (createHash18("sha256").update(document.content).digest("hex") !== document.source_digest) throw new Error("LSP snapshot digest mismatch");
+    if (createHash19("sha256").update(document.content).digest("hex") !== document.source_digest) throw new Error("LSP snapshot digest mismatch");
     if (document.cached_symbols !== void 0) {
       if (!Array.isArray(document.cached_symbols)) throw new Error("Invalid LSP cached symbols");
       cacheBytes += Buffer.byteLength(JSON.stringify(document.cached_symbols), "utf8");
@@ -11859,10 +11904,10 @@ function isCheckpointUri(uri, cwd, documents) {
   try {
     const url = new URL(uri);
     if (url.protocol !== "file:") return false;
-    const path10 = resolve9(fileURLToPath2(url));
-    const relativePath = relative6(cwd, path10);
+    const path11 = resolve9(fileURLToPath2(url));
+    const relativePath = relative6(cwd, path11);
     if (relativePath === ".." || relativePath.startsWith(`..${sep5}`)) return false;
-    for (const document of documents) if (resolve9(cwd, document.path) === path10) return true;
+    for (const document of documents) if (resolve9(cwd, document.path) === path11) return true;
     return false;
   } catch {
     return false;
@@ -11921,11 +11966,11 @@ function waitForClose(child, timeoutMs) {
 
 // craft-codebase/lsp-diagnostics-query.ts
 async function queryCheckpointDiagnostics(input) {
-  const path10 = input.path.trim();
+  const path11 = input.path.trim();
   const entries = Array.isArray(input.checkpoint.entries) ? input.checkpoint.entries : [];
-  const targetEntry = entries.find((entry) => entry.path === path10);
+  const targetEntry = entries.find((entry) => entry.path === path11);
   if (!targetEntry) throw new Error("Codebase diagnostic path is outside the checkpoint");
-  const languageId = languageIdForFile(path10);
+  const languageId = languageIdForFile(path11);
   if (!languageId) throw new Error("No language-server mapping for diagnostic path");
   const config = readTrustedLspConfig(input.store.paths.configDir);
   const adapter = config.adapters.find((candidate) => candidate.language === languageId);
@@ -11933,7 +11978,7 @@ async function queryCheckpointDiagnostics(input) {
   const languageGroup = /* @__PURE__ */ new Set(["typescript", "typescriptreact", "javascript", "javascriptreact"]);
   const compatibleLanguages = languageGroup.has(languageId) ? languageGroup : /* @__PURE__ */ new Set([languageId]);
   const candidates = entries.filter((entry) => compatibleLanguages.has(languageIdForFile(String(entry.path)) ?? ""));
-  const selectedEntries = [targetEntry, ...candidates.filter((entry) => entry.path !== path10).sort((left, right) => String(left.path).localeCompare(String(right.path)))].slice(0, adapter.max_documents);
+  const selectedEntries = [targetEntry, ...candidates.filter((entry) => entry.path !== path11).sort((left, right) => String(left.path).localeCompare(String(right.path)))].slice(0, adapter.max_documents);
   const omittedDocuments = Math.max(0, candidates.length - selectedEntries.length);
   const snapshotFiles = selectedEntries.map((entry) => input.readSource(String(input.checkpoint.snapshot_root), entry));
   const root = mkdtempSync(join14(tmpdir(), "craft-codebase-diagnostics-"));
@@ -11957,13 +12002,13 @@ async function queryCheckpointDiagnostics(input) {
     const currentConfig = readTrustedLspConfig(input.store.paths.configDir);
     if (currentConfig.digest !== config.digest) throw new Error("Trusted language-server configuration changed during diagnostics query");
     const allItems = result.language_diagnostics;
-    const targetItems = allItems.filter((item) => item.path === path10);
+    const targetItems = allItems.filter((item) => item.path === path11);
     const diagnostics = targetItems.slice(0, input.limit);
     const serverDiagnostics = result.diagnostics;
     const omittedCount = Number(serverDiagnostics.omitted_count) + omittedDocuments + Math.max(0, targetItems.length - diagnostics.length);
     const status = serverDiagnostics.status === "complete" && omittedCount === 0 ? "complete" : "partial";
     const query = {
-      path: path10,
+      path: path11,
       source_digest: String(targetEntry.digest),
       adapter_config_digest: config.digest,
       diagnostic_status: status,
@@ -11972,7 +12017,7 @@ async function queryCheckpointDiagnostics(input) {
       limit: input.limit
     };
     return { query, payload: {
-      path: path10,
+      path: path11,
       source_digest: String(targetEntry.digest),
       diagnostic_status: status,
       diagnostics,
@@ -11986,12 +12031,12 @@ async function queryCheckpointDiagnostics(input) {
   }
 }
 async function queryCheckpointCallers(input) {
-  const path10 = typeof input.target.path === "string" ? input.target.path : "";
+  const path11 = typeof input.target.path === "string" ? input.target.path : "";
   const entries = Array.isArray(input.checkpoint.entries) ? input.checkpoint.entries : [];
-  const targetEntry = entries.find((entry) => entry.path === path10);
+  const targetEntry = entries.find((entry) => entry.path === path11);
   if (!targetEntry) throw new Error("Codebase caller path is outside the checkpoint");
   if (targetEntry.digest !== input.target.source_digest) throw new Error("Codebase caller target source digest does not match the checkpoint");
-  const languageId = languageIdForFile(path10);
+  const languageId = languageIdForFile(path11);
   if (!languageId) throw new Error("No language-server mapping for caller path");
   const config = readTrustedLspConfig(input.store.paths.configDir);
   const adapter = config.adapters.find((candidate) => candidate.language === languageId);
@@ -11999,9 +12044,9 @@ async function queryCheckpointCallers(input) {
   const startOffset = Number(input.target.span?.start_offset);
   const name = typeof input.target.name === "string" ? input.target.name : "";
   if (!name || !Number.isSafeInteger(startOffset) || startOffset < 0) throw new Error("Codebase caller target is invalid");
-  const relationTarget = { path: path10, name, start_offset: startOffset };
+  const relationTarget = { path: path11, name, start_offset: startOffset };
   const candidates = entries.filter((entry) => languageIdForFile(String(entry.path)) === languageId);
-  const selectedEntries = [targetEntry, ...candidates.filter((entry) => entry.path !== path10).sort((left, right) => String(left.path).localeCompare(String(right.path)))].slice(0, adapter.max_documents);
+  const selectedEntries = [targetEntry, ...candidates.filter((entry) => entry.path !== path11).sort((left, right) => String(left.path).localeCompare(String(right.path)))].slice(0, adapter.max_documents);
   const omittedDocuments = Math.max(0, candidates.length - selectedEntries.length);
   const snapshotFiles = selectedEntries.map((entry) => input.readSource(String(input.checkpoint.snapshot_root), entry));
   const root = mkdtempSync(join14(tmpdir(), "craft-codebase-callers-"));
@@ -12032,7 +12077,7 @@ async function queryCheckpointCallers(input) {
     if (currentConfig.digest !== config.digest) throw new Error("Trusted language-server configuration changed during callers query");
     const analysis = result.diagnostics;
     const nodes = result.nodes;
-    const targetNode = nodes.find((node) => node.path === path10 && node.name === name && Number(node.span.start_offset) === startOffset);
+    const targetNode = nodes.find((node) => node.path === path11 && node.name === name && Number(node.span.start_offset) === startOffset);
     const nodeById = new Map(nodes.map((node) => [String(node.id), node]));
     const edges = result.edges.filter((edge) => edge.kind === "calls" && edge.to_node_id === targetNode?.id);
     const callers = edges.map((edge) => ({ caller: nodeById.get(String(edge.from_node_id)), edge })).slice(0, input.limit);
@@ -12041,7 +12086,7 @@ async function queryCheckpointCallers(input) {
     const omittedCount = omittedDocuments + Number(analysis.relation_omitted_count) + Math.max(0, edges.length - callers.length);
     const status = !missingTarget && !targetCallable ? "unsupported" : analysis.relations === "analyzed" && !missingTarget && omittedCount === 0 ? "analyzed" : "partial";
     const query = {
-      path: path10,
+      path: path11,
       name,
       start_offset: startOffset,
       source_digest: String(targetEntry.digest),
@@ -12057,7 +12102,7 @@ async function queryCheckpointCallers(input) {
       limit: input.limit
     };
     return { query, payload: {
-      path: path10,
+      path: path11,
       name,
       source_digest: String(targetEntry.digest),
       relation_status: status,
@@ -12459,7 +12504,7 @@ function createCheckpointCompilerHost(files) {
     getCanonicalFileName: (name) => name,
     useCaseSensitiveFileNames: () => true,
     getNewLine: () => "\n",
-    directoryExists: (name) => [...sources.keys()].some((path10) => path10.startsWith(name.endsWith("/") ? name : `${name}/`))
+    directoryExists: (name) => [...sources.keys()].some((path11) => path11.startsWith(name.endsWith("/") ? name : `${name}/`))
   };
   return host;
 }
@@ -12486,7 +12531,7 @@ function analyzeTypeScript(files, analysisOptions = {}) {
   const checker = program.getTypeChecker();
   const allFiles = new Map(files.map((file) => [file.path, file]));
   const outputPaths = new Set(analysisOptions.include_paths ?? files.map((file) => file.path));
-  if ([...outputPaths].some((path10) => !allFiles.has(path10))) throw new Error("TypeScript analysis include_paths must exist in the checkpoint");
+  if ([...outputPaths].some((path11) => !allFiles.has(path11))) throw new Error("TypeScript analysis include_paths must exist in the checkpoint");
   const nodes = [], edges = [], declarations = /* @__PURE__ */ new Map(), unitDeclarations = /* @__PURE__ */ new Map(), fileNodes = /* @__PURE__ */ new Map();
   const declarationByPathName = /* @__PURE__ */ new Map();
   const dynamicImportBindings = /* @__PURE__ */ new Map();
@@ -12496,29 +12541,29 @@ function analyzeTypeScript(files, analysisOptions = {}) {
   let unitTotalChars = 0;
   let serializedChars = Buffer.byteLength(JSON.stringify({ format: "craft-static-analysis-v1", analyzer: "typescript-checker", analyzer_version: TYPESCRIPT_ANALYZER_VERSION, nodes: [], edges: [], diagnostics: {} }), "utf8");
   let omittedNodes = 0, omittedEdges = 0;
-  const id = (value) => `ts_${stableDigest(value).slice(-24)}`;
+  const id2 = (value) => `ts_${stableDigest(value).slice(-24)}`;
   const span2 = (node) => ({ start_offset: node.getStart(), end_offset: node.getEnd() });
-  const appendUnitFact = (path10, target, fact) => {
-    if (unitBudgetLimited.has(path10)) return;
-    const list = target.get(path10);
+  const appendUnitFact = (path11, target, fact) => {
+    if (unitBudgetLimited.has(path11)) return;
+    const list = target.get(path11);
     const encodedLength = Buffer.byteLength(JSON.stringify(fact), "utf8") + (list.length ? 1 : 0);
-    const currentFileChars = unitChars.get(path10);
+    const currentFileChars = unitChars.get(path11);
     const nextFileChars = currentFileChars + encodedLength;
     if (exceedsTypeScriptFileUnitBudget(currentFileChars, unitTotalChars, encodedLength)) {
-      unitBudgetLimited.add(path10);
+      unitBudgetLimited.add(path11);
       return;
     }
     list.push(fact);
-    target.set(path10, list);
-    unitChars.set(path10, nextFileChars);
+    target.set(path11, list);
+    unitChars.set(path11, nextFileChars);
     unitTotalChars += encodedLength;
   };
   const declarationId = (node) => {
     if (!(getTypeScript().isFunctionDeclaration(node) || getTypeScript().isMethodDeclaration(node) || getTypeScript().isMethodSignature(node) || getTypeScript().isPropertyDeclaration(node) || getTypeScript().isPropertySignature(node) || getTypeScript().isClassDeclaration(node) || getTypeScript().isInterfaceDeclaration(node) || getTypeScript().isTypeAliasDeclaration(node) || getTypeScript().isEnumDeclaration(node) || getTypeScript().isEnumMember(node) || getTypeScript().isVariableDeclaration(node) || getTypeScript().isParameter(node))) return void 0;
     const named = node;
-    const path10 = sources.get(node.getSourceFile().fileName)?.path;
-    if (!named.name || !path10 || outputPaths.has(path10)) return void 0;
-    return id([path10, named.name.getStart(), named.name.getText()]);
+    const path11 = sources.get(node.getSourceFile().fileName)?.path;
+    if (!named.name || !path11 || outputPaths.has(path11)) return void 0;
+    return id2([path11, named.name.getStart(), named.name.getText()]);
   };
   const appendNode = (node, required2) => {
     const encodedLength = Buffer.byteLength(JSON.stringify(node), "utf8") + (nodes.length ? 1 : 0);
@@ -12533,7 +12578,7 @@ function analyzeTypeScript(files, analysisOptions = {}) {
   const sourceFiles = program.getSourceFiles();
   for (const source of sourceFiles) {
     const file = sources.get(source.fileName);
-    const fileId = id([file.path, "file"]);
+    const fileId = id2([file.path, "file"]);
     fileNodes.set(source.fileName, fileId);
     if (outputPaths.has(file.path)) {
       const fileNode = { id: fileId, kind: "file", path: file.path, name: file.path, source_digest: file.digest, language: file.language, external_module: getTypeScript().isExternalModule(source), span: { start_offset: 0, end_offset: 0 } };
@@ -12550,7 +12595,7 @@ function analyzeTypeScript(files, analysisOptions = {}) {
     const visit = (node) => {
       if (getTypeScript().isFunctionDeclaration(node) || getTypeScript().isMethodDeclaration(node) || getTypeScript().isMethodSignature(node) || getTypeScript().isPropertyDeclaration(node) || getTypeScript().isPropertySignature(node) || getTypeScript().isClassDeclaration(node) || getTypeScript().isInterfaceDeclaration(node) || getTypeScript().isTypeAliasDeclaration(node) || getTypeScript().isEnumDeclaration(node) || getTypeScript().isEnumMember(node) || getTypeScript().isVariableDeclaration(node) || getTypeScript().isParameter(node)) {
         if (node.name) {
-          const nodeId2 = id([file.path, node.name.getStart(), node.name.getText()]);
+          const nodeId2 = id2([file.path, node.name.getStart(), node.name.getText()]);
           const functionInitializer = getTypeScript().isVariableDeclaration(node) && node.initializer !== void 0 && (getTypeScript().isArrowFunction(node.initializer) || getTypeScript().isFunctionExpression(node.initializer));
           const declaration2 = getTypeScript().isVariableDeclaration(node) && getTypeScript().isVariableDeclarationList(node.parent) ? node.parent.parent : node;
           const symbolNode = {
@@ -12585,9 +12630,9 @@ function analyzeTypeScript(files, analysisOptions = {}) {
     };
     visit(source);
   }
-  const unresolvedByPath = new Map([...outputPaths].map((path10) => [path10, 0]));
-  const unresolved = (path10) => {
-    unresolvedByPath.set(path10, unresolvedByPath.get(path10) + 1);
+  const unresolvedByPath = new Map([...outputPaths].map((path11) => [path11, 0]));
+  const unresolved = (path11) => {
+    unresolvedByPath.set(path11, unresolvedByPath.get(path11) + 1);
   };
   let externalReferences = 0;
   let inlineInvocations = 0;
@@ -12614,60 +12659,60 @@ function analyzeTypeScript(files, analysisOptions = {}) {
     return !getTypeScript().isIdentifier(target) && !getTypeScript().isPropertyAccessExpression(target);
   };
   const externalImportBindings = /* @__PURE__ */ new Map();
-  const rememberExternalBinding = (path10, name) => {
+  const rememberExternalBinding = (path11, name) => {
     if (!name) return;
-    const set = externalImportBindings.get(path10) ?? /* @__PURE__ */ new Set();
+    const set = externalImportBindings.get(path11) ?? /* @__PURE__ */ new Set();
     set.add(name);
-    externalImportBindings.set(path10, set);
+    externalImportBindings.set(path11, set);
   };
   const unresolvedKinds = { type_reference: 0, heritage: 0, import: 0, call: 0 };
   const externalByPath = /* @__PURE__ */ new Map();
   const localTypeByPath = /* @__PURE__ */ new Map();
   const computedByPath = /* @__PURE__ */ new Map();
   const inlineByPath = /* @__PURE__ */ new Map();
-  const bump = (map, path10) => {
-    map.set(path10, (map.get(path10) ?? 0) + 1);
+  const bump = (map, path11) => {
+    map.set(path11, (map.get(path11) ?? 0) + 1);
   };
   const unresolvedKindsByPath = /* @__PURE__ */ new Map();
-  const kindCountsFor = (path10) => {
-    let counts = unresolvedKindsByPath.get(path10);
+  const kindCountsFor = (path11) => {
+    let counts = unresolvedKindsByPath.get(path11);
     if (!counts) {
       counts = { type_reference: 0, heritage: 0, import: 0, call: 0 };
-      unresolvedKindsByPath.set(path10, counts);
+      unresolvedKindsByPath.set(path11, counts);
     }
     return counts;
   };
-  const unresolvedAs = (path10, kind) => {
+  const unresolvedAs = (path11, kind) => {
     unresolvedKinds[kind] += 1;
-    kindCountsFor(path10)[kind] += 1;
-    unresolved(path10);
+    kindCountsFor(path11)[kind] += 1;
+    unresolved(path11);
   };
-  const externalType = (path10, typeName) => {
+  const externalType = (path11, typeName) => {
     const root = rootTypeName(typeName);
     let typeSymbol = checker.getSymbolAtLocation(typeName);
     if (typeSymbol && typeSymbol.flags & getTypeScript().SymbolFlags.Alias) typeSymbol = checker.getAliasedSymbol(typeSymbol);
     if (typeSymbol?.declarations?.some((declaration2) => getTypeScript().isTypeParameterDeclaration(declaration2))) {
       localTypeParameters += 1;
-      bump(localTypeByPath, path10);
-    } else if (root === "const" || root === "typeof" || root === "infer") external(path10);
-    else if (BUILTIN_TYPE_GLOBALS.has(root) || externalImportBindings.get(path10)?.has(root)) external(path10);
+      bump(localTypeByPath, path11);
+    } else if (root === "const" || root === "typeof" || root === "infer") external(path11);
+    else if (BUILTIN_TYPE_GLOBALS.has(root) || externalImportBindings.get(path11)?.has(root)) external(path11);
     else {
       if (unresolvedTypeSamples.size < 20) unresolvedTypeSamples.add(typeName.getText().slice(0, 60));
-      unresolvedAs(path10, "type_reference");
+      unresolvedAs(path11, "type_reference");
     }
   };
   const unresolvedCallSamples = /* @__PURE__ */ new Set();
   const unresolvedTypeSamples = /* @__PURE__ */ new Set();
   const callSamplesByPath = /* @__PURE__ */ new Map();
-  const rememberCallSample = (path10, name) => {
-    const set = callSamplesByPath.get(path10) ?? /* @__PURE__ */ new Set();
+  const rememberCallSample = (path11, name) => {
+    const set = callSamplesByPath.get(path11) ?? /* @__PURE__ */ new Set();
     if (set.size < 8) set.add(name.slice(0, 60));
-    callSamplesByPath.set(path10, set);
+    callSamplesByPath.set(path11, set);
     if (unresolvedCallSamples.size < 20) unresolvedCallSamples.add(name.slice(0, 60));
   };
-  const external = (path10) => {
+  const external = (path11) => {
     externalReferences += 1;
-    externalByPath.set(path10, (externalByPath.get(path10) ?? 0) + 1);
+    externalByPath.set(path11, (externalByPath.get(path11) ?? 0) + 1);
   };
   const resolveDeclarationTargets = (items) => {
     const graph = /* @__PURE__ */ new Set(), unit = /* @__PURE__ */ new Set();
@@ -12680,12 +12725,12 @@ function analyzeTypeScript(files, analysisOptions = {}) {
     return { graph: [...graph], unit: [...unit] };
   };
   const uniqueDeclarationByName = /* @__PURE__ */ new Map();
-  for (const [node, id2] of declarations) {
+  for (const [node, id3] of declarations) {
     if (!getTypeScript().isIdentifier(node)) continue;
     const name = node.getText();
     const previous = uniqueDeclarationByName.get(name);
-    if (previous === void 0) uniqueDeclarationByName.set(name, id2);
-    else if (previous !== id2) uniqueDeclarationByName.set(name, null);
+    if (previous === void 0) uniqueDeclarationByName.set(name, id3);
+    else if (previous !== id3) uniqueDeclarationByName.set(name, null);
   }
   const fallbackByName = (atName) => uniqueDeclarationByName.get(atName) ?? null;
   const resolveTargets = (at, allowNameFallback = false) => {
@@ -12864,25 +12909,25 @@ function analyzeTypeScript(files, analysisOptions = {}) {
     }
   };
   if (analysisOptions.include_file_units === true) {
-    result.file_units = [...outputPaths].sort().map((path10) => {
+    result.file_units = [...outputPaths].sort().map((path11) => {
       const unit = {
-        path: path10,
-        source_digest: allFiles.get(path10).digest,
+        path: path11,
+        source_digest: allFiles.get(path11).digest,
         analyzer_version: TYPESCRIPT_ANALYZER_VERSION,
-        external_module: getTypeScript().isExternalModule(sourceFiles.find((source) => sources.get(source.fileName)?.path === path10)),
-        nodes: unitNodes.get(path10),
-        edges: unitEdges.get(path10),
-        unresolved_relations: unresolvedByPath.get(path10),
-        external_references: externalByPath.get(path10) ?? 0,
-        unresolved_type_references: kindCountsFor(path10).type_reference,
-        unresolved_heritage: kindCountsFor(path10).heritage,
-        unresolved_imports: kindCountsFor(path10).import,
-        unresolved_calls: kindCountsFor(path10).call,
-        local_type_parameters: localTypeByPath.get(path10) ?? 0,
-        computed_invocations: computedByPath.get(path10) ?? 0,
-        inline_invocations: inlineByPath.get(path10) ?? 0,
-        unresolved_call_samples: [...callSamplesByPath.get(path10) ?? []].sort(),
-        budget_limited: unitBudgetLimited.has(path10)
+        external_module: getTypeScript().isExternalModule(sourceFiles.find((source) => sources.get(source.fileName)?.path === path11)),
+        nodes: unitNodes.get(path11),
+        edges: unitEdges.get(path11),
+        unresolved_relations: unresolvedByPath.get(path11),
+        external_references: externalByPath.get(path11) ?? 0,
+        unresolved_type_references: kindCountsFor(path11).type_reference,
+        unresolved_heritage: kindCountsFor(path11).heritage,
+        unresolved_imports: kindCountsFor(path11).import,
+        unresolved_calls: kindCountsFor(path11).call,
+        local_type_parameters: localTypeByPath.get(path11) ?? 0,
+        computed_invocations: computedByPath.get(path11) ?? 0,
+        inline_invocations: inlineByPath.get(path11) ?? 0,
+        unresolved_call_samples: [...callSamplesByPath.get(path11) ?? []].sort(),
+        budget_limited: unitBudgetLimited.has(path11)
       };
       return { ...unit, unit_digest: typeScriptFileUnitDigest(unit) };
     });
@@ -12994,7 +13039,7 @@ function analyzePythonDataFlow(file, symbol, variable, options = {}) {
 
 // craft-codebase/java-analysis.ts
 import { execFileSync as execFileSync8 } from "node:child_process";
-import { createHash as createHash19 } from "node:crypto";
+import { createHash as createHash20 } from "node:crypto";
 import { existsSync as existsSync13, mkdirSync as mkdirSync9, mkdtempSync as mkdtempSync2, rmSync as rmSync2, writeFileSync as writeFileSync6 } from "node:fs";
 import { tmpdir as tmpdir2 } from "node:os";
 import { delimiter, dirname as dirname10, isAbsolute as isAbsolute8, join as join16 } from "node:path";
@@ -13024,14 +13069,14 @@ function execute2(command, args, input) {
     env: { ...Object.fromEntries(["SystemRoot", "WINDIR", "TMP", "TEMP", "TMPDIR", "PATH", "JAVA_HOME"].flatMap((name) => process.env[name] === void 0 ? [] : [[name, process.env[name]]])) }
   });
 }
-function safeRelativeJavaPath(path10) {
-  return path10.length > 0 && !isAbsolute8(path10) && !path10.includes("\\") && path10.split("/").every((part) => part !== ".." && part !== "") && path10.toLowerCase().endsWith(".java");
+function safeRelativeJavaPath(path11) {
+  return path11.length > 0 && !isAbsolute8(path11) && !path11.includes("\\") && path11.split("/").every((part) => part !== ".." && part !== "") && path11.toLowerCase().endsWith(".java");
 }
 function analyzeJavaControlFlow(file, symbol, options = {}) {
   if (!safeRelativeJavaPath(file.path)) return { diagnostic: { language: "java", status: "failed", reason: "unsafe_java_path" } };
   if (!Number.isSafeInteger(symbol.startOffset) || symbol.startOffset < 0) return { diagnostic: { language: "java", status: "failed", reason: "invalid_symbol_offset" } };
   if (Buffer.byteLength(file.content, "utf8") > MAX_INPUT_BYTES) return { diagnostic: { language: "java", status: "partial", reason: "input_budget_exceeded" } };
-  if (createHash19("sha256").update(file.content, "utf8").digest("hex") !== file.digest)
+  if (createHash20("sha256").update(file.content, "utf8").digest("hex") !== file.digest)
     return { diagnostic: { language: "java", status: "failed", reason: "snapshot_digest_mismatch" } };
   const analyzerPath = options.analyzerPath ?? resolveJavaControlFlowAnalyzerPath(options.cwd, options.fileExists);
   if (!analyzerPath) return { diagnostic: { language: "java", status: "unavailable", reason: "analyzer_not_packaged" } };
@@ -13082,12 +13127,12 @@ function analyzeJavaControlFlow(file, symbol, options = {}) {
 }
 
 // craft-codebase/codebase-index.ts
-import { createHash as createHash21 } from "node:crypto";
+import { createHash as createHash22 } from "node:crypto";
 import { lstatSync as lstatSync10, readFileSync as readFileSync9 } from "node:fs";
 import { isAbsolute as isAbsolute9, relative as relative8, resolve as resolve11 } from "node:path";
 
 // craft-codebase/project-graph-store.ts
-import { createHash as createHash20, randomUUID as randomUUID10 } from "node:crypto";
+import { createHash as createHash21, randomUUID as randomUUID10 } from "node:crypto";
 import { closeSync as closeSync6, existsSync as existsSync14, fsyncSync as fsyncSync4, linkSync as linkSync4, lstatSync as lstatSync9, mkdirSync as mkdirSync10, openSync as openSync6, readFileSync as readFileSync8, unlinkSync as unlinkSync5, writeFileSync as writeFileSync7 } from "node:fs";
 import { join as join17 } from "node:path";
 var GRAPH_RECORD_ID = /^codebase_(?:shard|edge_route)_[A-Za-z0-9_-]{1,128}$/u;
@@ -13108,14 +13153,14 @@ var ProjectGraphStore = class {
     this.directory = safeDirectory(projectRoot, workspaceId, paths);
   }
   /** True only if this publication created the immutable file. */
-  put(id, record2) {
-    if (!GRAPH_RECORD_ID.test(id) || record2.id !== id) throw new Error("Invalid Codebase graph record");
-    const path10 = this.path(id);
-    if (existsSync14(path10)) {
-      if (stableDigest(this.read(id)) !== stableDigest(record2)) throw new Error("Project Codebase graph record integrity failure");
+  put(id2, record2) {
+    if (!GRAPH_RECORD_ID.test(id2) || record2.id !== id2) throw new Error("Invalid Codebase graph record");
+    const path11 = this.path(id2);
+    if (existsSync14(path11)) {
+      if (stableDigest(this.read(id2)) !== stableDigest(record2)) throw new Error("Project Codebase graph record integrity failure");
       return false;
     }
-    const temporary = `${path10}.${process.pid}.${randomUUID10()}.tmp`;
+    const temporary = `${path11}.${process.pid}.${randomUUID10()}.tmp`;
     const fd = openSync6(temporary, "wx", 384);
     try {
       try {
@@ -13125,7 +13170,7 @@ var ProjectGraphStore = class {
       } finally {
         closeSync6(fd);
       }
-      linkSync4(temporary, path10);
+      linkSync4(temporary, path11);
       return true;
     } finally {
       unlinkSync5(temporary);
@@ -13136,53 +13181,53 @@ var ProjectGraphStore = class {
     const created = [];
     try {
       for (const record2 of records) {
-        const id = String(record2.id);
-        if (this.put(id, record2)) created.push(id);
+        const id2 = String(record2.id);
+        if (this.put(id2, record2)) created.push(id2);
       }
       return commit();
     } catch (error) {
       if (error?.committed === true) throw error;
-      for (const id of created) this.remove(id);
+      for (const id2 of created) this.remove(id2);
       throw error;
     }
   }
-  read(id) {
-    const path10 = this.path(id);
-    const stat = lstatSync9(path10);
+  read(id2) {
+    const path11 = this.path(id2);
+    const stat = lstatSync9(path11);
     if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Project Codebase graph record is unsafe");
-    const value = JSON.parse(readFileSync8(path10, "utf8"));
-    if (!value || typeof value !== "object" || Array.isArray(value) || value.id !== id)
+    const value = JSON.parse(readFileSync8(path11, "utf8"));
+    if (!value || typeof value !== "object" || Array.isArray(value) || value.id !== id2)
       throw new Error("Project Codebase graph record is invalid");
     return value;
   }
   recordsDigest(ids) {
-    const records = [...new Set(ids)].sort().map((id) => {
-      this.read(id);
-      return [id, createHash20("sha256").update(readFileSync8(this.path(id))).digest("hex")];
+    const records = [...new Set(ids)].sort().map((id2) => {
+      this.read(id2);
+      return [id2, createHash21("sha256").update(readFileSync8(this.path(id2))).digest("hex")];
     });
     return stableDigest(records);
   }
   recordsFingerprint(ids) {
-    const records = [...new Set(ids)].sort().map((id) => {
-      const stat = lstatSync9(this.path(id));
+    const records = [...new Set(ids)].sort().map((id2) => {
+      const stat = lstatSync9(this.path(id2));
       if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Project Codebase graph record is unsafe");
-      return [id, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs];
+      return [id2, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs];
     });
     return stableDigest(records);
   }
   /** Delete an unreferenced project-local graph record. */
-  remove(id) {
-    if (!GRAPH_RECORD_ID.test(id)) throw new Error("Invalid Codebase graph record id");
-    const path10 = this.path(id);
-    const stat = lstatSync9(path10, { throwIfNoEntry: false });
+  remove(id2) {
+    if (!GRAPH_RECORD_ID.test(id2)) throw new Error("Invalid Codebase graph record id");
+    const path11 = this.path(id2);
+    const stat = lstatSync9(path11, { throwIfNoEntry: false });
     if (!stat) return false;
     if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Project Codebase graph record is unsafe");
-    unlinkSync5(path10);
+    unlinkSync5(path11);
     return true;
   }
-  path(id) {
-    if (!GRAPH_RECORD_ID.test(id)) throw new Error("Invalid Codebase graph record id");
-    return join17(this.directory, `${id}.json`);
+  path(id2) {
+    if (!GRAPH_RECORD_ID.test(id2)) throw new Error("Invalid Codebase graph record id");
+    return join17(this.directory, `${id2}.json`);
   }
 };
 
@@ -13348,17 +13393,17 @@ function relationDiagnosticsSummary(diagnostics) {
   };
 }
 function digest(content) {
-  return createHash21("sha256").update(content).digest("hex");
+  return createHash22("sha256").update(content).digest("hex");
 }
-function safeChild(root, path10) {
-  if (!path10 || isAbsolute9(path10) || path10.split(/[\\/]+/u).includes("..")) throw new Error("Codebase snapshot path is unsafe");
-  return resolve11(root, path10);
+function safeChild(root, path11) {
+  if (!path11 || isAbsolute9(path11) || path11.split(/[\\/]+/u).includes("..")) throw new Error("Codebase snapshot path is unsafe");
+  return resolve11(root, path11);
 }
-function extension(path10) {
-  return path10.slice(path10.lastIndexOf(".") + 1).toLowerCase();
+function extension(path11) {
+  return path11.slice(path11.lastIndexOf(".") + 1).toLowerCase();
 }
-function language(path10) {
-  const ext = extension(path10);
+function language(path11) {
+  const ext = extension(path11);
   return ext === "tsx" || ext === "jsx" ? "jsx" : ext;
 }
 function span(content, offset, length) {
@@ -13370,8 +13415,8 @@ function span(content, offset, length) {
   const endColumn = offset + length - ending.lastIndexOf("\n");
   return { start_offset: offset, end_offset: offset + length, start_line: startLine, start_column: startColumn, end_line: endLine, end_column: endColumn };
 }
-function nodeId(kind, path10, name, at = "") {
-  return `codebase_node_${stableDigest({ kind, path: path10, name, at }).slice(-20)}`;
+function nodeId(kind, path11, name, at = "") {
+  return `codebase_node_${stableDigest({ kind, path: path11, name, at }).slice(-20)}`;
 }
 function edgeId(kind, from, to, sourceSpan) {
   return `codebase_edge_${digestJson({ kind, from, to, sourceSpan }).slice(-20)}`;
@@ -13379,8 +13424,8 @@ function edgeId(kind, from, to, sourceSpan) {
 function edgeRouteBucket(nodeId2) {
   return stableDigest(nodeId2).slice(-2);
 }
-function locationRouteKey(path10) {
-  return `source-location:${path10}`;
+function locationRouteKey(path11) {
+  return `source-location:${path11}`;
 }
 function edgeRoutePayload(route) {
   return {
@@ -13415,7 +13460,7 @@ function graphPayloadDigest(index, value) {
 function componentShardDigest(index, kind) {
   const shardIds = index.shard_ids, shardDigests = index.shard_digests;
   const selected = new Set(index[`${kind === "nodes" ? "node" : "edge"}_shard_ids`]);
-  return digestJson(shardIds.flatMap((id, ordinal) => selected.has(id) ? [shardDigests[ordinal]] : []));
+  return digestJson(shardIds.flatMap((id2, ordinal) => selected.has(id2) ? [shardDigests[ordinal]] : []));
 }
 function contentAddressedShardIds(shardDigests) {
   const shardIds = shardDigests.map((value) => `codebase_shard_${value.slice(-32)}`);
@@ -13557,22 +13602,22 @@ var CodebaseIndexKernel = class {
     const entries = new Map(checkpoint.entries.map((entry) => [String(entry.path), entry]));
     const verifiedByPath = /* @__PURE__ */ new Map();
     for (const source of verifiedSources ?? []) {
-      const path10 = text2(source.path, "repository_source.path");
-      const entry = entries.get(path10);
+      const path11 = text2(source.path, "repository_source.path");
+      const entry = entries.get(path11);
       if (!entry) throw new Error("Analysis path is outside checkpoint");
-      if (verifiedByPath.has(path10) || source.digest !== entry.digest || digest(source.content) !== entry.digest || Buffer.byteLength(source.content) !== Number(entry.size_bytes)) throw new Error(`Analysis source digest mismatch: ${path10}`);
-      verifiedByPath.set(path10, source);
+      if (verifiedByPath.has(path11) || source.digest !== entry.digest || digest(source.content) !== entry.digest || Buffer.byteLength(source.content) !== Number(entry.size_bytes)) throw new Error(`Analysis source digest mismatch: ${path11}`);
+      verifiedByPath.set(path11, source);
     }
     const files = /* @__PURE__ */ new Map();
     const lineStartsByPath = /* @__PURE__ */ new Map();
-    const fileAt = (path10) => {
-      const cached = files.get(path10);
+    const fileAt = (path11) => {
+      const cached = files.get(path11);
       if (cached) return cached;
-      const entry = entries.get(path10);
+      const entry = entries.get(path11);
       if (!entry) throw new Error("Analysis path is outside checkpoint");
-      const verified = verifiedByPath.get(path10);
-      const file = verified ? { ...verified, language: language(path10) } : this.sourceFile(String(checkpoint.snapshot_root), entry);
-      files.set(path10, file);
+      const verified = verifiedByPath.get(path11);
+      const file = verified ? { ...verified, language: language(path11) } : this.sourceFile(String(checkpoint.snapshot_root), entry);
+      files.set(path11, file);
       return file;
     };
     const position = (lineStarts, offset) => {
@@ -13623,16 +13668,16 @@ var CodebaseIndexKernel = class {
     }
     const nodes = input.nodes.map((raw) => {
       const item = raw;
-      const path10 = text2(item.path, "node.path");
-      const file = fileAt(path10);
-      if (item.source_digest !== file.digest) throw new Error(`Analysis source digest mismatch: ${path10}`);
+      const path11 = text2(item.path, "node.path");
+      const file = fileAt(path11);
+      if (item.source_digest !== file.digest) throw new Error(`Analysis source digest mismatch: ${path11}`);
       if (item.kind !== "file" && item.kind !== "symbol") throw new Error("Unsupported analysis node kind");
       if (item.declaration_kind !== void 0 && (typeof item.declaration_kind !== "string" || !item.declaration_kind.trim() || item.declaration_kind.length > 100))
         throw new Error("Analysis declaration kind must be a non-empty string of at most 100 characters");
       return {
         id: identifier2(item.id, "node.id"),
         kind: item.kind,
-        path: path10,
+        path: path11,
         name: text2(item.name, "node.name"),
         source_digest: file.digest,
         span: range(item.span, file),
@@ -13729,8 +13774,8 @@ var CodebaseIndexKernel = class {
     const checkpoint = this.store.get("workspace_checkpoint", String(index.checkpoint_id));
     const entries = new Map(checkpoint.entries.map((entry) => [String(entry.path), entry]));
     for (const item of selected) if (!projection.candidates.some((candidate) => stableDigest(candidate) === stableDigest(item))) throw new Error("Codebase reference was not projected");
-    for (const path10 of new Set(selected.map((item) => String(item.path)))) {
-      const entry = entries.get(path10);
+    for (const path11 of new Set(selected.map((item) => String(item.path)))) {
+      const entry = entries.get(path11);
       if (!entry) throw new Error("Codebase projection path is outside checkpoint");
       this.sourceFile(String(workspace.root_path), entry);
     }
@@ -13755,13 +13800,13 @@ var CodebaseIndexKernel = class {
     const kinds2 = args.relation_kinds === void 0 ? allowedKinds : args.relation_kinds;
     if (!Array.isArray(kinds2) || !kinds2.length || kinds2.some((kind) => typeof kind !== "string" || !allowedKinds.includes(kind)) || new Set(kinds2).size !== kinds2.length) throw new Error("relation_kinds must contain unique supported relation kinds");
     const relationKinds = kinds2;
-    const path10 = args.path === void 0 ? void 0 : text2(args.path, "path");
-    if (path10 !== void 0) {
-      if (isAbsolute9(path10) || path10.split(/[\\/]+/u).includes("..")) throw new Error("Codebase path must stay below the checkpoint");
+    const path11 = args.path === void 0 ? void 0 : text2(args.path, "path");
+    if (path11 !== void 0) {
+      if (isAbsolute9(path11) || path11.split(/[\\/]+/u).includes("..")) throw new Error("Codebase path must stay below the checkpoint");
       const checkpoint = this.store.get("workspace_checkpoint", String(index.checkpoint_id));
-      if (!checkpoint.entries.some((entry) => entry.path === path10)) throw new Error("Codebase path is outside checkpoint");
+      if (!checkpoint.entries.some((entry) => entry.path === path11)) throw new Error("Codebase path is outside checkpoint");
     }
-    const ranked = this.symbolSearch(index).rank(query, Number.MAX_SAFE_INTEGER).filter((item) => path10 === void 0 || item.node.path === path10);
+    const ranked = this.symbolSearch(index).rank(query, Number.MAX_SAFE_INTEGER).filter((item) => path11 === void 0 || item.node.path === path11);
     const selected = ranked.slice(0, limit), exact = ranked.filter((item) => String(item.node.name).toLowerCase() === query.toLowerCase());
     const resolution = exact.length === 1 ? "exact_unique" : exact.length > 1 ? "exact_ambiguous" : selected.length === 0 ? "not_found" : selected.length === 1 ? "candidate" : "ambiguous";
     const nodeCache = { routes: /* @__PURE__ */ new Map(), shards: /* @__PURE__ */ new Map() };
@@ -13786,7 +13831,7 @@ var CodebaseIndexKernel = class {
       workspace,
       {
         query_digest: stableDigest(query),
-        path: path10 ?? null,
+        path: path11 ?? null,
         relation_kinds: relationKinds,
         direction,
         returned_node_ids: selected.map((item) => item.node.id),
@@ -13796,7 +13841,7 @@ var CodebaseIndexKernel = class {
       },
       {
         query,
-        path: path10 ?? null,
+        path: path11 ?? null,
         candidates,
         candidate_count: ranked.length,
         resolution,
@@ -13813,38 +13858,38 @@ var CodebaseIndexKernel = class {
   /** Return a bounded symbol outline for one immutable checkpoint path. */
   symbolsOverview(args) {
     const { index, workspace } = this.readyIndex(args);
-    const path10 = text2(args.path, "path"), limit = bounded(args.limit, "limit", 100, 500);
-    if (isAbsolute9(path10) || path10.split(/[\\/]+/u).includes("..")) throw new Error("Codebase path must stay below the checkpoint");
+    const path11 = text2(args.path, "path"), limit = bounded(args.limit, "limit", 100, 500);
+    if (isAbsolute9(path11) || path11.split(/[\\/]+/u).includes("..")) throw new Error("Codebase path must stay below the checkpoint");
     const checkpoint = this.store.get("workspace_checkpoint", String(index.checkpoint_id));
-    if (!checkpoint.entries.some((entry) => entry.path === path10)) throw new Error("Codebase path is outside checkpoint");
+    if (!checkpoint.entries.some((entry) => entry.path === path11)) throw new Error("Codebase path is outside checkpoint");
     let candidates;
     if (Array.isArray(index.nodes)) candidates = index.nodes;
     else if (Number(index.location_route_version) >= 2) {
       this.assertManifest(index);
-      const bucket = edgeRouteBucket(locationRouteKey(path10));
+      const bucket = edgeRouteBucket(locationRouteKey(path11));
       const descriptor = index.edge_route_shards.find((item) => item.bucket === bucket);
       if (!descriptor) candidates = [];
       else {
         const route = this.graphRecord(index, "codebase_index_edge_route", descriptor.id);
         if (!edgeRouteMatches(index, route, bucket, descriptor.digest))
           throw new Error("Codebase source location route integrity failure");
-        const shardIds = route.locations?.[path10];
-        if (shardIds !== void 0 && (!Array.isArray(shardIds) || shardIds.some((id) => typeof id !== "string"))) throw new Error("Codebase source location route is malformed");
+        const shardIds = route.locations?.[path11];
+        if (shardIds !== void 0 && (!Array.isArray(shardIds) || shardIds.some((id2) => typeof id2 !== "string"))) throw new Error("Codebase source location route is malformed");
         const allowed = new Set(index.shard_ids);
-        if (Array.isArray(shardIds) && shardIds.some((id) => !allowed.has(String(id)))) throw new Error("Codebase source location route references an unknown shard");
+        if (Array.isArray(shardIds) && shardIds.some((id2) => !allowed.has(String(id2)))) throw new Error("Codebase source location route references an unknown shard");
         candidates = [];
         const pathShardIds = shardIds ?? [];
         if (pathShardIds.length) for (const shardId of pathShardIds) candidates.push(...this.readShard(index, shardId).nodes);
       }
     } else candidates = this.loadNodes(index);
-    const symbols = candidates.filter((node) => node.kind === "symbol" && node.path === path10).sort((left, right) => Number(left.span.start_offset) - Number(right.span.start_offset) || Number(right.span.end_offset) - Number(left.span.end_offset) || left.name.localeCompare(right.name));
+    const symbols = candidates.filter((node) => node.kind === "symbol" && node.path === path11).sort((left, right) => Number(left.span.start_offset) - Number(right.span.start_offset) || Number(right.span.end_offset) - Number(left.span.end_offset) || left.name.localeCompare(right.name));
     const selected = symbols.slice(0, limit);
     return this.receipt(
       "symbols_overview",
       index,
       workspace,
-      { path: path10, returned_node_ids: selected.map((node) => node.id), candidate_count: symbols.length, omitted_count: Math.max(0, symbols.length - selected.length) },
-      { path: path10, symbols: selected, candidate_count: symbols.length, omitted_count: Math.max(0, symbols.length - selected.length), truncated: symbols.length > selected.length, content_included: false }
+      { path: path11, returned_node_ids: selected.map((node) => node.id), candidate_count: symbols.length, omitted_count: Math.max(0, symbols.length - selected.length) },
+      { path: path11, symbols: selected, candidate_count: symbols.length, omitted_count: Math.max(0, symbols.length - selected.length), truncated: symbols.length > selected.length, content_included: false }
     );
   }
   /** Read a bounded source window around an indexed symbol from its immutable checkpoint. */
@@ -13998,19 +14043,19 @@ var CodebaseIndexKernel = class {
   /** Resolve one snapshot source position using only digest-bound indexed relation spans. */
   findDefinition(args) {
     const { index, workspace } = this.readyIndex(args);
-    const path10 = text2(args.path, "path"), offset = Number(args.offset), limit = bounded(args.limit, "limit", 20);
-    if (isAbsolute9(path10) || path10.split(/[\\/]+/u).includes("..")) throw new Error("Definition path must stay below the checkpoint");
+    const path11 = text2(args.path, "path"), offset = Number(args.offset), limit = bounded(args.limit, "limit", 20);
+    if (isAbsolute9(path11) || path11.split(/[\\/]+/u).includes("..")) throw new Error("Definition path must stay below the checkpoint");
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("Definition offset must be a non-negative safe integer");
     const checkpoint = this.store.get("workspace_checkpoint", String(index.checkpoint_id));
-    if (!checkpoint.entries.some((entry) => entry.path === path10)) throw new Error("Definition path is outside checkpoint");
+    if (!checkpoint.entries.some((entry) => entry.path === path11)) throw new Error("Definition path is outside checkpoint");
     const nodeCache = { routes: /* @__PURE__ */ new Map(), shards: /* @__PURE__ */ new Map() };
     let edges = [];
     if (Array.isArray(index.edges)) {
       const nodes = this.loadNodes(index), pathByNode = new Map(nodes.map((node) => [node.id, node.path]));
-      edges = index.edges.filter((edge) => pathByNode.get(edge.from_node_id) === path10);
+      edges = index.edges.filter((edge) => pathByNode.get(edge.from_node_id) === path11);
     } else {
       this.assertManifest(index);
-      const routeBucket = edgeRouteBucket(locationRouteKey(path10));
+      const routeBucket = edgeRouteBucket(locationRouteKey(path11));
       const descriptor = index.edge_route_shards.find((item) => item.bucket === routeBucket);
       if (descriptor) {
         const route = this.graphRecord(index, "codebase_index_edge_route", descriptor.id);
@@ -14018,16 +14063,16 @@ var CodebaseIndexKernel = class {
           throw new Error("Codebase source location route integrity failure");
         if (route.locations === void 0) edges = this.loadEdges(index);
         else {
-          const shardIds = route.locations[path10];
-          if (shardIds !== void 0 && (!Array.isArray(shardIds) || shardIds.some((id) => typeof id !== "string"))) throw new Error("Codebase source location route is malformed");
+          const shardIds = route.locations[path11];
+          if (shardIds !== void 0 && (!Array.isArray(shardIds) || shardIds.some((id2) => typeof id2 !== "string"))) throw new Error("Codebase source location route is malformed");
           const allowed = new Set(index.shard_ids);
-          if (Array.isArray(shardIds) && shardIds.some((id) => !allowed.has(String(id)))) throw new Error("Codebase source location route references an unknown shard");
+          if (Array.isArray(shardIds) && shardIds.some((id2) => !allowed.has(String(id2)))) throw new Error("Codebase source location route references an unknown shard");
           for (const shardId of shardIds ?? []) edges.push(...this.readShard(index, shardId).edges);
         }
       } else if (index.location_route_version === void 0) edges = this.loadEdges(index);
       edges = edges.filter((edge) => {
         const from = this.findNode(index, edge.from_node_id, nodeCache);
-        return from.path === path10;
+        return from.path === path11;
       });
     }
     const result = matchDefinitionEdges(edges, offset, limit), candidates = result.candidates;
@@ -14037,8 +14082,8 @@ var CodebaseIndexKernel = class {
       "definition_find",
       index,
       workspace,
-      { path: path10, offset, returned_node_ids: definitions.map((node) => node.id), candidate_count: result.candidate_count, omitted_count: result.omitted_count, ambiguous: result.ambiguous },
-      { path: path10, offset, definitions, relations, candidate_count: result.candidate_count, omitted_count: result.omitted_count, ambiguous: result.ambiguous, candidate_only: true, content_included: false }
+      { path: path11, offset, returned_node_ids: definitions.map((node) => node.id), candidate_count: result.candidate_count, omitted_count: result.omitted_count, ambiguous: result.ambiguous },
+      { path: path11, offset, definitions, relations, candidate_count: result.candidate_count, omitted_count: result.omitted_count, ambiguous: result.ambiguous, candidate_only: true, content_included: false }
     );
   }
   /** Build a bounded, source-free statement CFG from one fresh TS/JS snapshot symbol. */
@@ -14182,7 +14227,7 @@ var CodebaseIndexKernel = class {
       }
       frontier = [...next];
     }
-    const impacted = [...seen].map((id) => this.findNode(index, id, nodeCache)).sort((left, right) => left.id.localeCompare(right.id));
+    const impacted = [...seen].map((id2) => this.findNode(index, id2, nodeCache)).sort((left, right) => left.id.localeCompare(right.id));
     const result = this.receipt(
       "impact_query",
       index,
@@ -14203,7 +14248,7 @@ var CodebaseIndexKernel = class {
     const requested = Array.isArray(args.node_ids) ? args.node_ids.map((item) => text2(item, "node_ids")) : [];
     if (!requested.length || new Set(requested).size !== requested.length) throw new Error("node_ids must contain unique node ids");
     const nodeCache = { routes: /* @__PURE__ */ new Map(), shards: /* @__PURE__ */ new Map() };
-    const nodes = requested.map((id) => this.findNode(index, id, nodeCache)).slice(0, limit).map((node) => ({ node_id: node.id, path: node.path, span: node.span, source_digest: node.source_digest, kind: node.kind, name: node.name }));
+    const nodes = requested.map((id2) => this.findNode(index, id2, nodeCache)).slice(0, limit).map((node) => ({ node_id: node.id, path: node.path, span: node.span, source_digest: node.source_digest, kind: node.kind, name: node.name }));
     return this.receipt("context_slice", index, workspace, { requested_node_ids: requested, returned_node_ids: nodes.map((node) => node.node_id), omitted_count: requested.length - nodes.length }, { references: nodes, content_included: false });
   }
   activation(args) {
@@ -14215,11 +14260,11 @@ var CodebaseIndexKernel = class {
     if (!activation || activation.workspace_id !== workspaceId || activation.status !== "active") throw new Error("Codebase is not explicitly active for this workspace");
   }
   repositoryConfigurationDigest(workspace) {
-    const path10 = safeChild(String(workspace.root_path), ".craft-codebase.json");
-    const stat = lstatSync10(path10, { throwIfNoEntry: false });
+    const path11 = safeChild(String(workspace.root_path), ".craft-codebase.json");
+    const stat = lstatSync10(path11, { throwIfNoEntry: false });
     if (!stat) return null;
     if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("Repository config must be a regular file");
-    return digest(readFileSync9(path10, "utf8"));
+    return digest(readFileSync9(path11, "utf8"));
   }
   readyIndex(args) {
     const index = this.store.get("codebase_index", identifier2(args.index_id, "index_id"));
@@ -14235,12 +14280,12 @@ var CodebaseIndexKernel = class {
     if (workspace.snapshot_storage !== "project_codebase") throw new Error("Project Codebase graph storage is not enabled for this workspace");
     return new ProjectGraphStore(String(workspace.root_path), String(workspace.id), this.store.paths);
   }
-  graphRecord(index, kind, id) {
+  graphRecord(index, kind, id2) {
     if (index.graph_storage === PROJECT_GRAPH_STORAGE) {
       if (this.store.ownerRecords) throw new Error("Codebase graph index was persisted in project storage and must be rebuilt");
-      return this.projectGraphStore(index).read(id);
+      return this.projectGraphStore(index).read(id2);
     }
-    return this.store.get(kind, id);
+    return this.store.get(kind, id2);
   }
   persistIndex(identity, indexId, sourceFileCount, analysis, rawNodes, rawEdges, diagnostics, guard) {
     const nodes = sorted(rawNodes);
@@ -14258,17 +14303,17 @@ var CodebaseIndexKernel = class {
     }
     const nodeById = new Map(nodes.map((node) => [node.id, node]));
     for (const edge of edges) {
-      const path10 = nodeById.get(edge.from_node_id).path;
-      const pathEdges = edgesByPath.get(path10) ?? [];
+      const path11 = nodeById.get(edge.from_node_id).path;
+      const pathEdges = edgesByPath.get(path11) ?? [];
       pathEdges.push(edge);
-      edgesByPath.set(path10, pathEdges);
+      edgesByPath.set(path11, pathEdges);
     }
     const paths = [...nodesByPath.keys()].sort(compareCodePoint);
     const pathsByBucket = /* @__PURE__ */ new Map();
-    for (const path10 of paths) {
-      const bucket = stableDigest({ path: path10 }).slice(-1);
+    for (const path11 of paths) {
+      const bucket = stableDigest({ path: path11 }).slice(-1);
       const bucketPaths = pathsByBucket.get(bucket) ?? [];
-      bucketPaths.push(path10);
+      bucketPaths.push(path11);
       pathsByBucket.set(bucket, bucketPaths);
     }
     const newShard = () => ({ nodes: [], edges: [], bytes: 128 });
@@ -14288,9 +14333,9 @@ var CodebaseIndexKernel = class {
     };
     for (const bucket of [...pathsByBucket.keys()].sort(compareCodePoint)) {
       currentShard = newShard();
-      for (const path10 of pathsByBucket.get(bucket)) {
-        for (const node of nodesByPath.get(path10)) appendToShard("nodes", node);
-        for (const edge of edgesByPath.get(path10) ?? []) appendToShard("edges", edge);
+      for (const path11 of pathsByBucket.get(bucket)) {
+        for (const node of nodesByPath.get(path11)) appendToShard("nodes", node);
+        for (const edge of edgesByPath.get(path11) ?? []) appendToShard("edges", edge);
       }
       if (currentShard.nodes.length || currentShard.edges.length) shards.push(currentShard);
     }
@@ -14298,9 +14343,9 @@ var CodebaseIndexKernel = class {
     const shardIds = contentAddressedShardIds(shardDigests);
     const nodeShardIds = shards.flatMap((shard, ordinal) => shard.nodes.length ? [shardIds[ordinal]] : []);
     const edgeShardIds = shards.flatMap((shard, ordinal) => shard.edges.length ? [shardIds[ordinal]] : []);
-    const shardDigestById = new Map(shardIds.map((id, ordinal) => [id, shardDigests[ordinal]]));
-    const nodeDigest = digestJson(nodeShardIds.map((id) => shardDigestById.get(id)));
-    const edgeDigest = digestJson(edgeShardIds.map((id) => shardDigestById.get(id)));
+    const shardDigestById = new Map(shardIds.map((id2, ordinal) => [id2, shardDigests[ordinal]]));
+    const nodeDigest = digestJson(nodeShardIds.map((id2) => shardDigestById.get(id2)));
+    const edgeDigest = digestJson(edgeShardIds.map((id2) => shardDigestById.get(id2)));
     const graphDigest = digestJson({ node_digest: nodeDigest, edge_digest: edgeDigest });
     const routeBucketsByKey = /* @__PURE__ */ new Map();
     const routeBucketFor = (key) => {
@@ -14328,12 +14373,12 @@ var CodebaseIndexKernel = class {
       byNode.set(nodeId2, shardSet);
       routeBuckets.set(bucket, routes);
     };
-    const routeLocation = (path10, shardId) => {
-      const key = locationRouteKey(path10), bucket = routeBucketFor(key);
+    const routeLocation = (path11, shardId) => {
+      const key = locationRouteKey(path11), bucket = routeBucketFor(key);
       const routes = routeBuckets.get(bucket) ?? { nodes: /* @__PURE__ */ new Map(), incoming: /* @__PURE__ */ new Map(), outgoing: /* @__PURE__ */ new Map(), locations: /* @__PURE__ */ new Map() };
-      const shardSet = routes.locations.get(path10) ?? /* @__PURE__ */ new Set();
+      const shardSet = routes.locations.get(path11) ?? /* @__PURE__ */ new Set();
       shardSet.add(shardId);
-      routes.locations.set(path10, shardSet);
+      routes.locations.set(path11, shardSet);
       routeBuckets.set(bucket, routes);
     };
     shards.forEach((shard, ordinal) => {
@@ -14351,7 +14396,7 @@ var CodebaseIndexKernel = class {
       const nodes2 = Object.fromEntries([...routes.nodes].sort(([a], [b]) => compareCodePoint(a, b)));
       const incoming = Object.fromEntries([...routes.incoming].sort(([a], [b]) => compareCodePoint(a, b)).map(([nodeId2, ids]) => [nodeId2, [...ids].sort()]));
       const outgoing = Object.fromEntries([...routes.outgoing].sort(([a], [b]) => compareCodePoint(a, b)).map(([nodeId2, ids]) => [nodeId2, [...ids].sort()]));
-      const locations = Object.fromEntries([...routes.locations].sort(([a], [b]) => compareCodePoint(a, b)).map(([path10, ids]) => [path10, [...ids].sort()]));
+      const locations = Object.fromEntries([...routes.locations].sort(([a], [b]) => compareCodePoint(a, b)).map(([path11, ids]) => [path11, [...ids].sort()]));
       const payload2 = { bucket, nodes: nodes2, incoming, outgoing, locations };
       const routeDigest = stableDigestStreaming(payload2);
       return { descriptor: { bucket, id: `codebase_edge_route_${routeDigest.slice(-32)}`, digest: routeDigest }, payload: payload2 };
@@ -14510,8 +14555,8 @@ var CodebaseIndexKernel = class {
     for (const symbol of spans) byPath.set(symbol.path, [...byPath.get(symbol.path) ?? [], symbol]);
     const contexts = /* @__PURE__ */ new Map(), enclosingTypes = /* @__PURE__ */ new Map();
     const perPathBudget = Math.floor(2e6 / byPath.size);
-    for (const [path10, fileSymbols] of [...byPath].sort(([a], [b]) => a.localeCompare(b))) {
-      const entry = entries.get(path10);
+    for (const [path11, fileSymbols] of [...byPath].sort(([a], [b]) => a.localeCompare(b))) {
+      const entry = entries.get(path11);
       if (!entry || fileSymbols.some((symbol) => symbol.source_digest !== entry.digest)) continue;
       const source = this.sourceFile(String(checkpoint.snapshot_root), entry);
       const orderedSymbols = fileSymbols.sort((a, b) => Number(a.declaration_span.start_offset) - Number(b.declaration_span.start_offset) || a.id.localeCompare(b.id));
@@ -14586,16 +14631,16 @@ var CodebaseIndexKernel = class {
       throw new Error("Codebase edge route integrity failure");
     const incoming = route.incoming, outgoing = route.outgoing;
     const shardIds = /* @__PURE__ */ new Set();
-    if (direction === "incoming" || direction === "both") for (const id of incoming[nodeId2] ?? []) shardIds.add(id);
-    if (direction === "outgoing" || direction === "both") for (const id of outgoing[nodeId2] ?? []) shardIds.add(id);
+    if (direction === "incoming" || direction === "both") for (const id2 of incoming[nodeId2] ?? []) shardIds.add(id2);
+    if (direction === "outgoing" || direction === "both") for (const id2 of outgoing[nodeId2] ?? []) shardIds.add(id2);
     const allowed = new Set(index.edge_shard_ids);
-    if ([...shardIds].some((id) => !allowed.has(id))) throw new Error("Codebase edge route references an unknown shard");
+    if ([...shardIds].some((id2) => !allowed.has(id2))) throw new Error("Codebase edge route references an unknown shard");
     const edges = [];
-    for (const id of [...shardIds].sort()) {
-      let shardEdges = cache.get(id);
+    for (const id2 of [...shardIds].sort()) {
+      let shardEdges = cache.get(id2);
       if (!shardEdges) {
-        shardEdges = this.readShard(index, id, dependencies).edges;
-        cache.set(id, shardEdges);
+        shardEdges = this.readShard(index, id2, dependencies).edges;
+        cache.set(id2, shardEdges);
       }
       edges.push(...shardEdges.filter((edge) => edge.kind === (kind ?? edge.kind) && (direction === "both" ? edge.from_node_id === nodeId2 || edge.to_node_id === nodeId2 : direction === "incoming" ? edge.to_node_id === nodeId2 : edge.from_node_id === nodeId2)));
     }
@@ -14617,16 +14662,16 @@ var CodebaseIndexKernel = class {
     };
     if (!isShardedGraph(index) || stableDigest(manifest) !== index.graph_manifest_digest) throw new Error("Codebase graph shard manifest is invalid");
   }
-  readShard(index, id, dependencies) {
+  readShard(index, id2, dependencies) {
     const shardIds = index.shard_ids;
-    const ordinal = shardIds.indexOf(id);
+    const ordinal = shardIds.indexOf(id2);
     if (ordinal < 0) throw new Error("Codebase graph shard routing is invalid");
-    dependencies?.shards.add(id);
-    const shard = this.graphRecord(index, "codebase_index_shard", id);
+    dependencies?.shards.add(id2);
+    const shard = this.graphRecord(index, "codebase_index_shard", id2);
     const ownershipValid = index.graph_storage === "sharded-v3" || index.graph_storage === "sharded-v4" || index.graph_storage === PROJECT_GRAPH_STORAGE ? shard.index_id === void 0 && shard.ordinal === void 0 : shard.index_id === index.id && shard.ordinal === ordinal;
     if (!ownershipValid || !Array.isArray(shard.nodes) || !Array.isArray(shard.edges) || shard.graph_digest !== index.shard_digests[ordinal] || shard.graph_digest !== graphPayloadDigest(index, { nodes: shard.nodes, edges: shard.edges }))
       throw new Error("Codebase graph shard integrity failure");
-    if ((index.graph_storage === "sharded-v3" || index.graph_storage === "sharded-v4" || index.graph_storage === PROJECT_GRAPH_STORAGE) && id !== `codebase_shard_${String(shard.graph_digest).slice(-32)}`)
+    if ((index.graph_storage === "sharded-v3" || index.graph_storage === "sharded-v4" || index.graph_storage === PROJECT_GRAPH_STORAGE) && id2 !== `codebase_shard_${String(shard.graph_digest).slice(-32)}`)
       throw new Error("Codebase content shard address mismatch");
     return shard;
   }
@@ -14635,7 +14680,7 @@ var CodebaseIndexKernel = class {
     this.assertManifest(index);
     const routeIds = index[`${kind === "nodes" ? "node" : "edge"}_shard_ids`];
     const selected = new Set(routeIds);
-    if (selected.size !== routeIds.length || routeIds.some((id) => !index.shard_ids.includes(id))) throw new Error("Codebase graph shard routing is invalid");
+    if (selected.size !== routeIds.length || routeIds.some((id2) => !index.shard_ids.includes(id2))) throw new Error("Codebase graph shard routing is invalid");
     if (routeIds.length === 0) {
       const count = Number(index[kind === "nodes" ? "node_count" : "edge_count"]);
       if (count !== 0 || componentShardDigest(index, kind) !== index[kind === "nodes" ? "node_digest" : "edge_digest"])
@@ -14644,9 +14689,9 @@ var CodebaseIndexKernel = class {
     }
     const shards = [];
     for (let ordinal = 0; ordinal < index.shard_ids.length; ordinal++) {
-      const id = String(index.shard_ids[ordinal]);
-      if (!selected.has(id)) continue;
-      const shard = this.readShard(index, id);
+      const id2 = String(index.shard_ids[ordinal]);
+      if (!selected.has(id2)) continue;
+      const shard = this.readShard(index, id2);
       shards.push(shard);
     }
     return shards;
@@ -14663,13 +14708,13 @@ var CodebaseIndexKernel = class {
     return { ...index, status: stale ? "stale" : index.status, stale_reason: stale && index.stale_reason === void 0 ? "workspace_checkpoint_changed" : index.stale_reason };
   }
   sourceFile(root, entry) {
-    const path10 = text2(entry.path, "workspace_checkpoint.entries.path");
-    const file = safeChild(root, path10);
+    const path11 = text2(entry.path, "workspace_checkpoint.entries.path");
+    const file = safeChild(root, path11);
     const stat = lstatSync10(file);
     if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Codebase snapshots support regular files only");
     const content = readFileSync9(file, "utf8");
     if (digest(content) !== entry.digest) throw new Error("Codebase snapshot file changed since checkpoint");
-    return { path: path10, digest: String(entry.digest), content, language: language(path10) };
+    return { path: path11, digest: String(entry.digest), content, language: language(path11) };
   }
   graph(files) {
     const nodes = [];
@@ -14718,15 +14763,15 @@ var CodebaseIndexKernel = class {
     }
     return { nodes, edges: [...new Map(edges.map((edge) => [edge.id, edge])).values()], diagnostics: diagnostics.sort((left, right) => compareCodePoint(stableDigest(left), stableDigest(right))) };
   }
-  resolveImport(path10, specifier, files) {
+  resolveImport(path11, specifier, files) {
     if (!specifier.startsWith(".")) return void 0;
-    const base = resolve11("/", path10, "..");
+    const base = resolve11("/", path11, "..");
     const raw = relative8("/", resolve11(base, specifier)).replaceAll("\\", "/");
     const candidates = [raw, ...["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"].map((ext) => `${raw}.${ext}`), ...["ts", "tsx", "js", "jsx"].map((ext) => `${raw}/index.${ext}`)];
     return candidates.map((candidate) => files.get(candidate)).find((node) => node !== void 0);
   }
-  node(nodes, id) {
-    const node = nodes.find((candidate) => candidate.id === id);
+  node(nodes, id2) {
+    const node = nodes.find((candidate) => candidate.id === id2);
     if (!node) throw new Error("Codebase node is not in index");
     return node;
   }
@@ -14758,8 +14803,8 @@ var CodebaseIndexKernel = class {
 };
 
 // craft-codebase/behavior-index.ts
-import { createHash as createHash22 } from "node:crypto";
-var hash = (text4) => createHash22("sha256").update(text4).digest("hex");
+import { createHash as createHash23 } from "node:crypto";
+var hash = (text4) => createHash23("sha256").update(text4).digest("hex");
 var links = [
   ["implements", /\b(?:implements|extends)\s+([\w$]+)/u],
   ["injection", /\b(?:Autowired|Inject|Resource)\s+(?:(?:private|protected|public|final)\s+)*([\w$]+)/u],
@@ -14820,8 +14865,8 @@ function behaviorIndex(db, files, target, limit) {
   let count = 0;
   db.exec("BEGIN IMMEDIATE");
   try {
-    for (const { path: path10 } of db.prepare("SELECT path FROM behavior_units").all()) {
-      if (!paths.has(String(path10))) db.prepare("DELETE FROM behavior_units WHERE path=?").run(path10);
+    for (const { path: path11 } of db.prepare("SELECT path FROM behavior_units").all()) {
+      if (!paths.has(String(path11))) db.prepare("DELETE FROM behavior_units WHERE path=?").run(path11);
     }
     for (const file of files) {
       if (!detectLanguage(file.path)) continue;
@@ -14905,10 +14950,10 @@ function parameterHops(files, byName, calls, limit) {
     else if (ancestry.includes(key)) reason = "cycle";
     if (reason) {
       unresolved.add(name);
-      const candidates = sites.slice(0, Math.min(8, limit)).map(({ path: path11, start }) => ({ path: path11, entry: start }));
+      const candidates = sites.slice(0, Math.min(8, limit)).map(({ path: path12, start }) => ({ path: path12, entry: start }));
       truncated ||= sites.length > candidates.length || reason === "depth";
-      const { path: path10, line } = call;
-      boundaries.push({ reason, parent, name, position, path: path10, line, candidates });
+      const { path: path11, line } = call;
+      boundaries.push({ reason, parent, name, position, path: path11, line, candidates });
       continue;
     }
     const source = lines.get(site.path) ?? files.find((f) => f.path === site.path).content.split("\n");
@@ -15096,17 +15141,17 @@ function behavior(db, root, mode, target, limit = 50) {
 
 // craft-codebase/structural-index.ts
 import { execFileSync as execFileSync9 } from "node:child_process";
-import { createHash as createHash24 } from "node:crypto";
+import { createHash as createHash25 } from "node:crypto";
 import fs5 from "node:fs";
-import path6 from "node:path";
+import path7 from "node:path";
 import { DatabaseSync as DatabaseSync5 } from "node:sqlite";
 
 // shared/project-anchor.mjs
 import { spawnSync } from "node:child_process";
-import { createHash as createHash23 } from "node:crypto";
+import { createHash as createHash24 } from "node:crypto";
 import fs4 from "node:fs";
 import os3 from "node:os";
-import path5 from "node:path";
+import path6 from "node:path";
 var BLACKLIST_SEGMENTS = /* @__PURE__ */ new Set([
   ".scratch",
   "backups",
@@ -15138,7 +15183,7 @@ var WORKSPACE_MARKERS = [
 ];
 var EPHEMERAL_TTL_MS = 7 * 24 * 60 * 60 * 1e3;
 function safeRealpath(p) {
-  const abs = path5.resolve(p || process.cwd());
+  const abs = path6.resolve(p || process.cwd());
   try {
     return fs4.realpathSync.native(abs);
   } catch {
@@ -15146,7 +15191,7 @@ function safeRealpath(p) {
   }
 }
 function sha2(text4, len = 8) {
-  return createHash23("sha256").update(String(text4)).digest("hex").slice(0, len);
+  return createHash24("sha256").update(String(text4)).digest("hex").slice(0, len);
 }
 function slugName(raw) {
   const clean = String(raw || "project").toLowerCase().replace(/[^a-z0-9._-]+/gu, "-").replace(/^-+|-+$/gu, "");
@@ -15162,19 +15207,19 @@ function isWritableDir(dir) {
   }
 }
 function resolveCraftDataRoot(options = {}) {
-  const preferred = options.dataDir || process.env.CRAFT_DATA_DIR || path5.join(options.homeDir || os3.homedir(), ".craft_data");
+  const preferred = options.dataDir || process.env.CRAFT_DATA_DIR || path6.join(options.homeDir || os3.homedir(), ".craft_data");
   if (options.deferCreate) {
     try {
       if (!fs4.lstatSync(preferred, { throwIfNoEntry: false })) {
-        const parent = path5.dirname(preferred);
+        const parent = path6.dirname(preferred);
         fs4.accessSync(parent, fs4.constants.W_OK | fs4.constants.X_OK);
-        return path5.join(fs4.realpathSync(parent), path5.basename(preferred));
+        return path6.join(fs4.realpathSync(parent), path6.basename(preferred));
       }
     } catch {
     }
   }
   if (isWritableDir(preferred)) return fs4.realpathSync(preferred);
-  const fallback = path5.join(os3.tmpdir(), "craft-data");
+  const fallback = path6.join(os3.tmpdir(), "craft-data");
   try {
     fs4.mkdirSync(fallback, { recursive: true });
   } catch {
@@ -15208,23 +15253,23 @@ function gitRevParse(cwd) {
   if (lines.length < 2) return null;
   const commonRaw = lines[0];
   const topRaw = lines[1];
-  const commonDir = safeRealpath(path5.isAbsolute(commonRaw) ? commonRaw : path5.resolve(cwd, commonRaw));
+  const commonDir = safeRealpath(path6.isAbsolute(commonRaw) ? commonRaw : path6.resolve(cwd, commonRaw));
   const toplevel = safeRealpath(topRaw);
-  const primaryRoot = path5.basename(commonDir) === ".git" ? path5.dirname(commonDir) : toplevel;
+  const primaryRoot = path6.basename(commonDir) === ".git" ? path6.dirname(commonDir) : toplevel;
   return { commonDir, toplevel, primaryRoot };
 }
 function isLegalWorkspaceDir(dir, homeDir = os3.homedir()) {
   const real = safeRealpath(dir);
   if (isBlacklistedPath(real, homeDir)) return false;
-  const base = path5.basename(real).toLowerCase();
+  const base = path6.basename(real).toLowerCase();
   if (CONTAINER_NAMES.has(base)) return false;
   if (!fs4.existsSync(real)) return false;
-  if (WORKSPACE_MARKERS.some((m) => fs4.existsSync(path5.join(real, m)))) return true;
+  if (WORKSPACE_MARKERS.some((m) => fs4.existsSync(path6.join(real, m)))) return true;
   let gitChildren = 0;
   try {
     for (const entry of fs4.readdirSync(real, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-      if (fs4.existsSync(path5.join(real, entry.name, ".git"))) {
+      if (fs4.existsSync(path6.join(real, entry.name, ".git"))) {
         gitChildren += 1;
         if (gitChildren >= 2) return true;
       }
@@ -15234,24 +15279,24 @@ function isLegalWorkspaceDir(dir, homeDir = os3.homedir()) {
   return false;
 }
 function liftFromWorktreesFolder(realPath) {
-  const parts = realPath.split(path5.sep);
+  const parts = realPath.split(path6.sep);
   const idx = parts.lastIndexOf(".worktrees");
-  if (idx > 0) return parts.slice(0, idx).join(path5.sep) || path5.sep;
+  if (idx > 0) return parts.slice(0, idx).join(path6.sep) || path6.sep;
   return realPath;
 }
 function resolveProjectAnchor(cwd = process.cwd(), options = {}) {
   const homeDir = options.homeDir || os3.homedir();
   const dataRoot2 = resolveCraftDataRoot(options);
   const realCwd = safeRealpath(cwd);
-  const slimDir = path5.join(dataRoot2, "runtime", "slim");
-  const ephemeralRoot = path5.join(dataRoot2, "runtime", "ephemeral");
+  const slimDir = path6.join(dataRoot2, "runtime", "slim");
+  const ephemeralRoot = path6.join(dataRoot2, "runtime", "ephemeral");
   const makeEphemeral = () => {
     const hash2 = sha2(realCwd, 12);
-    const dir = path5.join(ephemeralRoot, hash2);
+    const dir = path6.join(ephemeralRoot, hash2);
     return {
       kind: "ephemeral",
       slug: `ephemeral-${hash2}`,
-      name: path5.basename(realCwd) || "ephemeral",
+      name: path6.basename(realCwd) || "ephemeral",
       anchorPath: realCwd,
       primaryRoot: realCwd,
       worktreeRoot: realCwd,
@@ -15259,12 +15304,12 @@ function resolveProjectAnchor(cwd = process.cwd(), options = {}) {
       parentWorkspaceSlug: null,
       dataRoot: dataRoot2,
       projectDir: dir,
-      knowledgeDir: path5.join(dataRoot2, "global", "knowledge"),
-      envFile: path5.join(dir, "env.json"),
-      projectMetaFile: path5.join(dir, "project.json"),
+      knowledgeDir: path6.join(dataRoot2, "global", "knowledge"),
+      envFile: path6.join(dir, "env.json"),
+      projectMetaFile: path6.join(dir, "project.json"),
       worktreeDir: dir,
-      worktreeTmpDir: path5.join(dir, "tmp"),
-      codeIndexDb: path5.join(dir, "code-index.sqlite"),
+      worktreeTmpDir: path6.join(dir, "tmp"),
+      codeIndexDb: path6.join(dir, "code-index.sqlite"),
       slimDir,
       ephemeralDir: ephemeralRoot
     };
@@ -15273,13 +15318,13 @@ function resolveProjectAnchor(cwd = process.cwd(), options = {}) {
   const gitInfo = gitRevParse(realCwd);
   if (gitInfo) {
     if (isBlacklistedPath(gitInfo.primaryRoot, homeDir)) return makeEphemeral();
-    const name = path5.basename(gitInfo.primaryRoot);
+    const name = path6.basename(gitInfo.primaryRoot);
     const slug = `${slugName(name)}-${sha2(gitInfo.commonDir, 8)}`;
     const wtHash = sha2(gitInfo.toplevel, 12);
-    const parentDir = path5.dirname(gitInfo.primaryRoot);
-    const parentWorkspaceSlug = isLegalWorkspaceDir(parentDir, homeDir) ? `${slugName(path5.basename(parentDir))}-${sha2(safeRealpath(parentDir), 8)}` : null;
-    const projectDir = path5.join(dataRoot2, "projects", slug);
-    const worktreeDir = path5.join(projectDir, "worktrees", wtHash);
+    const parentDir = path6.dirname(gitInfo.primaryRoot);
+    const parentWorkspaceSlug = isLegalWorkspaceDir(parentDir, homeDir) ? `${slugName(path6.basename(parentDir))}-${sha2(safeRealpath(parentDir), 8)}` : null;
+    const projectDir = path6.join(dataRoot2, "projects", slug);
+    const worktreeDir = path6.join(projectDir, "worktrees", wtHash);
     return {
       kind: "repository",
       slug,
@@ -15291,12 +15336,12 @@ function resolveProjectAnchor(cwd = process.cwd(), options = {}) {
       parentWorkspaceSlug,
       dataRoot: dataRoot2,
       projectDir,
-      knowledgeDir: path5.join(projectDir, "knowledge"),
-      envFile: path5.join(projectDir, "env.json"),
-      projectMetaFile: path5.join(projectDir, "project.json"),
+      knowledgeDir: path6.join(projectDir, "knowledge"),
+      envFile: path6.join(projectDir, "env.json"),
+      projectMetaFile: path6.join(projectDir, "project.json"),
       worktreeDir,
-      worktreeTmpDir: path5.join(worktreeDir, "tmp"),
-      codeIndexDb: path5.join(worktreeDir, "code-index.sqlite"),
+      worktreeTmpDir: path6.join(worktreeDir, "tmp"),
+      codeIndexDb: path6.join(worktreeDir, "code-index.sqlite"),
       slimDir,
       ephemeralDir: ephemeralRoot
     };
@@ -15304,11 +15349,11 @@ function resolveProjectAnchor(cwd = process.cwd(), options = {}) {
   const candidateWs = liftFromWorktreesFolder(realCwd);
   if (isLegalWorkspaceDir(candidateWs, homeDir)) {
     const wsReal = safeRealpath(candidateWs);
-    const name = path5.basename(wsReal);
+    const name = path6.basename(wsReal);
     const slug = `${slugName(name)}-${sha2(wsReal, 8)}`;
     const wtHash = sha2(wsReal, 12);
-    const projectDir = path5.join(dataRoot2, "projects", slug);
-    const worktreeDir = path5.join(projectDir, "worktrees", wtHash);
+    const projectDir = path6.join(dataRoot2, "projects", slug);
+    const worktreeDir = path6.join(projectDir, "worktrees", wtHash);
     return {
       kind: "workspace",
       slug,
@@ -15320,12 +15365,12 @@ function resolveProjectAnchor(cwd = process.cwd(), options = {}) {
       parentWorkspaceSlug: null,
       dataRoot: dataRoot2,
       projectDir,
-      knowledgeDir: path5.join(projectDir, "knowledge"),
-      envFile: path5.join(projectDir, "env.json"),
-      projectMetaFile: path5.join(projectDir, "project.json"),
+      knowledgeDir: path6.join(projectDir, "knowledge"),
+      envFile: path6.join(projectDir, "env.json"),
+      projectMetaFile: path6.join(projectDir, "project.json"),
       worktreeDir,
-      worktreeTmpDir: path5.join(worktreeDir, "tmp"),
-      codeIndexDb: path5.join(worktreeDir, "code-index.sqlite"),
+      worktreeTmpDir: path6.join(worktreeDir, "tmp"),
+      codeIndexDb: path6.join(worktreeDir, "code-index.sqlite"),
       slimDir,
       ephemeralDir: ephemeralRoot
     };
@@ -15405,10 +15450,10 @@ var JS_TO_TS_SWAP = [
   [".cjs", [".cts"]]
 ];
 function normalizePosixPath(p) {
-  return p.split(path6.sep).join("/");
+  return p.split(path7.sep).join("/");
 }
 function readGoModuleName(repoRoot) {
-  const goModPath = path6.join(repoRoot, "go.mod");
+  const goModPath = path7.join(repoRoot, "go.mod");
   if (!fs5.existsSync(goModPath)) return null;
   const text4 = fs5.readFileSync(goModPath, "utf8");
   const m = text4.match(/^\s*module\s+(\S+)/mu);
@@ -15417,8 +15462,8 @@ function readGoModuleName(repoRoot) {
 function resolveImportTargets(fromRelPath, target, kind, repoFiles, goModule = null) {
   if (kind === "es" || kind === "reexport" || kind === "require" || kind === "dynamic") {
     if (!target.startsWith(".")) return [];
-    const fromDir = path6.posix.dirname(fromRelPath);
-    const base = path6.posix.normalize(path6.posix.join(fromDir, target));
+    const fromDir = path7.posix.dirname(fromRelPath);
+    const base = path7.posix.normalize(path7.posix.join(fromDir, target));
     if (repoFiles.has(base)) return [base];
     for (const [jsExt, tsExts] of JS_TO_TS_SWAP) {
       if (base.endsWith(jsExt)) {
@@ -15440,11 +15485,11 @@ function resolveImportTargets(fromRelPath, target, kind, repoFiles, goModule = n
     if (target.startsWith(".")) {
       const dots = target.match(/^\.+/u)[0].length;
       const rest = target.slice(dots).replace(/\./gu, "/");
-      let dir = path6.posix.dirname(fromRelPath);
+      let dir = path7.posix.dirname(fromRelPath);
       for (let i = 1; i < dots; i += 1) {
-        dir = path6.posix.dirname(dir);
+        dir = path7.posix.dirname(dir);
       }
-      const base = dir === "." ? rest : rest ? path6.posix.join(dir, rest) : dir;
+      const base = dir === "." ? rest : rest ? path7.posix.join(dir, rest) : dir;
       if (repoFiles.has(`${base}.py`)) return [`${base}.py`];
       if (repoFiles.has(`${base}/__init__.py`)) return [`${base}/__init__.py`];
       return [];
@@ -15459,7 +15504,7 @@ function resolveImportTargets(fromRelPath, target, kind, repoFiles, goModule = n
     const goFilesByDir = /* @__PURE__ */ new Map();
     for (const f of repoFiles) {
       if (!f.endsWith(".go") || f.endsWith("_test.go")) continue;
-      const d = path6.posix.dirname(f);
+      const d = path7.posix.dirname(f);
       const list = goFilesByDir.get(d) ?? [];
       list.push(f);
       goFilesByDir.set(d, list);
@@ -15482,7 +15527,7 @@ function resolveImportTargets(fromRelPath, target, kind, repoFiles, goModule = n
   if (target.endsWith(".*")) {
     const pkgDir = target.slice(0, -2).replace(/\./gu, "/");
     return javaFiles.filter((f) => {
-      const dir = path6.posix.dirname(f);
+      const dir = path7.posix.dirname(f);
       return dir === pkgDir || dir.endsWith(`/${pkgDir}`);
     }).sort();
   }
@@ -15564,7 +15609,7 @@ var StructuralCodebaseIndex = class {
   #db;
   #excludes;
   constructor(repoRoot, options = {}) {
-    this.repoRoot = path6.resolve(repoRoot);
+    this.repoRoot = path7.resolve(repoRoot);
     this.#backend = options.backend ?? defaultStructuralBackend;
     let cfg;
     try {
@@ -15582,7 +15627,7 @@ var StructuralCodebaseIndex = class {
     }
     this.#excludes = /* @__PURE__ */ new Set([...DEFAULT_EXCLUDES, ...cfg?.codebase.exclude ?? []]);
     this.dbPath = options.dbPath ?? resolveProjectAnchor(this.repoRoot).codeIndexDb;
-    fs5.mkdirSync(path6.dirname(this.dbPath), { recursive: true });
+    fs5.mkdirSync(path7.dirname(this.dbPath), { recursive: true });
     this.#db = new DatabaseSync5(this.dbPath);
     this.#db.exec(`
       PRAGMA journal_mode = WAL;
@@ -15647,16 +15692,16 @@ var StructuralCodebaseIndex = class {
     this.#db.close();
   }
   walkSourceFiles(scopeRel) {
-    const startDir = scopeRel ? path6.resolve(this.repoRoot, scopeRel) : this.repoRoot;
+    const startDir = scopeRel ? path7.resolve(this.repoRoot, scopeRel) : this.repoRoot;
     if (!fs5.existsSync(startDir)) return [];
-    const relativeToRepo = normalizePosixPath(path6.relative(this.repoRoot, startDir));
-    if (relativeToRepo.startsWith("..") || path6.isAbsolute(relativeToRepo)) return [];
+    const relativeToRepo = normalizePosixPath(path7.relative(this.repoRoot, startDir));
+    if (relativeToRepo.startsWith("..") || path7.isAbsolute(relativeToRepo)) return [];
     const gitFiles = this.gitListedSourceFiles();
     if (gitFiles) {
       const scopePrefix = relativeToRepo === "." ? "" : relativeToRepo;
       return gitFiles.filter((rel) => {
         if (scopePrefix && rel !== scopePrefix && !rel.startsWith(`${scopePrefix}/`)) return false;
-        return Boolean(detectLanguage(rel)) && !rel.split("/").some((segment) => this.#excludes.has(segment)) && fs5.existsSync(path6.join(this.repoRoot, rel)) && !hasSymlinkPath(this.repoRoot, rel);
+        return Boolean(detectLanguage(rel)) && !rel.split("/").some((segment) => this.#excludes.has(segment)) && fs5.existsSync(path7.join(this.repoRoot, rel)) && !hasSymlinkPath(this.repoRoot, rel);
       }).sort();
     }
     if (fs5.lstatSync(startDir).isFile()) return detectLanguage(relativeToRepo) ? [relativeToRepo] : [];
@@ -15666,11 +15711,11 @@ var StructuralCodebaseIndex = class {
       const dir = stack.pop();
       for (const entry of fs5.readdirSync(dir, { withFileTypes: true })) {
         if (this.#excludes.has(entry.name)) continue;
-        const full = path6.join(dir, entry.name);
+        const full = path7.join(dir, entry.name);
         if (entry.isDirectory()) {
           stack.push(full);
         } else if (entry.isFile() && detectLanguage(entry.name)) {
-          found.push(normalizePosixPath(path6.relative(this.repoRoot, full)));
+          found.push(normalizePosixPath(path7.relative(this.repoRoot, full)));
         }
       }
     }
@@ -15711,7 +15756,7 @@ var StructuralCodebaseIndex = class {
       const status = error.status;
       if (status !== void 0 && status !== 0 && status !== 1) return paths.filter((entry) => !entry.startsWith("../"));
     }
-    return paths.filter((entry) => !ignored.has(entry) && !entry.startsWith("../") && !path6.isAbsolute(entry));
+    return paths.filter((entry) => !ignored.has(entry) && !entry.startsWith("../") && !path7.isAbsolute(entry));
   }
   /** Incrementally refresh files whose content digest changed, or backfill legacy DB imports. */
   sync(scopeRel) {
@@ -15731,11 +15776,11 @@ var StructuralCodebaseIndex = class {
     this.#db.exec("BEGIN IMMEDIATE");
     try {
       for (const rel of diskFiles) {
-        const full = path6.join(this.repoRoot, rel);
+        const full = path7.join(this.repoRoot, rel);
         const st = fs5.statSync(full);
         const existing = getFile.get(rel);
         const content = fs5.readFileSync(full, "utf8");
-        const sha3 = createHash24("sha256").update(content, "utf8").digest("hex");
+        const sha3 = createHash25("sha256").update(content, "utf8").digest("hex");
         const language2 = detectLanguage(rel);
         if (existing && existing.imports_indexed === 1 && existing.sha256 === sha3) {
           if (existing.mtime_ms !== st.mtimeMs || existing.size !== st.size) {
@@ -15781,7 +15826,7 @@ var StructuralCodebaseIndex = class {
   }
   /** Command 1: `craft-cb outline <file>` — pipe-delimited skeleton without bodies. */
   outline(fileRel) {
-    const rel = normalizePosixPath(path6.relative(this.repoRoot, path6.resolve(this.repoRoot, fileRel)));
+    const rel = normalizePosixPath(path7.relative(this.repoRoot, path7.resolve(this.repoRoot, fileRel)));
     this.sync(rel);
     const rows = this.#db.prepare(
       "SELECT rel_path, kind, start_line, end_line, signature FROM symbols WHERE rel_path = ? ORDER BY start_line ASC"
@@ -15820,10 +15865,10 @@ var StructuralCodebaseIndex = class {
   readSlice(spec, maxLines = 150) {
     const match = spec.match(/^(.+):(\d+)-(\d+)$/u);
     if (!match) throw new Error(`read expects <file:start-end>, got: ${spec}`);
-    const rel = normalizePosixPath(path6.relative(this.repoRoot, path6.resolve(this.repoRoot, match[1])));
+    const rel = normalizePosixPath(path7.relative(this.repoRoot, path7.resolve(this.repoRoot, match[1])));
     const reqStart = Math.max(1, Number(match[2]));
     const reqEnd = Math.max(reqStart, Number(match[3]));
-    const fullPath = path6.join(this.repoRoot, rel);
+    const fullPath = path7.join(this.repoRoot, rel);
     if (!fs5.existsSync(fullPath)) throw new Error(`file not found: ${rel}`);
     const lines = fs5.readFileSync(fullPath, "utf8").replace(/\r\n/gu, "\n").split("\n");
     const lang = detectLanguage(rel) ?? "typescript";
@@ -15915,8 +15960,8 @@ var StructuralCodebaseIndex = class {
    * reverse `importedBy` files across TS/JS, Python, Go, and Java.
    */
   deps(fileRel) {
-    const rel = normalizePosixPath(path6.relative(this.repoRoot, path6.resolve(this.repoRoot, fileRel)));
-    if (!fs5.existsSync(path6.join(this.repoRoot, rel))) {
+    const rel = normalizePosixPath(path7.relative(this.repoRoot, path7.resolve(this.repoRoot, fileRel)));
+    if (!fs5.existsSync(path7.join(this.repoRoot, rel))) {
       throw new Error(`file not found: ${rel}`);
     }
     this.sync();
@@ -16188,7 +16233,7 @@ var StructuralCodebaseIndex = class {
 // craft-codebase/lsp-broker.ts
 import { spawn as spawn2, spawnSync as spawnSync2 } from "node:child_process";
 import fs6 from "node:fs";
-import path7 from "node:path";
+import path8 from "node:path";
 import { fileURLToPath as fileURLToPath5, pathToFileURL as pathToFileURL3 } from "node:url";
 var envTimeout = Number(process.env.CRAFT_LSP_TIMEOUT_MS);
 var DEFAULT_LSP_QUERY_TIMEOUT_MS = Number.isFinite(envTimeout) && envTimeout >= 500 ? envTimeout : 12e3;
@@ -16277,7 +16322,7 @@ function safeRealpath2(targetPath) {
   try {
     return fs6.realpathSync(targetPath);
   } catch {
-    return path7.resolve(targetPath);
+    return path8.resolve(targetPath);
   }
 }
 function uriToPaths(uri, cwd) {
@@ -16302,11 +16347,11 @@ function uriToPaths(uri, cwd) {
   }
   const realCwd = safeRealpath2(cwd);
   const realTarget = safeRealpath2(fsPath);
-  const rel = path7.relative(realCwd, realTarget).split(path7.sep).join("/");
-  if (!rel.startsWith("..") && !path7.isAbsolute(rel)) {
+  const rel = path8.relative(realCwd, realTarget).split(path8.sep).join("/");
+  if (!rel.startsWith("..") && !path8.isAbsolute(rel)) {
     return { absPath: realTarget, relPath: rel };
   }
-  return { absPath: realTarget, relPath: fsPath.split(path7.sep).join("/") };
+  return { absPath: realTarget, relPath: fsPath.split(path8.sep).join("/") };
 }
 function readCachedLine(absPath, line0, cache) {
   if (!absPath) return "";
@@ -16348,7 +16393,7 @@ function encodeLspMessage(payload2) {
 `, "ascii"), body]);
 }
 function defaultSpawn(spec) {
-  const commandName = path7.basename(spec.command).toLowerCase();
+  const commandName = path8.basename(spec.command).toLowerCase();
   const extra = {};
   const isJava = spec.language === "java" || commandName.includes("jdtls");
   const isGo = spec.language === "go" || commandName.includes("gopls");
@@ -16453,16 +16498,16 @@ var SingleShotLspClient = class {
   }
   request(method, params, timeoutMs) {
     if (this.#closedError) return Promise.reject(this.#closedError);
-    const id = this.#nextId++;
+    const id2 = this.#nextId++;
     return new Promise((resolve13, reject) => {
       const boundedMs = Math.max(10, timeoutMs);
       const timer = setTimeout(() => {
-        this.#pending.delete(id);
+        this.#pending.delete(id2);
         reject(new LspRpcError("timeout", `LSP ${method} timed out after ${boundedMs}ms`));
       }, boundedMs);
       timer.unref?.();
-      this.#pending.set(id, { method, resolve: resolve13, reject, timer });
-      this.write({ jsonrpc: "2.0", id, method, params });
+      this.#pending.set(id2, { method, resolve: resolve13, reject, timer });
+      this.write({ jsonrpc: "2.0", id: id2, method, params });
     });
   }
   async shutdownAndClose(graceful) {
@@ -16584,7 +16629,7 @@ var LazyLspBroker = class {
   async querySymbol(spec, target, options = {}) {
     const timeoutMs = Math.max(20, spec.queryTimeoutMs ?? DEFAULT_LSP_QUERY_TIMEOUT_MS);
     const methods = options.methods ?? ["implementation", "references"];
-    const fullPath = path7.resolve(spec.cwd, target.relPath);
+    const fullPath = path8.resolve(spec.cwd, target.relPath);
     const content = target.content ?? fs6.readFileSync(fullPath, "utf8");
     const fileUri = pathToFileURL3(safeRealpath2(fullPath)).href;
     const languageId = target.languageId ?? spec.language;
@@ -16642,7 +16687,7 @@ var LazyLspBroker = class {
         {
           processId: process.pid,
           rootUri,
-          workspaceFolders: [{ uri: rootUri, name: path7.basename(spec.cwd) }],
+          workspaceFolders: [{ uri: rootUri, name: path8.basename(spec.cwd) }],
           capabilities: {
             general: { positionEncodings: ["utf-16", "utf-8"] },
             textDocument: {
@@ -16698,13 +16743,13 @@ var LazyLspBroker = class {
 // craft-codebase/arch-hotspots.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
 import fs7 from "node:fs";
-import path8 from "node:path";
+import path9 from "node:path";
 function scanArchHotspots(repoRoot, options = {}) {
-  const absRoot = path8.resolve(repoRoot);
+  const absRoot = path9.resolve(repoRoot);
   const maxCommits = Math.max(10, options.maxCommits ?? 100);
   const maxCandidates = Math.max(1, options.maxCandidates ?? 10);
-  const hasGlossary = fs7.existsSync(path8.join(absRoot, "GLOSSARY.md"));
-  const adrDir = path8.join(absRoot, "docs", "adr");
+  const hasGlossary = fs7.existsSync(path9.join(absRoot, "GLOSSARY.md"));
+  const adrDir = path9.join(absRoot, "docs", "adr");
   const adrCount = fs7.existsSync(adrDir) && fs7.statSync(adrDir).isDirectory() ? fs7.readdirSync(adrDir).filter((f) => f.endsWith(".md")).length : 0;
   const git3 = spawnSync3("git", ["log", `-n`, String(maxCommits), "--name-only", "--pretty=format:"], {
     cwd: absRoot,
@@ -16720,7 +16765,7 @@ function scanArchHotspots(repoRoot, options = {}) {
       const rel = rawLine.trim().replace(/\\/gu, "/");
       if (!rel || !detectLanguage(rel)) continue;
       if (/(?:^|\/)(?:tests?|__tests__|fixtures?)\/|(?:\.test\.|\.spec\.|_test\.)/iu.test(rel)) continue;
-      if (!fs7.existsSync(path8.join(absRoot, rel))) continue;
+      if (!fs7.existsSync(path9.join(absRoot, rel))) continue;
       freq.set(rel, (freq.get(rel) ?? 0) + 1);
     }
   }
@@ -16729,7 +16774,7 @@ function scanArchHotspots(repoRoot, options = {}) {
   const candidates = [];
   try {
     for (const [file, commits] of ranked) {
-      const absFile = path8.join(absRoot, file);
+      const absFile = path9.join(absRoot, file);
       const raw = fs7.readFileSync(absFile, "utf8");
       const lines = raw.split(/\r?\n/u).length;
       const outline = index.outline(file);
@@ -16773,7 +16818,7 @@ function formatArchHotspots(report) {
 }
 
 // craft-codebase/scip-import.ts
-import { createHash as createHash25 } from "node:crypto";
+import { createHash as createHash26 } from "node:crypto";
 import { execFileSync as execFileSync10 } from "node:child_process";
 import { isUtf8 as isUtf82 } from "node:buffer";
 import { readFileSync as readFileSync10, readSync as readSync4, realpathSync as realpathSync7, statSync as statSync3 } from "node:fs";
@@ -16787,8 +16832,8 @@ var SCIP_IMPORT_LIMITS = Object.freeze({
 var SCIP_ROLE_DEFINITION = 1;
 var SCIP_ROLE_IMPORT = 2;
 var SCIP_ROLE_FORWARD_DEFINITION = 64;
-function symbolKey(symbol, path10) {
-  return symbol.startsWith("local ") ? `${path10}\0${symbol}` : symbol;
+function symbolKey(symbol, path11) {
+  return symbol.startsWith("local ") ? `${path11}\0${symbol}` : symbol;
 }
 function asRecord2(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : null;
@@ -16804,7 +16849,7 @@ function validateScipRelativePath(raw) {
   return value;
 }
 function scipId(value) {
-  return `scip_${createHash25("sha256").update(value, "utf8").digest("hex").slice(0, 24)}`;
+  return `scip_${createHash26("sha256").update(value, "utf8").digest("hex").slice(0, 24)}`;
 }
 function declared(name, ...values) {
   const present = values.filter((value) => value !== void 0);
@@ -16955,24 +17000,24 @@ function convertScipJson(input, options) {
       omitted++;
       continue;
     }
-    let path10;
+    let path11;
     try {
-      path10 = validateScipRelativePath(doc.relativePath ?? doc.relative_path);
+      path11 = validateScipRelativePath(doc.relativePath ?? doc.relative_path);
     } catch {
       omitted++;
       continue;
     }
-    if (options.allowedPaths && !options.allowedPaths.has(path10) || options.checkpoint && !options.checkpoint.digests.has(path10))
+    if (options.allowedPaths && !options.allowedPaths.has(path11) || options.checkpoint && !options.checkpoint.digests.has(path11))
       throw new Error("SCIP path is outside workspace checkpoint");
     const encoding = positionEncoding(declared("position encoding", doc.positionEncoding, doc.position_encoding)) ?? defaultEncoding;
-    const prior = fileHashes.get(path10);
-    if (prior && doc.text !== void 0 && (typeof doc.text !== "string" || !doc.text.isWellFormed() || createHash25("sha256").update(doc.text).digest("hex") !== prior))
-      throw new Error(`SCIP text mismatch: ${path10}`);
-    if (prior || hasSymlinkPath(repoRoot, path10)) {
+    const prior = fileHashes.get(path11);
+    if (prior && doc.text !== void 0 && (typeof doc.text !== "string" || !doc.text.isWellFormed() || createHash26("sha256").update(doc.text).digest("hex") !== prior))
+      throw new Error(`SCIP text mismatch: ${path11}`);
+    if (prior || hasSymlinkPath(repoRoot, path11)) {
       omitted++;
       continue;
     }
-    const filePath = resolve12(repoRoot, path10);
+    const filePath = resolve12(repoRoot, path11);
     const stat = statSync3(filePath, { throwIfNoEntry: false });
     if (!stat?.isFile()) {
       omitted++;
@@ -16985,22 +17030,22 @@ function convertScipJson(input, options) {
     }
     sourceBytes += stat.size;
     const bytes = readFileSync10(filePath);
-    if (!isUtf82(bytes)) throw new Error(`SCIP source must be UTF-8: ${path10}`);
+    if (!isUtf82(bytes)) throw new Error(`SCIP source must be UTF-8: ${path11}`);
     const content = bytes.toString("utf8");
-    if (doc.text !== void 0 && doc.text !== content) throw new Error(`SCIP text mismatch: ${path10}`);
-    const digest2 = createHash25("sha256").update(bytes).digest("hex");
-    if (options.checkpoint && options.checkpoint.digests.get(path10) !== digest2) throw new Error(`SCIP checkpoint digest mismatch: ${path10}`);
+    if (doc.text !== void 0 && doc.text !== content) throw new Error(`SCIP text mismatch: ${path11}`);
+    const digest2 = createHash26("sha256").update(bytes).digest("hex");
+    if (options.checkpoint && options.checkpoint.digests.get(path11) !== digest2) throw new Error(`SCIP checkpoint digest mismatch: ${path11}`);
     if (doc.text !== void 0) provenance.matched_text++;
     if (!encoding) provenance.assumed_utf16++;
     const unit = encoding ?? "utf16";
     provenance.position_encodings[unit] = (provenance.position_encodings[unit] ?? 0) + 1;
-    fileHashes.set(path10, digest2);
-    const source = { path: path10, language: path10.split(".").pop().toLowerCase(), source_digest: digest2 };
+    fileHashes.set(path11, digest2);
+    const source = { path: path11, language: path11.split(".").pop().toLowerCase(), source_digest: digest2 };
     const emptySpan = { start_offset: 0, end_offset: 0 };
-    const file = { id: scipId(`file\0${path10}`), kind: "file", ...source, name: path10, span: emptySpan };
+    const file = { id: scipId(`file\0${path11}`), kind: "file", ...source, name: path11, span: emptySpan };
     fileNodes.push(file);
     const symbolNode = (symbol) => {
-      const key = symbolKey(symbol, path10);
+      const key = symbolKey(symbol, path11);
       let node = symbols.get(key);
       if (!node) {
         if (symbols.size >= SCIP_IMPORT_LIMITS.maxSymbols) {
@@ -17191,7 +17236,7 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
     try {
       if (cmd === "runtime-path") {
         const roots = [opts.root, ...opts.positional.slice(2)];
-        const result = runtimePath(path9.resolve(opts.root, target), roots);
+        const result = runtimePath(path10.resolve(opts.root, target), roots);
         return { exitCode: 0, output: JSON.stringify(result) };
       }
       if (cmd === "architecture") {
@@ -17205,7 +17250,7 @@ function runCraftCb(argv, defaultRoot = process.cwd()) {
       const reports = [opts.root, ...opts.positional.slice(2)].map((root) => {
         const result = inspectProject(root, cmd, target, opts.maxItems);
         const evolution = cmd === "history" && opts.json && Array.isArray(result) ? symbolHistory(root, target, result) : void 0;
-        return { root: path9.resolve(root), result, evolution };
+        return { root: path10.resolve(root), result, evolution };
       });
       return { exitCode: 0, output: JSON.stringify(reports, null, 2) };
     } catch (error) {
@@ -17347,13 +17392,13 @@ async function runCraftCbAsync(argv, defaultRoot = process.cwd(), broker = new L
   if (!opts.help && (command === "scip-import" || command === "prune" || opts.indexId)) {
     if (command !== "prune" && !input) return { exitCode: 2, output: `craft-cb ${command} requires a target` };
     if (opts.indexId && command !== "symbol") return { exitCode: 2, output: "--index requires symbol <query>" };
-    const repoRoot = path9.resolve(opts.root);
+    const repoRoot = path10.resolve(opts.root);
     const store = new CraftStore(craftPaths());
     let result;
     try {
       await store.open();
       if (command === "scip-import") {
-        result = importScipJson(input === "-" ? input : path9.resolve(repoRoot, input), { repoRoot, store, generationSnapshot: opts.generationSnapshot });
+        result = importScipJson(input === "-" ? input : path10.resolve(repoRoot, input), { repoRoot, store, generationSnapshot: opts.generationSnapshot });
       } else {
         const workspace_id = checkpointWorkspace(store, repoRoot).id;
         const kernel = new CodebaseIndexKernel(store);
@@ -17384,7 +17429,7 @@ async function runCraftCbAsync(argv, defaultRoot = process.cwd(), broker = new L
     index.close();
   }
   const lspStarted = performance.now();
-  const rootPath = path9.resolve(opts.root);
+  const rootPath = path10.resolve(opts.root);
   const cfgLsp = loadCraftConfig(rootPath).codebase.lsp ?? {};
   const cfgLspKeys = Object.keys(cfgLsp);
   const cfgLspDigest = cfgLspKeys.length > 0 ? digestValue(cfgLsp) : null;

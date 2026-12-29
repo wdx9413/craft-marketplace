@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// ../craft-common/craft-common-base/src/trace-link.ts
+import { createHash as createHash2 } from "node:crypto";
+import path2 from "node:path";
+
 // ../craft-common/craft-common-base/src/task-signals.ts
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -235,28 +239,28 @@ function collectSignals(root, taskId, dirs, providers, now, usage, group, recent
 }
 
 // ../craft-common/craft-common-base/src/trace.ts
-import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
 import fs2 from "node:fs";
 import os from "node:os";
-import path2 from "node:path";
+import path3 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path2.join(env.CRAFT_DATA_DIR?.trim() || path2.join(os.homedir(), ".craft_data"), "runtime", "trace");
-  const primaryDir = path2.resolve(/^~[\\/]/u.test(rawPrimary) ? path2.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path3.join(env.CRAFT_DATA_DIR?.trim() || path3.join(os.homedir(), ".craft_data"), "runtime", "trace");
+  const primaryDir = path3.resolve(/^~[\\/]/u.test(rawPrimary) ? path3.join(os.homedir(), rawPrimary.slice(2)) : rawPrimary);
   if (!options.repoRoot) return { primaryDir, fallbackDir: null };
-  const repo = path2.resolve(options.repoRoot);
-  const scope = createHash2("sha256").update(repo).digest("hex").slice(0, 12);
-  const fallbackDir = path2.resolve(os.tmpdir(), "craft-data", "runtime", "trace", scope);
-  const relative2 = path2.relative(repo, fallbackDir);
-  const outside = path2.isAbsolute(relative2) || relative2.split(path2.sep)[0] === "..";
+  const repo = path3.resolve(options.repoRoot);
+  const scope = createHash3("sha256").update(repo).digest("hex").slice(0, 12);
+  const fallbackDir = path3.resolve(os.tmpdir(), "craft-data", "runtime", "trace", scope);
+  const relative2 = path3.relative(repo, fallbackDir);
+  const outside = path3.isAbsolute(relative2) || relative2.split(path3.sep)[0] === "..";
   return { primaryDir, fallbackDir: outside ? fallbackDir : null };
 }
 function resolveTraceReadDirs(options) {
   const { primaryDir, fallbackDir } = resolveTraceDirs(options);
   const dirs = [primaryDir];
   if (fallbackDir) dirs.push(fallbackDir);
-  if (options.repoRoot) dirs.push(path2.resolve(options.repoRoot, ".craft", "tmp"));
+  if (options.repoRoot) dirs.push(path3.resolve(options.repoRoot, ".craft", "tmp"));
   return dirs;
 }
 function taskSignals(root, taskId, options = {}, usage) {
@@ -288,7 +292,7 @@ function safePath(root, child = ".") {
 
 // ../craft-common/craft-common-base/doctor.mjs
 import fs3 from "node:fs";
-import path3 from "node:path";
+import path4 from "node:path";
 var adapters = {
   claude: [".claude-plugin", "hooks/hooks.json"],
   codex: [".codex-plugin", "hooks/codex-hooks.json"],
@@ -331,7 +335,7 @@ function recentHooks() {
     const prefix = index ? "trace" : "events";
     for (const time of [now, now - day2]) {
       const date = new Date(time).toISOString().slice(0, 10);
-      const file = path3.join(dir, prefix + "-" + date + ".jsonl");
+      const file = path4.join(dir, prefix + "-" + date + ".jsonl");
       try {
         const { lines, partial } = traceTail(file);
         incomplete ||= partial;
@@ -341,7 +345,7 @@ function recentHooks() {
             const row = JSON.parse(line);
             if (expected && row.metrics?.task_hash !== expected) continue;
             const at = Date.parse(row.at);
-            if (row.schema === CRAFT_TRACE_SCHEMA && row.repo === path3.basename(repoRoot) && at >= now - day2 && at <= now && outcomes.has(row.outcome)) {
+            if (row.schema === CRAFT_TRACE_SCHEMA && row.repo === path4.basename(repoRoot) && at >= now - day2 && at <= now && outcomes.has(row.outcome)) {
               rows.push({ plugin: row.plugin, host: row.host, cmd: row.cmd, outcome: row.outcome, at: new Date(at).toISOString() });
             }
           } catch {
@@ -385,10 +389,10 @@ function inspect(root, host2, evidence = recentHooks) {
   const read2 = (file) => JSON.parse(fs3.readFileSync(safePath(root, file.replaceAll("\\", "/")), "utf8"));
   try {
     const { name, version, hooks: hookFile, cli } = read2(`${adapter[0]}/plugin.json`);
-    const hooks = hookFile !== void 0 || fs3.existsSync(path3.join(root, adapter[1])) ? read2(hookFile ?? adapter[1]) : {};
+    const hooks = hookFile !== void 0 || fs3.existsSync(path4.join(root, adapter[1])) ? read2(hookFile ?? adapter[1]) : {};
     const events = [...new Set(Object.values(hooks).flatMap((group) => Object.keys(group)))];
     const references = JSON.stringify([hooks, cli]).replaceAll("\\\\", "/").match(/\bbin\/[\w.-]+\.mjs\b/gu);
-    const missing = [...new Set(references)].filter((file) => !fs3.existsSync(path3.join(root, file)));
+    const missing = [...new Set(references)].filter((file) => !fs3.existsSync(path4.join(root, file)));
     const prompt = host2 === "antigravity" ? "PreInvocation" : "UserPromptSubmit";
     const required = {
       "craft-datasec": ["PreToolUse", "PostToolUse", prompt, "PostToolUseFailure"],
@@ -396,10 +400,10 @@ function inspect(root, host2, evidence = recentHooks) {
       "craft-super-code": ["PreToolUse", "SessionStart"],
       "craft-context": [prompt]
     }[name] ?? [];
-    const binaries = fs3.readdirSync(path3.join(root, "bin")).filter((file) => file.endsWith(".mjs"));
+    const binaries = fs3.readdirSync(path4.join(root, "bin")).filter((file) => file.endsWith(".mjs"));
     const inaccessible = binaries.filter((file) => {
       try {
-        const target = path3.join(root, "bin", file);
+        const target = path4.join(root, "bin", file);
         if (!fs3.statSync(target).isFile()) return true;
         fs3.accessSync(target, fs3.constants.R_OK | fs3.constants.X_OK);
         return false;
@@ -425,7 +429,7 @@ function sharedEvidence() {
   snapshot ??= recentHooks();
   return snapshot;
 }
-var reports = (roots.length ? roots : [path3.resolve(import.meta.dirname, "..")]).flatMap((root) => (host === "all" ? Object.keys(adapters) : [host]).map((id) => inspect(root, id, sharedEvidence)));
+var reports = (roots.length ? roots : [path4.resolve(import.meta.dirname, "..")]).flatMap((root) => (host === "all" ? Object.keys(adapters) : [host]).map((id) => inspect(root, id, sharedEvidence)));
 var conflicts = [];
 var sharedEvents = [];
 for (const id of Object.keys(adapters)) {

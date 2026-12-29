@@ -830,14 +830,14 @@ function capture(root, store, task) {
     if (!file || (row.work ? digest(fs3.readFileSync(file)) !== row.work : fs3.existsSync(file))) throw Error("Workspace changed during checkpoint");
   }
   const skipped = names.length - rows.length;
-  const id = save(Buffer.from(JSON.stringify({ taskId: task.taskId, head, rows, skipped })));
+  const id2 = save(Buffer.from(JSON.stringify({ taskId: task.taskId, head, rows, skipped })));
   for (const [key, data] of pending) {
     const file = path3.join(objects, key);
     if (fs3.existsSync(file)) checkedRead(objects, key);
     else atomic(file, data);
   }
-  git(root, "update-ref", `refs/craft/checkpoints/${id}`, head);
-  return { id, head, skipped, files: rows.length, at: (/* @__PURE__ */ new Date()).toISOString() };
+  git(root, "update-ref", `refs/craft/checkpoints/${id2}`, head);
+  return { id: id2, head, skipped, files: rows.length, at: (/* @__PURE__ */ new Date()).toISOString() };
 }
 
 // craft-super-code/scripts/lib/runtime-paths.mjs
@@ -1000,7 +1000,7 @@ function update(task, opts) {
   if (opts.owner) task.lease = { key: ownerKey(opts.owner), host: text(opts.host || "cli"), until: new Date(Date.now() + 30 * 60 * 1e3).toISOString() };
   for (const key of ["progress", "next", "ticket", "topic"]) if (opts[key]) task[key] = text(opts[key]);
   if (opts.decision && !task.decisions.includes(text(opts.decision))) task.decisions.push(text(opts.decision));
-  if (opts.context) task.contextIds = [.../* @__PURE__ */ new Set([...task.contextIds, ...opts.context.split(",").filter((id) => /^[\w-]{1,80}$/u.test(id))])];
+  if (opts.context) task.contextIds = [.../* @__PURE__ */ new Set([...task.contextIds, ...opts.context.split(",").filter((id2) => /^[\w-]{1,80}$/u.test(id2))])];
 }
 function verifyPath(root, task) {
   const wt = task.worktreePath;
@@ -1117,7 +1117,7 @@ function taskList(root, worktrees = [], days = 14) {
 
 // craft-super-code/scripts/lib/rollover.mjs
 import fs26 from "node:fs";
-import path23 from "node:path";
+import path24 from "node:path";
 
 // craft-super-code/scripts/lib/diff-fingerprint.mjs
 import { spawnSync as spawnSync3 } from "node:child_process";
@@ -1667,14 +1667,18 @@ function projectPolicy(root, options = {}, previous, probe = false) {
 }
 
 // craft-super-code/scripts/lib/source-baseline.mjs
-import path12 from "node:path";
+import path13 from "node:path";
 import fs12 from "node:fs";
 
 // craft-super-code/scripts/lib/tool-cli.mjs
 import fs11 from "node:fs";
-import path11 from "node:path";
+import path12 from "node:path";
 import { parseArgs } from "node:util";
 import { execFileSync as execFileSync2 } from "node:child_process";
+
+// ../craft-common/craft-common-base/dist/trace-link.js
+import { createHash as createHash6 } from "node:crypto";
+import path10 from "node:path";
 
 // ../craft-common/craft-common-base/dist/task-signals.js
 import { createHash as createHash5, randomUUID as randomUUID3 } from "node:crypto";
@@ -1810,11 +1814,50 @@ function taskHash(root, taskId, group) {
   return createHash5("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 24);
 }
 
+// ../craft-common/craft-common-base/dist/trace-link.js
+var opaque = (...values) => createHash6("sha256").update(JSON.stringify(values)).digest("hex");
+var id = (value, size) => typeof value === "string" && value.length === size && /^[0-9a-f]+$/u.test(value);
+function linkEvent(input, env, root, host, event2) {
+  const metrics = { ...input.metrics };
+  const scope = root && opaque("scope", path10.resolve(root)).slice(0, 24);
+  const session = input.sessionId || env.SC_SESSION_ID || host === "codex" && env.CODEX_THREAD_ID;
+  const sessionKey = session && scope ? opaque("session", scope, host, session).slice(0, 24) : void 0;
+  const mismatch = host === "codex" && env.CODEX_THREAD_ID && session !== env.CODEX_THREAD_ID;
+  const conflict = Boolean(mismatch || input.sessionId && env.SC_SESSION_ID && input.sessionId !== env.SC_SESSION_ID);
+  const explicit = input.taskId === null ? void 0 : input.taskId || env.SC_TASK_ID;
+  const local = root && explicit ? taskHash(root, explicit) : void 0;
+  const existing = metrics.task_hash;
+  if (input.taskId === null || conflict)
+    delete metrics.task_hash;
+  else if (local && (!id(existing, 24) || existing === local || input.taskId))
+    metrics.task_hash = taskHash(root, explicit, env.CRAFT_TASK_GROUP);
+  const task = id(metrics.task_hash, 24) ? metrics.task_hash : void 0;
+  const run = task && env.CRAFT_RUN_ID ? opaque("run", task, env.CRAFT_RUN_ID).slice(0, 24) : void 0;
+  const parent = env.CRAFT_TRACEPARENT?.match(/^00-((?!0{32})[a-f0-9]{32})-((?!0{16})[a-f0-9]{16})-[a-f0-9]{2}$/u);
+  const linked = task && !conflict && (!env.SC_TASK_ID || !root || task === taskHash(root, env.SC_TASK_ID, env.CRAFT_TASK_GROUP));
+  const link = {
+    scope,
+    session: sessionKey,
+    run: linked ? run : void 0,
+    traceId: linked && parent ? parent[1] : opaque("trace", task, linked && run || event2).slice(0, 32),
+    spanId: opaque("span", event2).slice(0, 16),
+    parentSpanId: linked && parent ? parent[2] : void 0,
+    goal: linked && env.CRAFT_GOAL_ID ? opaque("goal", env.CRAFT_GOAL_ID).slice(0, 24) : void 0,
+    environment: linked && id(env.CRAFT_ENV_DIGEST, 64) ? env.CRAFT_ENV_DIGEST : void 0,
+    binding: conflict ? "conflict" : task ? "task" : sessionKey ? "session" : "unbound"
+  };
+  for (const key of Object.keys(link)) {
+    if (link[key] === void 0)
+      Reflect.deleteProperty(link, key);
+  }
+  return { metrics, link };
+}
+
 // ../craft-common/craft-common-base/dist/trace.js
-import { createHash as createHash6, randomUUID as randomUUID4 } from "node:crypto";
+import { createHash as createHash7, randomUUID as randomUUID4 } from "node:crypto";
 import fs10 from "node:fs";
 import os4 from "node:os";
-import path10 from "node:path";
+import path11 from "node:path";
 var CRAFT_TRACE_SCHEMA = "craft.trace.v1";
 var DEFAULT_TRACE_RETENTION_DAYS = 30;
 function detectTraceHost(env = process.env) {
@@ -1832,15 +1875,15 @@ function detectTraceHost(env = process.env) {
 }
 function resolveTraceDirs(options = {}) {
   const env = options.env ?? process.env;
-  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path10.join(env.CRAFT_DATA_DIR?.trim() || path10.join(os4.homedir(), ".craft_data"), "runtime", "trace");
-  const primaryDir = path10.resolve(/^~[\\/]/u.test(rawPrimary) ? path10.join(os4.homedir(), rawPrimary.slice(2)) : rawPrimary);
+  const rawPrimary = options.traceDir?.trim() || env.CRAFT_TRACE_DIR?.trim() || path11.join(env.CRAFT_DATA_DIR?.trim() || path11.join(os4.homedir(), ".craft_data"), "runtime", "trace");
+  const primaryDir = path11.resolve(/^~[\\/]/u.test(rawPrimary) ? path11.join(os4.homedir(), rawPrimary.slice(2)) : rawPrimary);
   if (!options.repoRoot)
     return { primaryDir, fallbackDir: null };
-  const repo = path10.resolve(options.repoRoot);
-  const scope = createHash6("sha256").update(repo).digest("hex").slice(0, 12);
-  const fallbackDir = path10.resolve(os4.tmpdir(), "craft-data", "runtime", "trace", scope);
-  const relative = path10.relative(repo, fallbackDir);
-  const outside = path10.isAbsolute(relative) || relative.split(path10.sep)[0] === "..";
+  const repo = path11.resolve(options.repoRoot);
+  const scope = createHash7("sha256").update(repo).digest("hex").slice(0, 12);
+  const fallbackDir = path11.resolve(os4.tmpdir(), "craft-data", "runtime", "trace", scope);
+  const relative = path11.relative(repo, fallbackDir);
+  const outside = path11.isAbsolute(relative) || relative.split(path11.sep)[0] === "..";
   return { primaryDir, fallbackDir: outside ? fallbackDir : null };
 }
 function formatDayUtc(date) {
@@ -1857,7 +1900,7 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
       const dayStr = m[1] || m[2];
       const fileMs = Date.parse(`${dayStr}T00:00:00.000Z`);
       if (fileMs < cutoffMs) {
-        fs10.rmSync(path10.join(dir, name), { force: true });
+        fs10.rmSync(path11.join(dir, name), { force: true });
         removed += 1;
       }
     }
@@ -1869,7 +1912,7 @@ function pruneOldTraces(dir, retentionDays = DEFAULT_TRACE_RETENTION_DAYS, nowMs
 function appendJsonl(dir, filename, line, retentionDays, nowMs) {
   try {
     fs10.mkdirSync(dir, { recursive: true, mode: 448 });
-    const target2 = path10.join(dir, filename);
+    const target2 = path11.join(dir, filename);
     const isNewFile = !fs10.existsSync(target2);
     fs10.appendFileSync(target2, `${line}
 `, { encoding: "utf8", mode: 384 });
@@ -1887,17 +1930,19 @@ function recordTrace(input, options = {}) {
   }
   const now2 = input.now ?? /* @__PURE__ */ new Date();
   const repoRoot = input.repoRoot ?? options.repoRoot;
+  const eventId = randomUUID4();
+  const host = input.host ?? detectTraceHost(env);
   const event2 = {
-    eventId: randomUUID4(),
+    eventId,
     schema: CRAFT_TRACE_SCHEMA,
     at: now2.toISOString(),
     plugin: input.plugin,
     cmd: input.cmd,
-    host: input.host ?? detectTraceHost(env),
-    repo: repoRoot ? path10.basename(path10.resolve(repoRoot)) : "(unknown)",
+    host,
+    repo: repoRoot ? path11.basename(path11.resolve(repoRoot)) : "(unknown)",
     duration_ms: Math.max(0, Math.round(input.durationMs)),
     outcome: input.outcome,
-    metrics: repoRoot && env.SC_TASK_ID && (env.CRAFT_TASK_GROUP?.trim() || !input.metrics?.task_hash) ? { ...input.metrics, task_hash: taskHash(repoRoot, env.SC_TASK_ID, env.CRAFT_TASK_GROUP) } : input.metrics ?? {}
+    ...linkEvent(input, env, repoRoot, host, eventId)
   };
   const day = formatDayUtc(now2);
   const envRetention = Number(env.CRAFT_TRACE_RETENTION_DAYS);
@@ -1935,19 +1980,19 @@ function safeRuntimePath(root, file) {
   return safePath(resolveRuntimeTmpDir(root), file);
 }
 function safePath(root, file) {
-  const full = path11.resolve(root, file);
-  const rel = path11.relative(root, full);
-  requireInput(rel && !rel.startsWith("..") && !path11.isAbsolute(rel) && !rel.split(path11.sep).some((p) => p.toLowerCase() === ".git"), "unsafe path");
+  const full = path12.resolve(root, file);
+  const rel = path12.relative(root, full);
+  requireInput(rel && !rel.startsWith("..") && !path12.isAbsolute(rel) && !rel.split(path12.sep).some((p) => p.toLowerCase() === ".git"), "unsafe path");
   let cursor = root;
-  for (const part of rel.split(path11.sep)) {
-    cursor = path11.join(cursor, part);
+  for (const part of rel.split(path12.sep)) {
+    cursor = path12.join(cursor, part);
     requireInput(!fs11.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink(), "symlink not allowed");
   }
   return full;
 }
 
 // craft-super-code/scripts/lib/repair-budget.mjs
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash8 } from "node:crypto";
 
 // craft-super-code/scripts/lib/progress.mjs
 import fs21 from "node:fs";
@@ -1955,12 +2000,12 @@ import fs21 from "node:fs";
 // craft-super-code/scripts/lib/assertion-evidence.mjs
 import fs14 from "node:fs";
 import os5 from "node:os";
-import path14 from "node:path";
+import path15 from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL } from "node:url";
 
 // craft-super-code/scripts/test-quality-check.mjs
 import fs13 from "node:fs";
-import path13 from "node:path";
+import path14 from "node:path";
 import { execFileSync as execFileSync3 } from "node:child_process";
 import { parseArgs as parseArgs2 } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -1978,7 +2023,7 @@ function projectFile(root, file) {
   let full = root;
   for (const part of file.split("/")) {
     if (!part || /[\\:\0-\x1f]|[. ]$|^(?:\.git|con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/iu.test(part)) throw Error("unsafe project path");
-    full = path13.join(full, part);
+    full = path14.join(full, part);
     if (fs13.lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error("symlink not allowed");
   }
   return full;
@@ -2079,7 +2124,7 @@ function scanQuality(root, files, strategy = {}, changed) {
     };
     for (const [i, line] of body.split(/\r?\n/u).entries()) {
       if (test) {
-        for (const [id, re] of rules) if (re.test(line)) emit(i + 1, id);
+        for (const [id2, re] of rules) if (re.test(line)) emit(i + 1, id2);
       } else if (strategy.protectProductionCode !== false && /\b(?:if|when|unless|case)\b|\?|&&|\|\|/u.test(line) && (testBranch.test(line) || /\b(?:NODE_ENV|ENVIRONMENT|APP_ENV|env|profile)\b/u.test(line) && testBranch.test(original[i]))) emit(i + 1, "production-test-branch");
     }
     if (test && /\.[cm]?[jt]sx?$/u.test(file)) {
@@ -2101,7 +2146,7 @@ function main() {
     help: { type: "boolean", short: "h" }
   } });
   if (values.help) return console.log("test-quality-check.mjs [--root DIR] [--base REF | --diff FILE | --files a,b] [--strict] [--json]");
-  const root = path13.resolve(values.root ?? ".");
+  const root = path14.resolve(values.root ?? ".");
   const files = values.files !== void 0 ? values.files.split(",").map((f) => f.trim()).filter(Boolean) : values.diff ? [...fs13.readFileSync(values.diff, "utf8").matchAll(/^\+\+\+ b\/(.+)$/gmu)].map((m) => m[1]) : execFileSync3("git", ["-C", root, "diff", "--name-only", "-z", "--end-of-options", values.base ?? "HEAD~1", "--"], { encoding: "utf8" }).split("\0");
   if (!files.length && values.files !== void 0) throw Error("--files requires a value");
   const report = { schema: "super-code.test-quality.v1", root, ...scanQuality(root, files) };
@@ -2112,7 +2157,7 @@ function main() {
   }
   process.exitCode = values.strict && !report.ok ? 1 : 0;
 }
-if (process.argv[1] && path13.basename(process.argv[1]) === "test-quality-check.mjs" && path13.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && path14.basename(process.argv[1]) === "test-quality-check.mjs" && path14.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     main();
   } catch (err) {
@@ -2127,7 +2172,7 @@ var executionLimit = 512 * 1024 * 1024;
 
 // craft-super-code/scripts/gate-edit-check.mjs
 import fs15 from "node:fs";
-import path15 from "node:path";
+import path16 from "node:path";
 import { spawnSync as spawnSync4 } from "node:child_process";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 var UsageError = class extends Error {
@@ -2389,7 +2434,7 @@ function analyzeDiff(parsedFiles) {
 }
 function readPatchOrGitDiff(args, root) {
   if (args.patch) {
-    const patchPath = path15.isAbsolute(args.patch) ? args.patch : path15.resolve(root, args.patch);
+    const patchPath = path16.isAbsolute(args.patch) ? args.patch : path16.resolve(root, args.patch);
     try {
       return fs15.readFileSync(patchPath, "utf8");
     } catch (err) {
@@ -2440,7 +2485,7 @@ function main2(argv = process.argv.slice(2)) {
 `);
     return 0;
   }
-  const root = path15.resolve(args.root);
+  const root = path16.resolve(args.root);
   if (!fs15.existsSync(root) || !fs15.statSync(root).isDirectory()) {
     log(`\u9879\u76EE\u6839\u76EE\u5F55\u4E0D\u5B58\u5728: ${root}`);
     return 2;
@@ -2471,7 +2516,7 @@ function main2(argv = process.argv.slice(2)) {
   }
   return failed ? 1 : 0;
 }
-var invokedDirectly = Boolean(process.argv[1]) && path15.resolve(process.argv[1]) === fileURLToPath3(import.meta.url) && path15.basename(process.argv[1]).includes("gate-edit-check");
+var invokedDirectly = Boolean(process.argv[1]) && path16.resolve(process.argv[1]) === fileURLToPath3(import.meta.url) && path16.basename(process.argv[1]).includes("gate-edit-check");
 if (invokedDirectly) {
   try {
     process.exitCode = main2();
@@ -2490,7 +2535,7 @@ if (invokedDirectly) {
 
 // craft-super-code/scripts/lib/steering.mjs
 import fs17 from "node:fs";
-import path16 from "node:path";
+import path17 from "node:path";
 
 // craft-super-code/scripts/lib/report.mjs
 import fs16 from "node:fs";
@@ -2551,7 +2596,7 @@ function normalizeTokens(record) {
 var dimensions = Object.keys(normalizeTokens({ host: "codex", usage: {} }));
 
 // craft-usage/request-metadata.ts
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 
 // craft-usage/transcripts.ts
 import { join as join2 } from "node:path";
@@ -2562,28 +2607,28 @@ import { homedir as homedir2 } from "node:os";
 import { join as join3 } from "node:path";
 
 // craft-usage/task.ts
-import { createHash as createHash10 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 
 // craft-usage/pricing.ts
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 import fs18 from "node:fs";
 import os6 from "node:os";
-import path17 from "node:path";
+import path18 from "node:path";
 
 // craft-usage/price-history.ts
 import { lstatSync, readFileSync as readFileSync2 } from "node:fs";
 
 // craft-super-code/scripts/lib/outcomes.mjs
-import path18 from "node:path";
+import path19 from "node:path";
 import fs19 from "node:fs";
 
 // craft-super-code/scripts/lib/delivery.mjs
 import fs20 from "node:fs";
-import path19 from "node:path";
+import path20 from "node:path";
 
 // craft-super-code/scripts/lib/document-impact.mjs
 import fs22 from "node:fs";
-import path20 from "node:path";
+import path21 from "node:path";
 import { execFileSync as execFileSync4 } from "node:child_process";
 
 // craft-super-code/scripts/lib/delivery-plan.mjs
@@ -2591,13 +2636,13 @@ import fs23 from "node:fs";
 
 // craft-super-code/scripts/lib/lifecycle.mjs
 import fs24 from "node:fs";
-import path21 from "node:path";
+import path22 from "node:path";
 
 // craft-super-code/scripts/lib/task-state.mjs
 import { spawnSync as spawnSync5 } from "node:child_process";
-import { createHash as createHash11 } from "node:crypto";
+import { createHash as createHash12 } from "node:crypto";
 import fs25 from "node:fs";
-import path22 from "node:path";
+import path23 from "node:path";
 var TASK_STATE_SCHEMA = "super-code.task-state.v1";
 var TASK_TTL_MS = 24 * 60 * 60 * 1e3;
 function readJsonSafe(filePath) {
@@ -2610,9 +2655,9 @@ function readJsonSafe(filePath) {
   }
 }
 function sanitizeTaskId(taskId) {
-  const id = String(taskId ?? "");
-  if (!/^[\w-][\w.-]{0,127}$/u.test(id)) throw new Error("invalid task id");
-  return id;
+  const id2 = String(taskId ?? "");
+  if (!/^[\w-][\w.-]{0,127}$/u.test(id2)) throw new Error("invalid task id");
+  return id2;
 }
 function getCurrentBranch(root) {
   const res = spawnSync5("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
@@ -2638,7 +2683,7 @@ function getTaskDir(root, taskId, { deferCreate = false } = {}) {
   const base = resolveRuntimeTmpDir(root, { deferCreate });
   let cursor = base;
   for (const part of ["tasks", sanitizeTaskId(taskId)]) {
-    cursor = path22.join(cursor, part);
+    cursor = path23.join(cursor, part);
     if (fs25.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Unsafe task directory");
   }
   return cursor;
@@ -2663,7 +2708,7 @@ function evaluateTaskFreshness(task, { currentBranch, nowMs, ttlMs }) {
   return { stale, staleReasons, planChanged, effectiveApproved };
 }
 function readTaskState(root, options = {}) {
-  const resolvedRoot = path22.resolve(root);
+  const resolvedRoot = path23.resolve(root);
   const nowMs = options.nowMs ?? Date.now();
   const ttlMs = options.ttlMs ?? TASK_TTL_MS;
   const currentBranch = options.currentBranch !== void 0 ? options.currentBranch : getCurrentBranch(resolvedRoot);
@@ -2671,13 +2716,13 @@ function readTaskState(root, options = {}) {
   let source = "none";
   let taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
   if (taskId) {
-    task = readJsonSafe(path22.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path22.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+    task = readJsonSafe(path23.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path23.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
     if (task) source = "task";
   } else {
     const active2 = readJsonSafe(findRuntimeFile(resolvedRoot, "active-task.json"));
     if (active2 && typeof active2.taskId === "string" && active2.taskId.trim()) {
       taskId = sanitizeTaskId(active2.taskId);
-      task = readJsonSafe(path22.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path22.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
+      task = readJsonSafe(path23.join(getTaskDir(resolvedRoot, taskId, { deferCreate: true }), "state.json")) || readJsonSafe(path23.join(resolvedRoot, ".craft", "tmp", "tasks", taskId, "state.json"));
       if (task) source = "task";
     }
     if (!task) {
@@ -2724,8 +2769,8 @@ function rolloverPath(root, selected) {
     return safePath(root, selected);
   }
   const { dataRoot, worktreeDir } = resolveProjectAnchor(root);
-  const base = path23.join(worktreeDir, "handoff");
-  if (!path23.isAbsolute(selected) || path23.resolve(selected) !== selected || !/^[a-f0-9]{24}[/\\][a-f0-9-]{36}\.md$/u.test(path23.relative(base, selected))) {
+  const base = path24.join(worktreeDir, "handoff");
+  if (!path24.isAbsolute(selected) || path24.resolve(selected) !== selected || !/^[a-f0-9]{24}[/\\][a-f0-9-]{36}\.md$/u.test(path24.relative(base, selected))) {
     throw Error("Unknown handoff location");
   }
   return safePath(dataRoot, selected);
@@ -2733,7 +2778,7 @@ function rolloverPath(root, selected) {
 function sessionWorkspace(env, session, fallback, remember = false) {
   if (!session) return fallback;
   const dir = rolloverDir(env);
-  const file = path23.join(dir, digest(session) + ".workspace");
+  const file = path24.join(dir, digest(session) + ".workspace");
   if (fs26.existsSync(file)) return fs26.readFileSync(file, "utf8");
   if (remember) {
     fs26.mkdirSync(dir, { recursive: true, mode: 448 });
@@ -2744,9 +2789,9 @@ function sessionWorkspace(env, session, fallback, remember = false) {
 
 // craft-super-code/scripts/craft-loop.mjs
 import { spawnSync as spawnSync6 } from "node:child_process";
-import { createHash as createHash12 } from "node:crypto";
+import { createHash as createHash13 } from "node:crypto";
 import fs27 from "node:fs";
-import path24 from "node:path";
+import path25 from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 var DEFAULT_MAX_ITERATIONS = 10;
 var HARD_MAX_ITERATIONS = 50;
@@ -2787,27 +2832,27 @@ function appendLedgerClaim(root, { status, text: text2, locator = "", retractId 
     throw new UsageError2("--retract-id must be a positive integer when --status RETRACT");
   }
   const file = loopLedgerPath(root);
-  fs27.mkdirSync(path24.dirname(file), { recursive: true });
+  fs27.mkdirSync(path25.dirname(file), { recursive: true });
   const existing = fs27.existsSync(file) ? fs27.readFileSync(file, "utf8").split(/\r?\n/u).filter((l) => /^\d+\.\s/u.test(l)) : [];
-  const id = existing.length + 1;
-  const prefix = normStatus === "RETRACT" ? `${id}. RETRACT ${Number(retractId)}:` : `${id}. ${normStatus}:`;
+  const id2 = existing.length + 1;
+  const prefix = normStatus === "RETRACT" ? `${id2}. RETRACT ${Number(retractId)}:` : `${id2}. ${normStatus}:`;
   const loc = String(locator || "").trim();
   const line = loc ? `${prefix} ${cleanText} \u2014 ${loc}` : `${prefix} ${cleanText}`;
   fs27.appendFileSync(file, `${line}
 `, "utf8");
-  return { id, status: normStatus, line, path: file };
+  return { id: id2, status: normStatus, line, path: file };
 }
 function writeLoopSummary(root, text2) {
   const clean = String(text2 || "").trim();
   if (!clean) throw new UsageError2("--text is required for summary");
   const file = loopSummaryPath(root);
-  fs27.mkdirSync(path24.dirname(file), { recursive: true });
+  fs27.mkdirSync(path25.dirname(file), { recursive: true });
   fs27.writeFileSync(file, `${clean}
 `, "utf8");
   return { path: file, bytes: Buffer.byteLength(clean, "utf8") };
 }
 function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
-  const absDir = path24.resolve(dir);
+  const absDir = path25.resolve(dir);
   const results = [];
   let answered = 0;
   let partial = 0;
@@ -2816,8 +2861,8 @@ function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
     const stem = String(rawStem || "").trim();
     if (!stem) continue;
     if (/[\\/:]/u.test(stem) || stem === "..") throw new UsageError2("invalid answer stem");
-    const answerFile = path24.join(absDir, `${stem}.answer.md`);
-    const partialFile = path24.join(absDir, `${stem}.partial.md`);
+    const answerFile = path25.join(absDir, `${stem}.answer.md`);
+    const partialFile = path25.join(absDir, `${stem}.partial.md`);
     const sentinel = `=== END OF ANSWER ${stem} ===`;
     if (fs27.existsSync(answerFile)) {
       const content = fs27.readFileSync(answerFile, "utf8");
@@ -2832,10 +2877,10 @@ function checkAnswerSentinels(dir, stems, { floor = 0 } = {}) {
         if (fs27.existsSync(partialFile)) {
           const prev = fs27.readFileSync(partialFile, "utf8");
           if (content.length >= prev.length) {
-            fs27.renameSync(partialFile, path24.join(absDir, `${stem}.partial.prev.md`));
+            fs27.renameSync(partialFile, path25.join(absDir, `${stem}.partial.prev.md`));
             fs27.renameSync(answerFile, partialFile);
           } else {
-            fs27.renameSync(answerFile, path24.join(absDir, `${stem}.partial.prev.md`));
+            fs27.renameSync(answerFile, path25.join(absDir, `${stem}.partial.prev.md`));
           }
         } else {
           fs27.renameSync(answerFile, partialFile);
@@ -2873,14 +2918,14 @@ function readLoopState(root) {
 }
 function writeLoopState(root, state, action) {
   const file = loopStatePath(root);
-  fs27.mkdirSync(path24.dirname(file), { recursive: true, mode: 448 });
+  fs27.mkdirSync(path25.dirname(file), { recursive: true, mode: 448 });
   atomic(file, JSON.stringify(state, null, 2) + "\n");
   if (!action || process.env.CRAFT_LOOP_MCP !== "on") return;
-  const local = path24.join(import.meta.dirname, "loop-tick-bridge.mjs");
-  const bridge = fs27.existsSync(local) ? local : path24.resolve(import.meta.dirname, "../hooks/loop-tick-bridge.mjs");
+  const local = path25.join(import.meta.dirname, "loop-tick-bridge.mjs");
+  const bridge = fs27.existsSync(local) ? local : path25.resolve(import.meta.dirname, "../hooks/loop-tick-bridge.mjs");
   const result = spawnSync6(
     process.execPath,
-    [bridge, action, state.runId, path24.resolve(root), String(state.maxIterations)],
+    [bridge, action, state.runId, path25.resolve(root), String(state.maxIterations)],
     { timeout: 4e3, windowsHide: true, stdio: "ignore" }
   );
   if (result.status !== 0) process.stderr.write("craft-loop: optional MCP sync unavailable; local state saved\n");
@@ -2897,7 +2942,7 @@ function startLoop(root, { prompt, max = DEFAULT_MAX_ITERATIONS, promise = null,
     throw new UsageError2(`--max must be an integer between 1 and ${HARD_MAX_ITERATIONS}`);
   }
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const runId = `sha256:${createHash12("sha256").update(`${path24.resolve(root)}|${cleanPrompt}|${nowIso}`).digest("hex")}`;
+  const runId = `sha256:${createHash13("sha256").update(`${path25.resolve(root)}|${cleanPrompt}|${nowIso}`).digest("hex")}`;
   const normalizedFeatures = features.map((text2) => String(text2).trim()).filter(Boolean).map((title, idx) => ({ id: `F${idx + 1}`, title, done: false }));
   const state = {
     schema: "super-code.loop.v1",
@@ -2968,7 +3013,7 @@ function completeLoop(root, { force = false, evidence, verifyCmd } = {}) {
     const result = spawnSync6(verifyCmd, { cwd: root, shell: true, timeout: 12e4, windowsHide: true, stdio: "ignore" });
     if (result.status !== 0) return { ok: false, message: `--verify-cmd failed (exit ${result.status ?? "error"})` };
     state.verifiedBy = "command";
-    state.commandDigest = createHash12("sha256").update(verifyCmd).digest("hex");
+    state.commandDigest = createHash13("sha256").update(verifyCmd).digest("hex");
   } else {
     if (!text2) return { ok: false, message: "done requires --evidence TEXT or --verify-cmd CMD" };
     state.verifiedBy = "declaration";
@@ -3050,7 +3095,7 @@ function main3(argv = process.argv.slice(2)) {
     return 0;
   }
   const started = performance.now();
-  const root = path24.resolve(args.root);
+  const root = path25.resolve(args.root);
   try {
     if (args.command === "start") {
       const state = startLoop(root, args);
@@ -3128,7 +3173,7 @@ function main3(argv = process.argv.slice(2)) {
     return 2;
   }
 }
-var invokedDirectly2 = Boolean(process.argv[1]) && fs27.existsSync(process.argv[1]) && fs27.realpathSync(process.argv[1]) === fileURLToPath4(import.meta.url) && path24.basename(process.argv[1]) === "craft-loop.mjs";
+var invokedDirectly2 = Boolean(process.argv[1]) && fs27.existsSync(process.argv[1]) && fs27.realpathSync(process.argv[1]) === fileURLToPath4(import.meta.url) && path25.basename(process.argv[1]) === "craft-loop.mjs";
 if (invokedDirectly2) {
   process.exitCode = main3();
 }
@@ -3165,12 +3210,12 @@ function wrapUntrustedDocument(blocks, maxTotalChars = 2e4) {
 
 // craft-super-code/scripts/lib/task-brief.mjs
 import fs29 from "node:fs";
-import path26 from "node:path";
+import path27 from "node:path";
 import os7 from "node:os";
 
 // craft-super-code/scripts/lib/circuit-breaker.mjs
 import fs28 from "node:fs";
-import path25 from "node:path";
+import path26 from "node:path";
 
 // craft-datasec/dist/rules.js
 var TOKEN_PREFIX = `${"CRAFT"}_${"DATASEC"}_`;
@@ -3203,12 +3248,12 @@ var TOKEN_PATTERN = new RegExp(`\\[${TOKEN_PREFIX}[a-z0-9_]+_[a-f0-9]{32}\\]`, "
 // craft-super-code/scripts/lib/task-brief.mjs
 function briefFile(root, state, session, env) {
   const key = digest(JSON.stringify([fs29.realpathSync(root), state.currentBranch, state.taskId, session]));
-  return path26.join(env.XDG_STATE_HOME || path26.join(os7.homedir(), ".local/state"), "craft", "briefs", key + ".json");
+  return path27.join(env.XDG_STATE_HOME || path27.join(os7.homedir(), ".local/state"), "craft", "briefs", key + ".json");
 }
 
 // craft-super-code/hooks/session-start.mjs
 import fs30 from "node:fs";
-import path27 from "node:path";
+import path28 from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 var MAX_SUMMARY_CHARS = 900;
 function recoveryData(body) {
@@ -3218,7 +3263,7 @@ function draftCount(root) {
   try {
     const file = findRuntimeFile(root, "ctx-drafts.jsonl");
     if (!fs30.existsSync(file)) return 0;
-    const base = file === path27.join(root, ".craft/tmp/ctx-drafts.jsonl") ? root : resolveRuntimeTmpDir(root);
+    const base = file === path28.join(root, ".craft/tmp/ctx-drafts.jsonl") ? root : resolveRuntimeTmpDir(root);
     const stat3 = fs30.lstatSync(safePath(base, file));
     if (!stat3.isFile() || stat3.size > 4 * 1024 * 1024) return 0;
     return fs30.readFileSync(file, "utf8").split(/\r?\n/u).filter((line) => line.trim()).length;
@@ -3227,18 +3272,18 @@ function draftCount(root) {
   }
 }
 function resolveWorkspaceRoot(payload) {
-  if (typeof payload?.cwd === "string" && payload.cwd.trim()) return path27.resolve(payload.cwd);
+  if (typeof payload?.cwd === "string" && payload.cwd.trim()) return path28.resolve(payload.cwd);
   if (Array.isArray(payload?.workspacePaths) && typeof payload.workspacePaths[0] === "string" && payload.workspacePaths[0].trim()) {
-    return path27.resolve(payload.workspacePaths[0]);
+    return path28.resolve(payload.workspacePaths[0]);
   }
   return process.cwd();
 }
 function hasExtraWorktreesOrTasks(root) {
-  const gitPath = path27.join(root, ".git");
+  const gitPath = path28.join(root, ".git");
   const stat3 = fs30.lstatSync(gitPath, { throwIfNoEntry: false });
   if (!stat3 || stat3.isFile()) return true;
   if (!stat3.isDirectory()) return false;
-  const wtDir = path27.join(gitPath, "worktrees");
+  const wtDir = path28.join(gitPath, "worktrees");
   if (fs30.existsSync(wtDir)) {
     try {
       if (fs30.readdirSync(wtDir).length > 0) return true;
@@ -3246,7 +3291,7 @@ function hasExtraWorktreesOrTasks(root) {
       return true;
     }
   }
-  return fs30.existsSync(path27.join(gitPath, "craft", "worktrees.json")) || fs30.existsSync(path27.join(gitPath, "craft", "tasks.json"));
+  return fs30.existsSync(path28.join(gitPath, "craft", "worktrees.json")) || fs30.existsSync(path28.join(gitPath, "craft", "tasks.json"));
 }
 function buildRecoverySummary(root, nowMs = Date.now()) {
   const lines = [];
@@ -3260,7 +3305,7 @@ function buildRecoverySummary(root, nowMs = Date.now()) {
     try {
       const file = rolloverPath(root, selected);
       const stat3 = fs30.lstatSync(file, { throwIfNoEntry: false });
-      if (stat3?.isFile() && stat3.size <= 512 * 1024) lines.unshift(`Handoff active: ${path27.isAbsolute(selected) ? file : selected}`);
+      if (stat3?.isFile() && stat3.size <= 512 * 1024) lines.unshift(`Handoff active: ${path28.isAbsolute(selected) ? file : selected}`);
     } catch {
     }
   }
@@ -3318,6 +3363,7 @@ function handleSessionStart(payload, hostHint, nowMs = Date.now()) {
   recordTrace({
     plugin: "craft-super-code",
     cmd: "session-start",
+    sessionId: session,
     host: isAntigravity ? "antigravity" : void 0,
     outcome: summary ? "ok" : "skipped",
     durationMs: performance.now() - started,

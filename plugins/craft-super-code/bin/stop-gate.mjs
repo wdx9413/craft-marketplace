@@ -34,7 +34,7 @@ if (!hasWorkflow) {
   const rFile = sHash ? path.join(rDir, sHash + ".json") : "";
   const bFile = sHash ? path.join(rDir, "briefs", sHash + ".md") : "";
   let counts = { compact: 0, turns: 0 };
-  let needCore = Boolean(bFile && fs.existsSync(bFile));
+  let needCore = Boolean(bFile && fs.existsSync(bFile)) || /(?:\x60{3}|~~~)/u.test(input?.last_assistant_message ?? input?.lastAssistantMessage ?? '');
   if (!needCore && rFile && fs.existsSync(rFile)) {
     try {
       counts = JSON.parse(fs.readFileSync(rFile, "utf8"));

@@ -14,6 +14,7 @@ node "<plugin_root>/bin/craft-usage.mjs" [summary] [--days 7] [--host all|claude
 node "<plugin_root>/bin/craft-usage.mjs" task TASK_ID [--host all|claude|codex|antigravity] [--json]
 node "<plugin_root>/bin/craft-usage.mjs" trace [--days 7] [--plugin all|craft-codebase|craft-super-code|craft-context|craft-datasec|craft-slim|craft-usage] [--json]
 node "<plugin_root>/bin/craft-usage.mjs" otel [--input records.json|--latest] [--days 7]
+node "<plugin_root>/bin/craft-usage.mjs" review HOURS SESSION.jsonl [...]
 node "<plugin_root>/bin/craft-usage.mjs" audit <session.jsonl|--latest> [--html session-audit.html] [--json]
 ```
 
