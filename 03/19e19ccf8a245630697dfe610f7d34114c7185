@@ -1,0 +1,75 @@
+plugins/craft-codebase/bin/craft-cb.mjs
+  s_09c26057bd5913::t_e4db09de39fe96 2092,2100,2107,2124-2125,2205
+plugins/craft-context/bin/craft-ctx-hook.mjs
+  s_09c26057bd5913::t_2458744d4e4196 396,404,411,428-429,518,674,676,679,684-686,688-690,694-695,4411
+plugins/craft-context/bin/craft-ctx.mjs
+  s_09c26057bd5913::t_bac7ea20aba728 397,405,412,429-430,519,645,647,650,655-657,659-661,665-666,4600
+plugins/craft-datasec/bin/hook.mjs
+  s_09c26057bd5913::t_fd8d43c0bcd81e 151,159,166,183-184,264,2203,2250
+plugins/craft-slim/bin/craft-slim.mjs
+  s_09c26057bd5913::t_84ea5fd0e9e3ef 1656,1664,1671,1688-1689,1778
+plugins/craft-super-code/bin/bash-guard-core.mjs
+  s_09c26057bd5913::t_2a0ccc21c21d91 787,795,802,819-820,900
+plugins/craft-super-code/bin/context-monitor-core.mjs
+  s_09c26057bd5913::t_834a0f1ed503e2 1160,1168,1175,1192-1193,1282,3044
+plugins/craft-super-code/bin/craft-classify.mjs
+  s_09c26057bd5913::t_c6b7c5507e5176 855,863,870,887-888,968,3276
+plugins/craft-super-code/bin/craft-contract.mjs
+  s_09c26057bd5913::t_72eb6971014b43 157,165,172,189-190,270
+plugins/craft-super-code/bin/craft-coverage.mjs
+  s_09c26057bd5913::t_88504fe6411176 218,226,233,250-251,331
+plugins/craft-super-code/bin/craft-delivery.mjs
+  s_09c26057bd5913::t_b9551bc3813edd 12,22-23,477,584,997,1003,1074,1364-1365,13946-13947,13970-13971,13978,13984-13985,14016,14027-14028,14030,14032-14035,14037,14076,14153
+plugins/craft-super-code/bin/craft-diagnose.mjs
+  s_09c26057bd5913::t_4709bfaa6ffcea 889,897,904,921-922,1002
+plugins/craft-super-code/bin/craft-git.mjs
+  s_09c26057bd5913::t_c0642b834b70c5 1477,1485,1492,1509-1510,1590,3033
+plugins/craft-super-code/bin/craft-handoff.mjs
+  s_09c26057bd5913::t_18f7bba8afa4a1 1427,1435,1442,1459-1460,1540,2491
+plugins/craft-super-code/bin/craft-loop.mjs
+  s_09c26057bd5913::t_500902bb63aa51 570,578,585,602-603,683
+plugins/craft-super-code/bin/craft-review.mjs
+  s_09c26057bd5913::t_7fbf6d720fe555 450,458,465,482-483,563
+plugins/craft-super-code/bin/craft-security.mjs
+  s_09c26057bd5913::t_ab86806a241fe9 312,320,327,344-345,425
+plugins/craft-super-code/bin/craft-verify.mjs
+  s_09c26057bd5913::t_95c9c6af191d8b 157,165,172,189-190,270
+plugins/craft-super-code/bin/pre-compact.mjs
+  s_09c26057bd5913::t_1478dd4fb03237 414,422,429,446-447,527,2192
+plugins/craft-super-code/bin/session-start.mjs
+  s_09c26057bd5913::t_958b53234adf9c 1821,1829,1836,1853-1854,1934
+plugins/craft-super-code/bin/stop-gate-core.mjs
+  s_09c26057bd5913::t_3bb8f9d7a58c12 397,405,412,429-430,519,896,899,901-902,904-905,2733,11928,11988-11990,11993-11995
+plugins/craft-super-code/bin/stop-gate.mjs
+  s_09c26057bd5913::t_7ae534a882ce14 37
+plugins/craft-super-code/bin/write-guard-core.mjs
+  s_09c26057bd5913::t_bc1503f897b420 693,701,708,725-726,806,4358
+plugins/craft-super-code/scripts/handoff.mjs
+  s_09c26057bd5913::t_2ff8f125a1c7e8 827,835,842,859-860,940
+plugins/craft-super-code/skills/craft-product-qa/SKILL.md
+  s_09c26057bd5913::t_81848d77c589e6 11-17
+plugins/craft-super-code/skills/craft-super-code/SKILL.md
+  s_09c26057bd5913::t_eb71a2c85671c4 20-24,47
+plugins/craft-super-code/skills/craft-super-code/references/checks.md
+  s_09c26057bd5913::t_5c8ff189480259 23-31,35-52
+plugins/craft-usage/bin/craft-usage.mjs
+  s_09c26057bd5913::t_a507ae33a9e615 12,22-23,335-336,343,348,381-382,386-390,441,483,492-494,501,507-508,524,533,536-544,547-548,550-563,565-569,571-573,575-583,585-587,593-595,599,619,641-642,646-649,711-713,717,729,732-734,739,743-746,757,761-762,770,774,776,781,787,798-799,2434,2457,3673-3676,3681-3683
+plugins/craft-usage/skills/craft-usage/SKILL.md
+  s_09c26057bd5913::t_c43dda14a25366 17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.10",
+  "base_commit_sha": "0319e19ccf8a245630697dfe610f7d34114c7185",
+  "prompts": {},
+  "sessions": {
+    "s_09c26057bd5913": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c10e-da5c-7103-812b-b6f46c40a3b4",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "weidongxuan <weidongxuan@didiglobal.com>"
+    }
+  }
+}
