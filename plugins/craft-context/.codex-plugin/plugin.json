@@ -1,6 +1,6 @@
 {
   "name": "craft-context",
-  "version": "0.50.0",
+  "version": "0.51.0",
   "description": "Zero-LLM local memory, knowledge, experience, and notes recall/upsert CLI (craft-ctx) with 4 write redlines, consistency check, and auto-stale decay.",
   "author": {
     "name": "wdx9413"
@@ -20,7 +20,7 @@
   ],
   "interface": {
     "displayName": "Craft Context",
-    "shortDescription": "零 LLM 跨会话记忆、知识、经验与目录注记统一入口（craft-ctx）。",
+    "shortDescription": "零 LLM 跨会话记忆、知识、经验与档案统一入口（craft-ctx）。",
     "longDescription": "个人、项目本地和团队分层存储、四条写入红线、查重合并（UPDATE/SUPERSEDE）、正负反馈自动降级 stale 与一致性校验。",
     "developerName": "wdx9413",
     "category": "Productivity",

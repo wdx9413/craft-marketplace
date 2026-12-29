@@ -1494,6 +1494,31 @@ function taskList(root, worktrees = [], days = 14) {
     };
   }).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
+function retire(root, tasks, opts, state) {
+  if (!opts.task) throw Error("Specify --task");
+  const task = tasks.find((t) => t.taskId === opts.task && !t.archivedAt);
+  if (!task) throw Error("Active task not found");
+  if (occupied(task)) throw Error("Task occupied");
+  if (state.worktrees.some((w) => w.branch === task.branch) || fs5.lstatSync(task.worktreePath, { throwIfNoEntry: false })) throw Error("Task worktree still exists");
+  git(root, "check-ref-format", "--branch", task.branch);
+  if (git(root, "for-each-ref", "--format=%(refname)", "refs/heads/" + task.branch)) throw Error("Local branch exists");
+  const proof = opts.equivalent ?? task.head;
+  for (const ref of [task.head, proof]) {
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(ref) || git(root, "cat-file", "-t", ref) !== "commit")
+      throw Error("Expected a full commit ID");
+  }
+  const main = git(root, "rev-parse", "refs/heads/" + state.config.mainBranch);
+  git(root, "merge-base", "--is-ancestor", proof, main);
+  if (git(root, "rev-parse", proof + "^{tree}") !== git(root, "rev-parse", task.head + "^{tree}"))
+    throw Error("Commit has a different tree");
+  if (opts.apply) {
+    task.retiredAgainst = proof;
+    task.archivedAt = now();
+    delete task.lease;
+    event(task, "retired");
+  }
+  return { taskId: task.taskId, branch: task.branch, head: task.head, proof, main, snapshot: task.snapshot, applied: opts.apply };
+}
 function taskCommand(root, cmd, opts, state) {
   if (["list", "recent", "doctor", "history"].includes(cmd)) {
     let rows = taskList(root, state.worktrees, opts.days);
@@ -1509,6 +1534,10 @@ function taskCommand(root, cmd, opts, state) {
     if (cmd === "doctor") rows = rows.filter((t) => t.unregistered || t.dormant || t.missing || t.moved || t.changed || t.expiredLease || t.snapshot?.skipped || t.occupied);
     else if (!opts.all) rows = rows.filter((t) => !t.archivedAt);
     return rows.slice(0, cmd === "recent" ? 10 : void 0).map(({ events, points, ...info }) => info);
+  }
+  if (cmd === "retire") {
+    if (!opts.apply) return retire(root, registry(root), opts, state);
+    return transaction(root, (tasks) => retire(root, tasks, opts, state));
   }
   if (cmd === "recover" && !opts.apply) {
     const tasks = registry(root);
@@ -1792,6 +1821,7 @@ var USAGE = [
   "  list [--all] | recent | doctor [--days 14] | history [--task ID]",
   "  claim | resume | release [--task ID] --owner SESSION",
   "  checkpoint [--progress TEXT] [--next TEXT] [--decision TEXT] [--context IDs]",
+  "  retire --task ID [--equivalent COMMIT] [--apply] (vanished branch, preserve history)",
   "  archive --task ID (missing merged worktrees only)",
   "  recover --task ID [--snapshot HASH] [--apply --path NEW_DIR]",
   "  status   [--root DIR] [--json]",
@@ -1828,7 +1858,7 @@ function run(argv) {
   let json = false;
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (["--owner", "--task", "--progress", "--next", "--context", "--decision", "--ticket", "--snapshot", "--days", "--host", "--group", "--isolation"].includes(arg)) {
+    if (["--owner", "--equivalent", "--task", "--progress", "--next", "--context", "--decision", "--ticket", "--snapshot", "--days", "--host", "--group", "--isolation"].includes(arg)) {
       const value = argv[++i];
       if (!value || value.startsWith("--")) throw Error("Missing value " + arg);
       opts[arg.slice(2)] = value;
@@ -1849,11 +1879,12 @@ function run(argv) {
     else return { exitCode: 2, output: `craft-worktree: unknown option ${arg}` };
   }
   if (opts.dry && apply) throw Error("Cannot combine --dry-run and --apply");
+  if (opts.equivalent && cmd !== "retire") throw Error("--equivalent requires retire");
   if (opts.dry && !["cleanup", "recover"].includes(cmd)) throw Error("Unsupported --dry-run");
   if (opts.days && !/^[1-9]\d{0,3}$/u.test(opts.days)) throw Error("Invalid days");
   root = path7.resolve(root);
   Object.assign(opts, { branch, topic, path: wtPath, worktreePath: wtPath, apply, demandType, repos });
-  if (["list", "history", "doctor", "recent", "checkpoint", "resume", "release", "claim", "recover", "archive"].includes(cmd)) {
+  if (["list", "history", "doctor", "recent", "checkpoint", "resume", "release", "claim", "recover", "archive", "retire"].includes(cmd)) {
     return result(taskCommand(root, cmd, opts, listActiveWorktrees(root)));
   }
   if (cmd === "start") {

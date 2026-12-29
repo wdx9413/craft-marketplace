@@ -2689,6 +2689,23 @@ function getSqliteDatabaseSync() {
 }
 var verifiedInternally = /* @__PURE__ */ Symbol("verified by promotion workflow");
 var recoveryProof = /* @__PURE__ */ Symbol("matched recovery receipt");
+function fileSetDigest(root, files, useId) {
+  if (files.length < 2 || files.length > 32) return;
+  const seen = /* @__PURE__ */ new Set();
+  const hashes = [];
+  const base = fs10.realpathSync(root);
+  for (const file of files) {
+    const target = path10.resolve(base, file);
+    if (!target.startsWith(base + path10.sep) || collectionPaused(path10.dirname(target))) return;
+    const stat = fs10.lstatSync(target, { throwIfNoEntry: false });
+    if (!stat?.isFile() || fs10.realpathSync(target) !== target || seen.has(target)) return;
+    seen.add(target);
+    const digest4 = sourceDigest(root, target);
+    if (!digest4) return;
+    hashes.push(digest4);
+  }
+  return createHash11("sha256").update(JSON.stringify([useId, hashes.sort()])).digest("hex");
+}
 var boundVerification = /* @__PURE__ */ Symbol("bound test receipt");
 var VALID_MEMBERS = /* @__PURE__ */ new Set(["memory", "knowledge", "experience", "notes"]);
 var VERIFY_FRESHNESS_MS = 24 * 60 * 60 * 1e3;
@@ -3024,7 +3041,23 @@ function parseNoteFrontmatter(raw) {
   }
   return { meta, body };
 }
+function collectionPaused(cwd) {
+  if (process.env.CRAFT_CTX_READ_ONLY === "1") return true;
+  const configured = process.env.CRAFT_CTX_PRIVATE_DIRS;
+  if (!configured) return false;
+  try {
+    const current = fs10.realpathSync(cwd);
+    return configured.split(path10.delimiter).some((dir) => {
+      if (!path10.isAbsolute(dir)) return true;
+      const rel = path10.relative(fs10.realpathSync(dir), current);
+      return !path10.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path10.sep);
+    });
+  } catch {
+    return true;
+  }
+}
 var CraftContextStore = class {
+  preventRepair;
   repoRoot;
   legacyRepoId;
   worktreeId;
@@ -3039,6 +3072,7 @@ var CraftContextStore = class {
   maxItems;
   synonymsEnabledDefault;
   constructor(repoRoot, options = {}) {
+    this.preventRepair = Boolean(options.readOnly);
     this.repoRoot = path10.resolve(repoRoot);
     for (const sub of [".craft", ".craft/context", ".craft/tmp", ".craft/tmp/tasks"]) {
       if (fs10.lstatSync(path10.join(this.repoRoot, sub), { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Context directory symlink rejected");
@@ -3737,7 +3771,7 @@ var CraftContextStore = class {
       for (const entry of parsed.entries) this.notePath(tier, entry);
       return { entries: parsed.entries.map(normalizeEntry), accessible: true };
     }
-    if (!recover) throw Error("Invalid portable index; repair before transfer");
+    if (this.preventRepair || !recover) throw Error("Invalid portable index; repair before transfer");
     const ts = Date.now();
     let backupPath = path10.join(dir, `index.yaml.corrupt-${ts}`);
     let seq = 1;
@@ -4403,6 +4437,53 @@ var CraftContextStore = class {
     }
     return { status: "current", ...versions };
   }
+  // Only the lead acknowledges a delivered question. A resolution is a pointer, never permission.
+  attention(kind, task, decision, impact) {
+    if (kind === "routine") return { route: "silent" };
+    if (kind === "later") return { route: "review" };
+    if (!["blocked", "critical", "asked", "asked-critical", "resolved", "resolved-critical"].includes(kind) || ![task, decision, impact].every((v) => /^[a-zA-Z0-9_.:-]{1,128}$/u.test(v))) throw Error("Invalid attention request");
+    const key = createHash11("sha256").update(JSON.stringify([task, decision, impact, kind.includes("critical")])).digest("hex");
+    const previous = this.readLocalEvents().findLast((e) => e.type === "attention" && e.evidenceId === key);
+    if (previous?.actionId === "resolved") return { route: "check-source" };
+    const state = kind.startsWith("asked") ? "asked" : kind.startsWith("resolved") ? "resolved" : "reserved";
+    const now = Date.now();
+    if (state === "reserved" && previous && (previous.actionId === "asked" || now - Date.parse(previous.at) < 6e4)) return { route: "waiting" };
+    if (state === "reserved" || state !== previous?.actionId) {
+      this.appendLocalEvent({
+        type: "attention",
+        actionId: state,
+        evidenceId: key,
+        at: new Date(now).toISOString(),
+        eventId: makeShortId("evt", key + state + now)
+      });
+    }
+    return { route: state === "reserved" ? "ask" : state === "resolved" ? "check-source" : "waiting" };
+  }
+  checkFiles(task, useId, files) {
+    const events = this.readLocalEvents();
+    const revoked2 = new Set(events.filter((e) => e.type === "revoke").map((e) => e.revokedEventId));
+    const live = events.filter((e) => !revoked2.has(e.eventId));
+    const use = live.find((e) => e.type === "use" && e.useId === useId && e.taskId === task);
+    if (!use?.fileDigest || !use.entryId) return "unavailable";
+    const active = this.loadAllActive().entries;
+    const entry = active.find((e) => e.id === use.entryId && e.revision === use.revision);
+    if (!entry || this.sourceCheck(active)(entry) || timeBlock(entry)) return "unavailable";
+    const digest4 = fileSetDigest(this.repoRoot, files, useId);
+    if (!digest4) return "unavailable";
+    const outcome = digest4 === use.fileDigest ? "hit" : "fail";
+    const last = live.findLast((e) => e.type === "file-check" && e.useId === useId);
+    if (last?.outcome !== outcome) this.appendLocalEvent({
+      type: "file-check",
+      taskId: task,
+      useId,
+      entryId: use.entryId,
+      revision: use.revision,
+      outcome,
+      at: (/* @__PURE__ */ new Date()).toISOString(),
+      eventId: makeShortId("evt", JSON.stringify([useId, outcome, last?.eventId]))
+    });
+    return outcome === "hit" ? "preserved" : "changed";
+  }
   /** Record explicit adoption of a specific entry revision within a task & action. */
   use(input) {
     const found = this.findEntryAcrossTiers(input.id);
@@ -4419,15 +4500,24 @@ var CraftContextStore = class {
     if (!active.some((row) => row.id === input.id) || this.sourceCheck(active)(found.entry)) {
       return { ok: false, message: "Entry or source unavailable. Review the dependency chain with explain." };
     }
-    const useId = makeShortId("use", `${input.taskId}|${input.id}|${revision}|${input.actionId}|${nowIso}|${Math.random()}`);
-    this.appendLocalEvent({
+    const events = this.readLocalEvents();
+    const revoked2 = new Set(events.filter((e) => e.type === "revoke").map((e) => e.revokedEventId));
+    const prior = events.find((e) => e.type === "use" && e.entryId === input.id && e.revision === revision && e.taskId === input.taskId && e.actionId === input.actionId && !revoked2.has(e.eventId));
+    const useId = prior?.useId ?? makeShortId("use", `${input.taskId}|${input.id}|${revision}|${input.actionId}|${nowIso}|${Math.random()}`);
+    const fileDigest = input.preserve && fileSetDigest(this.repoRoot, input.preserve, useId);
+    if (input.preserve && !fileDigest || prior && prior.fileDigest !== fileDigest)
+      return { ok: false, message: "Unavailable or conflicting file baseline" };
+    const display = events.findLast((e) => e.type === "display" && !revoked2.has(e.eventId) && (e.taskId ? e.taskId === input.taskId : Boolean(input.host && input.host === e.host && input.sessionId && input.sessionId === e.sessionId)) && (!input.recallId || e.recallId === input.recallId) && Date.parse(e.at) <= Date.parse(nowIso) && e.entries?.some((ref) => ref.id === input.id && ref.revision === revision));
+    if (!prior) this.appendLocalEvent({
+      fileDigest,
       eventId: makeShortId("evt", `use|${useId}`),
       type: "use",
       at: nowIso,
       useId,
       taskId: input.taskId,
       ...input.sessionId ? { sessionId: input.sessionId } : {},
-      ...input.recallId ? { recallId: input.recallId } : {},
+      recallId: input.recallId ?? display?.recallId,
+      host: display?.host,
       entryId: found.entry.id,
       revision,
       actionId: input.actionId
@@ -4808,8 +4898,14 @@ ${input.sections.verification}`
     const displays = live.filter((e) => e.type === "display" && (e.entries?.length || e.hostBodyHashes?.length));
     const pointers = live.reduce((n, e) => n + (e.type === "display" ? e.pointers?.length ?? 0 : 0), 0);
     const uses = live.filter((e) => e.type === "use" && e.useId && e.taskId);
+    const displayed = new Set(displays.flatMap((e) => (e.entries ?? []).map((ref) => JSON.stringify([e.recallId, ref.id, ref.revision, e.taskId ?? null, e.taskId ? null : e.sessionId, e.taskId ? null : e.host]))));
+    const linkedUses = uses.filter((e) => e.recallId && (displayed.has(JSON.stringify([e.recallId, e.entryId, e.revision, e.taskId, null, null])) || e.host && e.sessionId && displayed.has(JSON.stringify([e.recallId, e.entryId, e.revision, null, e.sessionId, e.host])))).length;
+    const checks = new Map(live.filter((e) => e.type === "file-check").map((e) => [e.useId, e.outcome]));
+    const fileChecks = uses.filter((e) => checks.get(e.useId) === "hit").length;
     const settled = live.filter((e) => e.type === "feedback");
     const verified = settled.filter((e) => e.verification && e.evidenceId && e.outcome !== "unknown");
+    const proof = new Set(verified.map((e) => e.useId));
+    const unknownUses = uses.filter((e) => !proof.has(e.useId) && !checks.has(e.useId)).length;
     return {
       scopes,
       states,
@@ -4824,9 +4920,14 @@ ${input.sections.verification}`
       events: {
         truncatedLog,
         pointers,
+        interruptions: live.filter((e) => e.type === "attention" && e.actionId === "asked").length,
         displays: displays.length,
         unboundDisplays: displays.filter((e) => !e.taskId).length,
         uses: uses.length,
+        linkedUses,
+        unknownUses,
+        fileChecks,
+        fileChanges: uses.filter((e) => checks.get(e.useId) === "fail").length,
         feedback: settled.length,
         verified: verified.length,
         counterexamples: settled.filter((e) => e.outcome === "misleading").length,
@@ -8281,6 +8382,7 @@ async function runDocuments(argv, defaultRoot, transport = fetch) {
     const { values, positionals } = parseArgs({ args: [...argv], options: definitions, allowPositionals: true });
     const [command, action] = positionals;
     const root = path16.resolve(values.root || defaultRoot);
+    if (collectionPaused(defaultRoot) || collectionPaused(root)) return reply({ status: "unavailable", reason: "read_only" }, 2);
     const all = sources(root);
     if (command === "sources") {
       check(positionals.length === 2 && ["list", "doctor", "boundary-check"].includes(action), "expected_list_doctor_or_boundary_check");
@@ -8341,7 +8443,7 @@ async function runDocuments(argv, defaultRoot, transport = fetch) {
 }
 
 // craft-context/collect.ts
-var subjects = /* @__PURE__ */ new Set(["project", "module", "domain", "service", "directory", "file", "issue", "decision", "note"]);
+var subjects = /* @__PURE__ */ new Set(["meeting", "requirement", "learning", "session", "project", "module", "domain", "service", "directory", "file", "issue", "decision", "note"]);
 var kinds = /* @__PURE__ */ new Set(["knowledge", "memory", "experience", "notes"]);
 function field(value, max = 500) {
   if (typeof value !== "string" || !value.trim() || value.length > max || /^-/u.test(value.trim()) || /[\x00-\x1f]/u.test(value) || !admissible(value)) throw Error("unsafe_or_missing_field");
@@ -8354,7 +8456,7 @@ function prepare(row, task) {
   if (!row || typeof row !== "object" || Array.isArray(row)) throw Error("invalid_item");
   const data = row;
   if (Object.keys(data).some((k) => !["member", "summary", "source", "boundary", "verify", "subject", "counterexample"].includes(k))) throw Error("unknown_field");
-  const member = field(data.member);
+  const member = data.member === "archive" ? "notes" : field(data.member);
   const summary = field(data.summary, 180);
   const verify = field(data.verify);
   const source = field(data.source);
@@ -8423,6 +8525,8 @@ function documentCommand(argv) {
   return ["sources", "sync", "publish", "curate", "documents-git"].includes(argv[0]) || argv[0] === "search" && argv.some((x) => x === "--source" || x.startsWith("--source=")) || argv[0] === "restore" && ["plan", "apply"].includes(argv[1]);
 }
 async function runCraftCtxAsync(argv, defaultRoot = process.cwd()) {
+  if (documentCommand(argv) && (collectionPaused(defaultRoot) || argv.includes("--read-only")))
+    return { exitCode: 2, output: "Read-only Context session" };
   return documentCommand(argv) ? runDocuments(argv, defaultRoot) : runCraftCtx(argv, defaultRoot);
 }
 function runCraftCtx(argv, defaultRoot = process.cwd()) {
@@ -8431,7 +8535,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
   if (!cmd || cmd === "--help" || cmd === "-h") {
     return {
       exitCode: 0,
-      output: "Usage: craft-ctx <collect [--apply] < batch.json|env|sync-hosts|review-unattributed|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|pipeline|recall-check|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\nsources list|doctor|boundary-check [--source ID] \xB7 search QUERY --source ID \xB7 quality --id ID [--revision N]\nsync plan|status|conflicts|apply --target ID [--initialize] [--prune] [--plan DIGEST --confirm-share]\nrestore plan|apply --source ID [--plan DIGEST --confirm-import] [--confirm-forget]\npublish plan|apply --file RELATIVE.md --target ID [--plan DIGEST --confirm-share]\ncurate list|plan|apply --target ID [--file INPUT.json] [--public] [--plan DIGEST --confirm-personal [--confirm-public]]\ndocuments-git diff|commit|push --target ID [--public] [--plan DIGEST --confirm-commit|--confirm-push]"
+      output: "Usage: craft-ctx <attention KIND --task TASK --id DECISION --action IMPACT|archive [--subject TYPE]|check-files --use-id ID --task TASK FILES...|collect [--apply] < batch.json|env|sync-hosts|review-unattributed|profile|review|audit-docs|search|show|upsert|note|suggest|visibility|use|resolve-use|feedback|distill|promote|effect|history|revoke|forget|check|maintain|migrate|migrate-project|learn|reconcile|review-rule|recheck|health|conflicts|workflow|rebind|explain|export|backup|import|restore|pipeline|recall-check|quality|sources|sync|publish|curate|documents-git> [options] [search --semantic] [--valid-from ISO]\nsources list|doctor|boundary-check [--source ID] \xB7 search QUERY --source ID \xB7 quality --id ID [--revision N]\nsync plan|status|conflicts|apply --target ID [--initialize] [--prune] [--plan DIGEST --confirm-share]\nrestore plan|apply --source ID [--plan DIGEST --confirm-import] [--confirm-forget]\npublish plan|apply --file RELATIVE.md --target ID [--plan DIGEST --confirm-share]\ncurate list|plan|apply --target ID [--file INPUT.json] [--public] [--plan DIGEST --confirm-personal [--confirm-public]]\ndocuments-git diff|commit|push --target ID [--public] [--plan DIGEST --confirm-commit|--confirm-push]"
     };
   }
   let root = defaultRoot;
@@ -8467,6 +8571,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
   let dryRun = false;
   let apply = false;
   let fromDir = "";
+  const preserve = [];
   let targetPath;
   let branchRef;
   let worktreePath;
@@ -8503,6 +8608,8 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
     if (arg === "--root") root = argv[++i] ?? "";
     else if (arg === "--global-dir") globalDir = argv[++i] ?? "";
     else if (arg === "--from") fromDir = argv[++i] ?? "";
+    else if (arg === "--read-only") continue;
+    else if (arg === "--preserve") preserve.push(argv[++i] ?? "");
     else if (arg === "--path") targetPath = argv[++i] ?? "";
     else if (arg === "--branch") branchRef = argv[++i] ?? "";
     else if (arg === "--worktree") worktreePath = argv[++i] ?? "";
@@ -8570,15 +8677,21 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
     else if (arg.startsWith("-")) return { exitCode: 2, output: `craft-ctx: unknown option ${arg}` };
     else positional.push(arg);
   }
+  const readOnly = collectionPaused(defaultRoot) || collectionPaused(root) || argv.includes("--read-only");
+  if (readOnly && cmd && !["search", "archive", "show", "history", "profile", "review", "pipeline", "--help", "-h"].includes(cmd))
+    return { exitCode: 2, output: "Read-only Context session" };
   if (dryRun && cmd !== "migrate" && cmd !== "sync-hosts") return { exitCode: 2, output: "--dry-run only supports migrate and sync-hosts" };
   if (semantic && cmd !== "search") return { exitCode: 2, output: "--semantic only supports search" };
+  if (preserve.length && (cmd !== "use" || preserve.length < 2)) return { exitCode: 2, output: "Use --preserve for at least two files" };
+  if (!taskId && sessionId && (cmd === "use" || cmd === "check-files"))
+    taskId = "session-" + createHash13("sha256").update(JSON.stringify([hostFilter, sessionId])).digest("hex").slice(0, 24);
   const started = performance.now();
   const taskMetric = taskId ? {
     task_hash: createHash13("sha256").update(JSON.stringify([path17.resolve(root), taskId])).digest("hex").slice(0, 24)
   } : {};
   if (scopeTier !== void 0 && !["local", "team", "global"].includes(scopeTier))
     return { exitCode: 2, output: "Invalid scope" };
-  const store = new CraftContextStore(root, { globalDir });
+  const store = new CraftContextStore(root, { globalDir, readOnly });
   if (cmd === "pipeline") return { exitCode: 0, output: JSON.stringify(store.pipeline(), null, 2) };
   if (cmd === "quality") {
     if (!id || revision !== void 0 && (!Number.isSafeInteger(revision) || revision < 1)) return { exitCode: 2, output: "Expected --id ID [--revision N]" };
@@ -8611,6 +8724,12 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
       const entry = id || positional.shift() || "";
       const result = store.workflow(entry, positional[0] ?? "status", inputJson, apply);
       return { exitCode: 0, output: JSON.stringify(result) };
+    }
+    if (cmd === "archive") {
+      const current = store.profile(targetPath);
+      const drafts = includeDrafts ? store.profile(targetPath, true).items.filter((e) => e.trustState === "draft") : [];
+      const items = [...current.items, ...drafts].filter((e) => e.member === "notes" && (!subjectType || e.subjectType === subjectType || e.tags.includes("archive-" + subjectType)) && positional.every((word) => e.summary.includes(word)));
+      return { exitCode: 0, output: json ? JSON.stringify({ items }) : items.map((e) => [e.id, e.revision, e.trustState, e.summary, e.sourceSummary].join(" \xB7 ")).join("\n") };
     }
     if (cmd === "profile" || cmd === "review") {
       const view = store.profile(targetPath, cmd === "review");
@@ -8654,6 +8773,8 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
     if (cmd === "search") {
       const query = positional.join(" ");
       const res = store.search(query, {
+        recordRecall: !readOnly,
+        reconciled: readOnly,
         semantic,
         scopeTags,
         currentPath: targetPath,
@@ -8677,7 +8798,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
           { id: a.id, source: a.sourceHost + "/archive", score: a.score }
         )), 2e4).text
       ].filter(Boolean).join("\n");
-      recordTrace({
+      if (!readOnly) recordTrace({
         plugin: "craft-context",
         cmd: "search",
         outcome: "ok",
@@ -8728,7 +8849,8 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
     }
     if (cmd === "upsert" || cmd === "note") {
       const isNote = cmd === "note";
-      const resolvedSubject = isNote ? subjectType ?? "note" : subjectType;
+      const category = isNote && subjectType && ["meeting", "requirement", "learning", "session"].includes(subjectType) ? subjectType : void 0;
+      const resolvedSubject = category ? "note" : isNote ? subjectType ?? "note" : subjectType;
       const resolvedScopeTag = resolvedSubject === "device" ? `device/${process.platform}` : scopeTag || store.defaultRepoScope;
       const resolvedAction = actionRaw ?? "create";
       const resolvedTier = scopeTier ?? "local";
@@ -8744,7 +8866,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
         concept: isNote ? "rule" : kind,
         scopeTier: resolvedTier,
         scopeTag: resolvedScopeTag,
-        tags: isNote ? [.../* @__PURE__ */ new Set([...tags, resolvedSubject ?? "note"])] : tags,
+        tags: isNote ? [.../* @__PURE__ */ new Set([...tags, ...category ? ["archive-" + category] : [], resolvedSubject ?? "note"])] : tags,
         summary,
         expiresAt,
         validFrom,
@@ -8811,6 +8933,15 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
         return { exitCode: 1, output: JSON.stringify({ status: "unavailable" }) };
       }
     }
+    if (cmd === "attention") {
+      const result = store.attention(positional[0] ?? "", taskId ?? "", id ?? "", actionRaw ?? "");
+      return { exitCode: 0, output: JSON.stringify(result) };
+    }
+    if (cmd === "check-files") {
+      if (!taskId || !useId) return { exitCode: 2, output: "Expected --use-id and --task or --session" };
+      const status = store.checkFiles(taskId, useId, positional);
+      return { exitCode: status === "preserved" ? 0 : 1, output: JSON.stringify({ status }) };
+    }
     if (cmd === "use") {
       const useEntryId = id || positional[0] || "";
       if (!useEntryId || !taskId || !actionRaw) {
@@ -8818,6 +8949,8 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
       }
       const res = store.use({
         id: useEntryId,
+        host: hostFilter,
+        preserve: preserve.length ? preserve : void 0,
         taskId,
         actionId: actionRaw,
         revision: Number.isFinite(revision) ? revision : void 0,
@@ -9101,7 +9234,7 @@ function runCraftCtx(argv, defaultRoot = process.cwd()) {
     }
     return { exitCode: 2, output: `craft-ctx: unsupported command ${cmd}` };
   };
-  if (["profile", "review", "audit-docs", "show", "history", "check", "search", "resolve-use", "env", "sync-hosts", "review-unattributed"].includes(cmd)) return execute();
+  if (["archive", "profile", "review", "audit-docs", "show", "history", "check", "search", "resolve-use", "env", "sync-hosts", "review-unattributed"].includes(cmd)) return execute();
   try {
     return dryRun ? execute() : store.withWriter(execute);
   } catch (err) {
@@ -9112,6 +9245,7 @@ var invokedDirectly = Boolean(process.argv[1]) && existsSync5(process.argv[1]) &
 if (invokedDirectly) {
   if (process.argv[2] === "collect" || process.argv[2] === "recall-check") {
     try {
+      if (collectionPaused(process.cwd()) && process.argv[3] === "--apply") throw Error();
       if (process.argv.length > 4 || process.argv[3] && process.argv[3] !== "--apply") throw Error();
       let input = "";
       process.stdin.setEncoding("utf8");
@@ -9121,7 +9255,7 @@ if (invokedDirectly) {
       }
       if (process.argv[2] === "recall-check") {
         if (process.argv.length !== 3) throw Error();
-        const result = checkRecall(new CraftContextStore(process.cwd()), JSON.parse(input));
+        const result = checkRecall(new CraftContextStore(process.cwd(), { readOnly: true }), JSON.parse(input));
         console.log(JSON.stringify(result));
         if (result.failed.length) process.exitCode = 1;
       } else {
