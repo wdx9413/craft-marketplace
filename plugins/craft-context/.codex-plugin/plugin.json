@@ -1,7 +1,7 @@
 {
   "name": "craft-context",
-  "version": "0.53.0",
-  "description": "Zero-LLM local memory, knowledge, experience, and notes recall/upsert CLI (craft-ctx) with 4 write redlines, consistency check, and auto-stale decay.",
+  "version": "0.55.0",
+  "description": "用 craft-goal 澄清并核对当前任务，用 craft-context 召回知识、复盘经验和验证采用。可单独使用。",
   "author": {
     "name": "wdx9413"
   },
@@ -20,8 +20,11 @@
   ],
   "interface": {
     "displayName": "Craft Context",
-    "shortDescription": "零 LLM 跨会话记忆、知识、经验与档案统一入口（craft-ctx）。",
-    "longDescription": "个人、项目本地和团队分层存储、四条写入红线、查重合并（UPDATE/SUPERSEDE）、正负反馈自动降级 stale 与一致性校验。",
+    "shortDescription": "接续任务、核对交付物，按需召回知识和复验经验。",
+    "longDescription": "craft-goal 只核对当前目标和证据，进度留在原会话或工单。craft-context 维护有出处的记忆、知识、经验与档案。",
+    "defaultPrompt": [
+      "用 craft-goal 接续上次的资料整理，逐份核对讲义和原件。"
+    ],
     "developerName": "wdx9413",
     "category": "Productivity",
     "capabilities": [

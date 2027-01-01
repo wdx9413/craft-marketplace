@@ -188,8 +188,53 @@ function govern(layers, task, now, unavailable = []) {
   };
 }
 
+// shared/goal.mjs
+var actions = /* @__PURE__ */ new Map([
+  ["reversible", "continue"],
+  ["decision", "ask"],
+  ["waiting", "wait"],
+  ["uncertain", "reconcile"],
+  ["blocked", "handoff"],
+  ["stop", "stop"]
+]);
+function nextAction({ mode = "review", next, rounds, limit, stalled }, status) {
+  if (mode === "review") return "report";
+  if (mode !== "work" || !actions.has(next) || ![limit, rounds, stalled].every(Number.isSafeInteger) || limit < 1 || stalled < 0 || stalled > rounds) throw Error("Invalid task evidence");
+  if (next === "stop") return "stop";
+  if (status === "pass") return "report";
+  if (rounds >= limit || stalled >= 3) return "handoff";
+  return actions.get(next);
+}
+function assessGoal(input, { check: check2, rows: rows2, token: token2 }) {
+  const { task, revision, criteria, observations = [] } = input;
+  token2(task);
+  token2(revision);
+  const items = /* @__PURE__ */ new Map();
+  for (const { id, entry, expected } of rows2(criteria)) {
+    check2(!items.has(token2(id)));
+    items.set(id, { entry: token2(entry), expected: token2(expected) });
+  }
+  check2(items.size);
+  for (const row of rows2(observations)) {
+    const item = items.get(row.id);
+    if (!item || row.task !== task || row.revision !== revision || row.entry !== item.entry) continue;
+    if (!row.source || !row.observed) continue;
+    token2(row.source);
+    item.matches = token2(row.observed) === item.expected && item.matches !== false;
+  }
+  const failed = [];
+  const missing = [];
+  for (const [id, item] of items) {
+    if (item.matches === false) failed.push(id);
+    if (item.matches === void 0) missing.push(id);
+  }
+  const status = failed.length ? "fail" : missing.length ? "unverified" : "pass";
+  return { status, failed, missing, action: nextAction(input, status) };
+}
+
 // craft-context/advice.mjs
 function advise(input) {
+  if (input.kind === "goal") return assessGoal(input, { check, rows, token });
   const claims = resolveClaims(input);
   const valid = new Set(claims.filter((c) => ["supported", "observed"].includes(c.state)).map((c) => c.id));
   const candidates = /* @__PURE__ */ new Map();

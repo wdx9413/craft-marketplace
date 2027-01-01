@@ -1,7 +1,7 @@
 ---
-description: Record a defect or learning record and check promotion gates.
+description: 核对具体缺陷或教训，把可复用的方法交给 craft-context 复验。
 ---
 
 # /sc-learn
 
-按本阶段目标执行，先读 `${CLAUDE_PLUGIN_ROOT}/skills/craft-super-code/SKILL.md`。
+按 `${CLAUDE_PLUGIN_ROOT}/skills/craft-super-code/references/learning.md` 处理这条教训。缺陷留在原任务，经验交给 `craft-context`。不可用时只给候选。

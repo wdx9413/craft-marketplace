@@ -1,7 +1,7 @@
 ---
-description: Extract 1-3 process improvement candidates after a session.
+description: 复盘已结束的研发任务，把有证据的改进候选交给 craft-context。
 ---
 
 # /sc-retro
 
-按本阶段目标执行，先读 `${CLAUDE_PLUGIN_ROOT}/skills/craft-super-code/SKILL.md`。
+按 `${CLAUDE_PLUGIN_ROOT}/skills/craft-super-code/references/learning.md` 复盘这轮研发任务。可复用的方法交给 `craft-context`。不可用时只给候选。

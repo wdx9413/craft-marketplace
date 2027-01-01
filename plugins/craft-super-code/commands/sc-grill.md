@@ -1,5 +1,5 @@
 ---
-description: Grill ambiguous requirements one question at a time and align terminology.
+description: 澄清软件需求和术语，复用已确认的决定。可按用户要求逐题讨论。
 ---
 
 # /sc-grill

@@ -28,8 +28,8 @@ var MAX_STREAM_TRACE_BYTES = 32 * 1024 * 1024;
 function read(file, limit) {
   if (!path.isAbsolute(file))
     throw new Error("Absolute path required");
-  const stat3 = fs.lstatSync(file);
-  if (!stat3.isFile() || stat3.size > limit)
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.size > limit)
     throw new Error("Unsupported file");
   return fs.readFileSync(file, "utf8");
 }
@@ -218,8 +218,8 @@ function resolveTraceDirs(options = {}) {
   const repo = path3.resolve(options.repoRoot);
   const scope2 = createHash3("sha256").update(repo).digest("hex").slice(0, 12);
   const fallbackDir = path3.resolve(os.tmpdir(), "craft-data", "runtime", "trace", scope2);
-  const relative = path3.relative(repo, fallbackDir);
-  const outside = path3.isAbsolute(relative) || relative.split(path3.sep)[0] === "..";
+  const relative2 = path3.relative(repo, fallbackDir);
+  const outside = path3.isAbsolute(relative2) || relative2.split(path3.sep)[0] === "..";
   return { primaryDir, fallbackDir: outside ? fallbackDir : null };
 }
 function formatDayUtc(date) {
@@ -784,12 +784,12 @@ function scanQuality(root, files, strategy = {}, changed) {
   for (const file of new Set(files)) {
     if (!codeFile.test(file)) continue;
     const full = projectFile(root, file);
-    const stat3 = fs6.statSync(full, { throwIfNoEntry: false });
-    if (!stat3) continue;
+    const stat = fs6.statSync(full, { throwIfNoEntry: false });
+    if (!stat) continue;
     const test = isTestFile(file);
     (test ? scanned : sources).push(file);
-    bytes += stat3.size;
-    if (!stat3.isFile() || stat3.size > 1024 * 1024 || bytes > 16 * 1024 * 1024) {
+    bytes += stat.size;
+    if (!stat.isFile() || stat.size > 1024 * 1024 || bytes > 16 * 1024 * 1024) {
       incomplete.push(file);
       continue;
     }
@@ -847,8 +847,8 @@ if (process.argv[1] && path7.basename(process.argv[1]) === "test-quality-check.m
 
 // craft-super-code/scripts/lib/assertion-evidence.mjs
 function assertionOffsets(file) {
-  const stat3 = fs7.statSync(file);
-  if (!stat3.isFile() || stat3.size > 1024 * 1024) return [];
+  const stat = fs7.statSync(file);
+  if (!stat.isFile() || stat.size > 1024 * 1024) return [];
   const raw = fs7.readFileSync(file, "utf8");
   const body = maskCode(raw);
   if (/\b(?:it|test|describe)\s*\.\s*(?:skip|todo|only)\b/u.test(body)) return [];
@@ -969,13 +969,13 @@ function inspect(root, directory, command, fresh, execution) {
   if (files.length > 8192) return report("budget_exceeded");
   for (const name of files) {
     const file = safePath(directory, name);
-    const stat3 = fs7.lstatSync(file);
-    bytes += stat3.size;
-    if (!stat3.isFile() || stat3.size > fileLimit) return report("invalid_report");
+    const stat = fs7.lstatSync(file);
+    bytes += stat.size;
+    if (!stat.isFile() || stat.size > fileLimit) return report("invalid_report");
     if (bytes > totalLimit) return report("budget_exceeded");
-    if (size + stat3.size > batchLimit) consume();
+    if (size + stat.size > batchLimit) consume();
     pending.push(file);
-    size += stat3.size;
+    size += stat.size;
   }
   if (pending.length) consume();
   return report(paths.size ? "missing_assertions" : "verified");
@@ -1052,7 +1052,10 @@ var EXTENDED_RULES = [
   { name: "password", pattern: String.raw`\b(?:password|passwd|pwd)\b["']?\s*[:=]\s*["']?([^\s"'\x60,;}{]{4,})`, flags: "i", group: 1 },
   { name: "provider_key", pattern: String.raw`\b(?:sk-[\w-]{24,}|gh[pousr]_[\w]{30,}|AKIA[A-Z0-9]{16})\b` },
   { name: "jwt", pattern: String.raw`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}` },
-  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
+  // A private key block cannot contain another BEGIN marker. The negative lookahead stops
+  // each attempt at the next BEGIN and the body is capped, so repeated BEGIN markers without
+  // an END stay linear instead of backtracking quadratically over the whole text.
+  { name: "private_key", pattern: String.raw`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S]){0,131072}?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----` },
   { name: "chinese_name", pattern: String.raw`姓名["'\s:：]+([\p{Script=Han}]{2,4})`, flags: "u", group: 1, enabled: false },
   { name: "service_400", pattern: String.raw`(?<!\d)400[ -]?\d{3}[ -]?\d{4}(?!\d)`, enabled: false },
   { name: "landline", pattern: String.raw`(?<!\d)0(?:10|2\d|[3-9]\d{2})[ -]?\d{7,8}(?!\d)`, enabled: false },
@@ -1129,8 +1132,13 @@ var Sanitizer = class {
     }
     matches.sort((a, b) => a.start - b.start || b.end - a.end);
     let end = 0, result = "";
+    let protectedIndex = 0;
     for (const match of matches) {
-      if (match.start < end || protectedRanges.some(([start, stop]) => match.start < stop && match.end > start))
+      if (match.start < end)
+        continue;
+      while (protectedIndex < protectedRanges.length && protectedRanges[protectedIndex][1] <= match.start)
+        protectedIndex += 1;
+      if (protectedIndex < protectedRanges.length && match.end > protectedRanges[protectedIndex][0])
         continue;
       const value = text.slice(match.start, match.end);
       const candidate = subject.slice(match.start, match.end);
@@ -1209,8 +1217,8 @@ function isLockStale(lockDir, staleMs = DEFAULT_LOCK_STALE_MS, nowMs = Date.now(
       } catch {
       }
     }
-    const stat3 = fs8.statSync(lockDir);
-    return nowMs - stat3.mtimeMs > staleMs;
+    const stat = fs8.statSync(lockDir);
+    return nowMs - stat.mtimeMs > staleMs;
   } catch {
     return false;
   }
@@ -1315,10 +1323,10 @@ function collectionPaused(cwd) {
   const configured = process.env.CRAFT_CTX_PRIVATE_DIRS;
   if (!configured) return false;
   try {
-    const current = fs9.realpathSync(cwd);
+    const current = fs9.realpathSync.native(cwd);
     return configured.split(path10.delimiter).some((dir) => {
       if (!path10.isAbsolute(dir)) return true;
-      const rel = path10.relative(fs9.realpathSync(dir), current);
+      const rel = path10.relative(fs9.realpathSync.native(dir), current);
       return !path10.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path10.sep);
     });
   } catch {
@@ -1965,6 +1973,23 @@ function recordRepair(task, kind, receipt) {
   };
 }
 
+// craft-super-code/scripts/lib/report.mjs
+import fs14 from "node:fs";
+function readEvidence(root, file, limit) {
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs14.constants;
+  const fd = fs14.openSync(safePath(root, file), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    const stat = fs14.fstatSync(fd);
+    requireInput(stat.isFile() && stat.size <= limit, "Expected bounded evidence");
+    const bytes = Buffer.alloc(stat.size + 1);
+    const size = fs14.readSync(fd, bytes);
+    requireInput(size === stat.size, "Incomplete evidence");
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
+  } finally {
+    fs14.closeSync(fd);
+  }
+}
+
 // craft-super-code/scripts/lib/progress.mjs
 import fs21 from "node:fs";
 
@@ -1974,7 +1999,7 @@ var testPath = /(?:^|\/)(?:tests?\/|__tests__\/|test[-_.])|(?:[.-](?:spec|test)\
 // craft-super-code/scripts/lib/diff-fingerprint.mjs
 import { spawnSync as spawnSync3 } from "node:child_process";
 import { createHash as createHash10 } from "node:crypto";
-import fs14 from "node:fs";
+import fs15 from "node:fs";
 import path15 from "node:path";
 var EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 var DEFAULT_MAX_FILE_BYTES = 4 * 1024 * 1024;
@@ -2104,16 +2129,16 @@ function isBinaryBuffer(buf) {
   return false;
 }
 function hashWorktreeFile(absPath, maxBytes, fsOps) {
-  let stat3;
+  let stat;
   try {
-    stat3 = fsOps.lstatSync(absPath);
+    stat = fsOps.lstatSync(absPath);
   } catch (err) {
     if (err && err.code === "ENOENT") {
       return { ok: true, kind: "deleted", digest: "DELETED", binary: false };
     }
     return { ok: false, reason: "unreadable" };
   }
-  if (stat3.isSymbolicLink()) {
+  if (stat.isSymbolicLink()) {
     try {
       const target = fsOps.readlinkSync(absPath, "utf8");
       const digest3 = createHash10("sha256").update(`SYMLINK\0${target}`).digest("hex");
@@ -2122,10 +2147,10 @@ function hashWorktreeFile(absPath, maxBytes, fsOps) {
       return { ok: false, reason: "unreadable" };
     }
   }
-  if (!stat3.isFile()) {
+  if (!stat.isFile()) {
     return { ok: false, reason: "unsupported_entry" };
   }
-  if (stat3.size > maxBytes) {
+  if (stat.size > maxBytes) {
     return { ok: false, reason: "too_large" };
   }
   try {
@@ -2203,7 +2228,7 @@ function computeTargetFingerprint(root, options = {}) {
   const scope2 = options.scope || "workspace";
   const maxBytes = Number.isSafeInteger(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : DEFAULT_MAX_FILE_BYTES;
   const runGit2 = options.runGit || defaultRunGit;
-  const fsOps = options.fsOps || fs14;
+  const fsOps = options.fsOps || fs15;
   if (!VALID_SCOPES.includes(scope2)) {
     return makeUnknownResult({ scope: scope2, unknownReasons: [`invalid_scope:${scope2}`] });
   }
@@ -2429,7 +2454,7 @@ function classifyChangedFiles(root, options = {}) {
 }
 
 // craft-super-code/scripts/gate-edit-check.mjs
-import fs15 from "node:fs";
+import fs16 from "node:fs";
 import path16 from "node:path";
 import { spawnSync as spawnSync4 } from "node:child_process";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
@@ -2694,7 +2719,7 @@ function readPatchOrGitDiff(args, root) {
   if (args.patch) {
     const patchPath = path16.isAbsolute(args.patch) ? args.patch : path16.resolve(root, args.patch);
     try {
-      return fs15.readFileSync(patchPath, "utf8");
+      return fs16.readFileSync(patchPath, "utf8");
     } catch (err) {
       log(`\u65E0\u6CD5\u8BFB\u53D6 --patch \u6587\u4EF6: ${patchPath} (${err.message})`);
       process.exit(2);
@@ -2744,7 +2769,7 @@ function main2(argv = process.argv.slice(2)) {
     return 0;
   }
   const root = path16.resolve(args.root);
-  if (!fs15.existsSync(root) || !fs15.statSync(root).isDirectory()) {
+  if (!fs16.existsSync(root) || !fs16.statSync(root).isDirectory()) {
     log(`\u9879\u76EE\u6839\u76EE\u5F55\u4E0D\u5B58\u5728: ${root}`);
     return 2;
   }
@@ -2814,12 +2839,9 @@ if (invokedDirectly) {
 import fs17 from "node:fs";
 import path17 from "node:path";
 
-// craft-super-code/scripts/lib/report.mjs
-import fs16 from "node:fs";
-
 // craft-usage/transcripts.ts
-import { existsSync as existsSync2 } from "node:fs";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { createReadStream, existsSync as existsSync2 } from "node:fs";
+import { readdir, readFile, lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 
 // craft-usage/metering.ts
@@ -2876,10 +2898,10 @@ var dimensions = Object.keys(normalizeTokens({ host: "codex", usage: {} }));
 import { createHash as createHash11 } from "node:crypto";
 
 // craft-usage/transcripts.ts
-import { join as join2 } from "node:path";
+import { join as join2, relative, sep } from "node:path";
 
 // craft-usage/antigravity-transcripts.ts
-import { readdir as readdir2, readFile as readFile2, stat as stat2 } from "node:fs/promises";
+import { readdir as readdir2, readFile as readFile2, lstat as lstat2 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
 import { join as join3 } from "node:path";
 
@@ -3169,6 +3191,7 @@ function recordTaskEvidence(root, kind, receipt, options = {}) {
     ...receipt,
     planHash: activeState.task?.planHash,
     planVersion: activeState.task?.planVersion,
+    ...taskId && !activeState.exists && kind === "verify" && { standalone: true },
     ...taskId ? { taskId } : {},
     ...branch ? { branch } : {}
   };
@@ -3190,14 +3213,33 @@ function recordTaskEvidence(root, kind, receipt, options = {}) {
   }
   return enriched;
 }
+function readTaskFile(dir, name) {
+  const info = fs26.lstatSync(path24.join(dir, name), { throwIfNoEntry: false });
+  if (!info) return null;
+  if (!info.isFile() || info.nlink !== 1) throw new Error("Unsafe task file");
+  const data = readEvidence(dir, name, 8 * 1024 * 1024);
+  try {
+    return JSON.parse(data);
+  } catch {
+    throw new Error("Invalid task JSON");
+  }
+}
 function readTaskEvidence(root, kind, options = {}) {
   const resolvedRoot = path24.resolve(root);
   const taskId = options.taskId ? sanitizeTaskId(options.taskId) : null;
   if (taskId) {
-    const perTask = readJsonSafe(path24.join(getTaskDir(resolvedRoot, taskId), `${kind}-last.json`));
-    if (!perTask) return null;
-    const task = readJsonSafe(path24.join(getTaskDir(resolvedRoot, taskId), "state.json"));
-    return task?.planHash === perTask.planHash && task?.planVersion === perTask.planVersion && perTask.taskId === taskId ? perTask : null;
+    const dir = getTaskDir(resolvedRoot, taskId, { deferCreate: true });
+    const before = fs26.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+    if (!before) return null;
+    const perTask = readTaskFile(dir, `${kind}-last.json`);
+    if (perTask?.taskId !== taskId) return null;
+    const task = readTaskFile(dir, "state.json");
+    if (!task) {
+      if (kind !== "verify" || perTask.standalone !== true || perTask.planHash !== void 0 || perTask.planVersion !== void 0) return null;
+    } else if (task.taskId !== taskId || !task.planHash || !Number.isSafeInteger(task.planVersion) || task.planVersion < 1 || task.planHash !== perTask.planHash || task.planVersion !== perTask.planVersion) return null;
+    if (dir !== getTaskDir(resolvedRoot, taskId, { deferCreate: true })) return null;
+    const after = fs26.lstatSync(dir, { bigint: true });
+    return before.dev === after.dev && before.ino === after.ino ? perTask : null;
   }
   const legacy = readJsonSafe(findRuntimeFile(resolvedRoot, `${kind}-last.json`));
   if (!legacy) return null;
@@ -3423,10 +3465,10 @@ import fs28 from "node:fs";
 import path26 from "node:path";
 import { createHash as createHash15 } from "node:crypto";
 import { execFileSync as execFileSync5 } from "node:child_process";
-function read2(root, relative) {
-  const file = path26.join(root, relative);
-  const stat3 = fs28.lstatSync(file);
-  if (!stat3.isFile() || stat3.size > 8 * 1024 * 1024 || fs28.realpathSync(file) !== file) {
+function read2(root, relative2) {
+  const file = path26.join(root, relative2);
+  const stat = fs28.lstatSync(file);
+  if (!stat.isFile() || stat.size > 8 * 1024 * 1024 || fs28.realpathSync(file) !== file) {
     throw Error("Unsafe build input");
   }
   return fs28.readFileSync(file);
@@ -3941,8 +3983,8 @@ function runCoverageGate(options) {
   for (const [file, changedLines] of executable) {
     if (path27.isAbsolute(file) || file.split("/").includes("..")) return { exitCode: 2, text: "Invalid diff path" };
     const full = path27.join(root, file);
-    const stat3 = fs29.lstatSync(full, { throwIfNoEntry: false });
-    if (stat3 && !stat3.isFile()) return { exitCode: 2, text: "Expected regular source file" };
+    const stat = fs29.lstatSync(full, { throwIfNoEntry: false });
+    if (stat && !stat.isFile()) return { exitCode: 2, text: "Expected regular source file" };
     if (!options.diff && scope2 !== "commit") {
       const source = scope2 === "staged" ? execFileSync6("git", ["-C", root, "cat-file", "blob", `:${file}`], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }) : fs29.readFileSync(full, "utf8");
       const selected = executableChanges(file, source, changedLines, lookupFileCoverage(covMap, file), scope2);
@@ -3953,7 +3995,7 @@ function runCoverageGate(options) {
       }
       executable.set(file, selected);
     }
-    if (stat3) latest = Math.max(latest, stat3.mtimeMs);
+    if (stat) latest = Math.max(latest, stat.mtimeMs);
   }
   const staleReports = coveragePaths.filter((cp) => fs29.statSync(cp).mtimeMs < latest).map((cp) => normalizePath(path27.relative(root, cp)));
   const evalRes = evaluatePolicy(covMap, executable, config);
@@ -4117,8 +4159,8 @@ function parsePit(xml) {
   return scoreOf("pit", mutants);
 }
 function readFile3(full, limit) {
-  const stat3 = fs31.lstatSync(full);
-  check(stat3.isFile() && stat3.size <= limit, "expected a bounded regular file");
+  const stat = fs31.lstatSync(full);
+  check(stat.isFile() && stat.size <= limit, "expected a bounded regular file");
   return fs31.readFileSync(full, "utf8");
 }
 function mutationReport(root, report, { threshold = 80, baseline, update = false, targets: targets2, tests = [], lines } = {}) {
@@ -4972,16 +5014,16 @@ var BUILTIN_SECURITY_PATTERNS = [
 }
 function isRegularNonSymlinkFile(filePath) {
   try {
-    const stat3 = fs34.lstatSync(filePath);
-    return stat3.isFile() && !stat3.isSymbolicLink();
+    const stat = fs34.lstatSync(filePath);
+    return stat.isFile() && !stat.isSymbolicLink();
   } catch {
     return false;
   }
 }
 function isNonSymlinkDir(dirPath) {
   try {
-    const stat3 = fs34.lstatSync(dirPath);
-    return stat3.isDirectory() && !stat3.isSymbolicLink();
+    const stat = fs34.lstatSync(dirPath);
+    return stat.isDirectory() && !stat.isSymbolicLink();
   } catch {
     return false;
   }
@@ -5386,8 +5428,8 @@ function scanChanges(repoRoot, options = {}) {
     for (const rel of listUntrackedFiles(repoRoot)) {
       const full = path33.join(repoRoot, rel);
       try {
-        const stat3 = fs35.lstatSync(full);
-        if (!stat3.isFile() || stat3.isSymbolicLink() || stat3.size > MAX_SCAN_FILE_BYTES) continue;
+        const stat = fs35.lstatSync(full);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_SCAN_FILE_BYTES) continue;
         const content = fs35.readFileSync(full, "utf8");
         findings.push(...scanContentForSecurity(rel, content, { repoRoot, includeTests: options.includeTests }));
       } catch {
@@ -5413,11 +5455,11 @@ function scanCodebase(repoRoot, options = {}) {
   for (const s of roots) {
     const target = path33.resolve(repoRoot, s);
     if (!fs35.existsSync(target)) continue;
-    const stat3 = fs35.lstatSync(target);
-    if (stat3.isSymbolicLink()) continue;
-    if (stat3.isFile()) {
+    const stat = fs35.lstatSync(target);
+    if (stat.isSymbolicLink()) continue;
+    if (stat.isFile()) {
       relFiles.push(path33.relative(repoRoot, target).replace(/\\/gu, "/"));
-    } else if (stat3.isDirectory()) {
+    } else if (stat.isDirectory()) {
       const prefix = path33.relative(repoRoot, target).replace(/\\/gu, "/");
       walkFiles(target, prefix === "." ? "" : prefix, relFiles);
     }
@@ -5426,8 +5468,8 @@ function scanCodebase(repoRoot, options = {}) {
   for (const rel of relFiles) {
     const full = path33.join(repoRoot, rel);
     try {
-      const stat3 = fs35.lstatSync(full);
-      if (stat3.size > MAX_SCAN_FILE_BYTES) continue;
+      const stat = fs35.lstatSync(full);
+      if (stat.size > MAX_SCAN_FILE_BYTES) continue;
       const content = fs35.readFileSync(full, "utf8");
       if (content.includes("\0")) continue;
       findings.push(...scanContentForSecurity(rel, content, { repoRoot, includeTests: options.includeTests }));
@@ -6295,9 +6337,11 @@ function readActiveContextSession(repoRoot, taskId) {
   }
 }
 var MAX_CTX_DRAFTS = 20;
-function persistVerifyOutcome(repoRoot, outcome, taskId = null) {
+function persistVerifyOutcome(repoRoot, outcome, taskId, regression) {
   const paused = collectionPaused(process.cwd()) || collectionPaused(repoRoot);
-  const receipt = recordTaskEvidence(repoRoot, "verify", paused ? { ...outcome, ctxSessionIds: [], ctxUseId: void 0 } : outcome, { taskId });
+  const entry = paused ? { ...outcome, ctxSessionIds: [], ctxUseId: void 0 } : outcome;
+  if (regression && !entry.ok) recordTaskEvidence(repoRoot, "verify", entry, { taskId });
+  const receipt = recordTaskEvidence(repoRoot, regression ? "regression" : "verify", entry, { taskId });
   if (taskId && (receipt.ctxUseId || receipt.recovery) && process.env.CRAFT_CTX_AUTO_LEARN !== "off" && !paused) {
     try {
       rememberVerification(getTaskDir(repoRoot, taskId), receipt);
@@ -6305,7 +6349,7 @@ function persistVerifyOutcome(repoRoot, outcome, taskId = null) {
       process.stderr.write("Context verification queue unavailable. Review the current result before rerunning.\n");
     }
   }
-  recordAttempt(repoRoot, taskId, receipt);
+  if (!regression || !entry.ok) recordAttempt(repoRoot, taskId, receipt);
   return receipt;
 }
 function buildEvidenceMeta(beforeFp, afterFp, status) {
@@ -6329,15 +6373,48 @@ function contentIdentity(root, files) {
   try {
     for (const name of [...new Set(files)].sort()) {
       const file = safePath(root, name);
-      const stat3 = fs39.statSync(file);
-      remaining -= stat3.size;
-      if (!stat3.isFile() || remaining < 0) return void 0;
+      const stat = fs39.statSync(file);
+      remaining -= stat.size;
+      if (!stat.isFile() || remaining < 0) return void 0;
       hash3.update(JSON.stringify([name, digest(fs39.readFileSync(file))]));
     }
     return hash3.digest("hex");
   } catch {
     return void 0;
   }
+}
+function nodeTestFiles(command) {
+  return command.split(/[\s'"]+/u).filter((token) => /\.[cm]?[jt]sx?$/u.test(token));
+}
+function matchesRegression(root, task, fp, normal, probe, targets2) {
+  const state = readTaskState(root, { taskId: task.taskId, currentBranch: fp.branch });
+  if (!fp.ok || !fp.branch || !task.planHash || normal.planHash !== task.planHash || normal.planVersion !== task.planVersion || !hasBehavior(normal, state, fp) || normal.antiGaming !== true || normal.regression || probe.baseSha !== fp.baseSha || normal.beforeDigest !== fp.digest || normal.afterDigest !== fp.digest || fp.scope === "commit" && normal.cleanHead !== fp.headSha) return false;
+  if (![normal.executed, normal.testCommands, normal.nodeExecution, normal.behaviorLinks].every(Array.isArray)) return false;
+  const site = probe.assertion;
+  if (!normal.behaviorLinks.some((link) => link?.test === probe.test && link.file === probe.file && link.line === site.line && link.column === site.column && link.method === site.method)) return false;
+  const runs = normal.executed.filter((run) => /^node --test /u.test(run?.command));
+  if (!runs.length || runs.length !== normal.nodeExecution.length) return false;
+  const measured2 = /* @__PURE__ */ new Map();
+  for (const [i, run] of runs.entries()) {
+    const group = normal.nodeExecution[i];
+    const files = nodeTestFiles(run.command);
+    if (run.kind !== "tests" || run.status !== "pass" || run.exitCode !== 0 || !normal.testCommands.includes(run.command) || !run.testSource || run.testSource !== contentIdentity(root, files) || normal.assertionEvidence?.[i]?.reason !== "verified" || group?.truncated !== false || !Array.isArray(group.workers)) return false;
+    const workers = new Map(group.workers.map((worker) => [worker?.test, worker?.files]));
+    for (const name of files) {
+      const test = name.replace(/^\.\//u, "");
+      const sources = workers.get(test);
+      if (!Array.isArray(sources)) return false;
+      measured2.set(test, new Set(sources));
+    }
+  }
+  const covered = /* @__PURE__ */ new Set();
+  const linked = /* @__PURE__ */ new Set();
+  for (const link of normal.behaviorLinks) {
+    if (!measured2.get(link?.test)?.has(link.file)) return false;
+    covered.add(link.file);
+    linked.add(link.test);
+  }
+  return targets2.every((file) => covered.has(file)) && [...measured2].every(([test, sources]) => linked.has(test) || !targets2.some((file) => sources.has(file)));
 }
 function commandHash(root, command) {
   if (/^(?:npm|pnpm|yarn) test\b/u.test(command)) {
@@ -6430,17 +6507,24 @@ function runVerify(options, deps = {}) {
     return invalid('choose one isolated check and explicitly authorize --cmd "node --test test-file.mjs"');
   }
   if (options.maxMutants !== void 0 && !options.mutate) return invalid("--max-mutants requires --mutate");
-  const saveOutcome = (root, outcome, id2) => {
-    deps.beforePersist?.();
-    return persistVerifyOutcome(root, { ...proof, ...outcome }, id2);
-  };
   const execFn = deps.exec ?? defaultExec;
   const craftConfig = loadCraftConfig(repoRoot);
+  const runAntiGaming = options.antiGaming ?? craftConfig.verify.antiGaming ?? false;
+  const separateRegression = Boolean(options.regression && runAntiGaming);
   const strikeLimit = craftConfig.verify.circuitBreakerLimit ?? DEFAULT_STRIKE_LIMIT;
   const scope2 = options.scope || "workspace";
   const baseRef = options.base || "HEAD";
   const selected = options.taskId || process.env.SC_TASK_ID || readTaskState(repoRoot).taskId;
   const taskId = selected ? sanitizeTaskId(selected) : null;
+  const task = readTaskState(repoRoot, { taskId }).task;
+  const saveOutcome = (root, outcome, id2) => {
+    deps.beforePersist?.();
+    if (runAntiGaming) {
+      const current = readTaskState(root, { taskId: id2, currentBranch: outcome.branch }).task;
+      if (current?.taskId !== task?.taskId || current?.planHash !== task?.planHash || current?.planVersion !== task?.planVersion) return null;
+    }
+    return persistVerifyOutcome(root, { ...proof, ...outcome }, id2, separateRegression);
+  };
   const taskMetric = taskId ? {
     task_hash: createHash18("sha256").update(JSON.stringify([path37.resolve(repoRoot), taskId])).digest("hex").slice(0, 24)
   } : {};
@@ -6511,7 +6595,6 @@ function runVerify(options, deps = {}) {
       text: "craft-verify: no verification command configured (.craft/config.yaml) or detected"
     };
   }
-  const task = readTaskState(repoRoot, { taskId }).task;
   let config;
   try {
     config = projectPolicy(repoRoot, {}, task?.configuration);
@@ -6538,7 +6621,6 @@ function runVerify(options, deps = {}) {
   const envNotes = [...envPrep.envNotes];
   const timeoutMs = Number.isSafeInteger(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : craftConfig.verify.timeoutMs ?? 12e4;
   const maxLogLines = Number.isSafeInteger(options.maxLogLines) && options.maxLogLines > 0 ? options.maxLogLines : craftConfig.verify.maxLogLines ?? 35;
-  const runAntiGaming = options.antiGaming ?? craftConfig.verify.antiGaming ?? false;
   const beforeFp = computeTargetFingerprint(repoRoot, { scope: scope2, baseRef });
   const activeCtxIds = readActiveContextSession(repoRoot, taskId);
   let totalDurationMs = 0;
@@ -6587,7 +6669,7 @@ function runVerify(options, deps = {}) {
   for (let idx = 0; idx < commands.length; idx += 1) {
     let cmd = commands[idx];
     let hash3 = commandHash(repoRoot, cmd);
-    const testSource = /^node --test /u.test(cmd) ? contentIdentity(repoRoot, cmd.split(/[\s'"]+/u).filter((token) => /\.[cm]?[jt]sx?$/u.test(token))) : void 0;
+    const testSource = /^node --test /u.test(cmd) ? contentIdentity(repoRoot, nodeTestFiles(cmd)) : void 0;
     let res = probe ? { exitCode: 0, durationMs: probe.durationMs, behaviorLinks: probe.assertions, assertionsRun: true } : /^node --test /u.test(cmd) ? collectAssertions(cmd, repoRoot, (directory) => execFn(cmd, repoRoot, timeoutMs, directory, extraEnv), selection?.lines) : execFn(cmd, repoRoot, timeoutMs, process.env.NODE_V8_COVERAGE, extraEnv);
     let raw = [res.stdout, res.stderr, res.error].filter(Boolean).join("\n");
     if (res.exitCode !== 0) {
@@ -6632,11 +6714,11 @@ function runVerify(options, deps = {}) {
     combinedRaw += `${raw}
 `;
     if (res.exitCode !== 0) {
-      const saved = persistRawVerifyLog(repoRoot, raw, /* @__PURE__ */ new Date(), taskId);
+      const saved2 = persistRawVerifyLog(repoRoot, raw, /* @__PURE__ */ new Date(), taskId);
       const dehydrated = dehydrateFailureLog(raw, { maxLines: maxLogLines });
       const breaker = recordBreakerFailure(breakerRoot, dehydrated.signature, { limit: strikeLimit, commandHash: hash3, caseIds, testSource });
       const header = `FAIL | exit ${res.exitCode}, ${(res.durationMs / 1e3).toFixed(2)}s, strike ${breaker.strikes}/${strikeLimit}`;
-      const pointer = formatFullLogPointer(saved.relativePath, dehydrated.totalLines);
+      const pointer = formatFullLogPointer(saved2.relativePath, dehydrated.totalLines);
       const output = wrapUntrustedBlock("verify", [cmd, ...dehydrated.lines].join("\n"), { source: "command-output" });
       const bodyLines = [header, wrapUntrustedDocument([output]), pointer];
       if (activeCtxIds.length > 0) {
@@ -6682,9 +6764,9 @@ function runVerify(options, deps = {}) {
       }
       if (breaker.tripped) {
         bodyLines.push("", formatBreakerDiagnosis(breaker, strikeLimit));
-        return { exitCode: 3, ok: false, breakerOpen: true, text: bodyLines.join("\n"), signature: dehydrated.signature, fullLog: saved.relativePath, state: breaker, ctxSessionIds: activeCtxIds };
+        return { exitCode: 3, ok: false, breakerOpen: true, text: bodyLines.join("\n"), signature: dehydrated.signature, fullLog: saved2.relativePath, state: breaker, ctxSessionIds: activeCtxIds };
       }
-      return { exitCode: 1, ok: false, breakerOpen: false, text: bodyLines.join("\n"), signature: dehydrated.signature, fullLog: saved.relativePath, state: breaker, ctxSessionIds: activeCtxIds };
+      return { exitCode: 1, ok: false, breakerOpen: false, text: bodyLines.join("\n"), signature: dehydrated.signature, fullLog: saved2.relativePath, state: breaker, ctxSessionIds: activeCtxIds };
     }
   }
   let retirement;
@@ -6826,7 +6908,8 @@ ${detail}`,
     evidenceMeta.cleanHead = beforeFp.headSha;
   }
   const nowIso2 = (/* @__PURE__ */ new Date()).toISOString();
-  if (!afterFp.ok || evidenceMeta.mutatedDuringRun || beforeFp.branch !== afterFp.branch || beforeFp.baseSha !== afterFp.baseSha) checks.behavior = "unverified";
+  const sameTarget = afterFp.ok && !evidenceMeta.mutatedDuringRun && beforeFp.branch === afterFp.branch && beforeFp.baseSha === afterFp.baseSha;
+  if (!sameTarget) checks.behavior = "unverified";
   if (evidenceMeta.mutatedDuringRun) {
     saveOutcome(repoRoot, {
       at: nowIso2,
@@ -6862,7 +6945,12 @@ ${detail}`,
     saveOutcome(repoRoot, { at: nowIso2, commands, ...evidenceMeta, ...result, testCommands, assertionEvidence, nodeExecution }, taskId);
     return { ...result, text: `UNVERIFIED | ${reason} | ${incrementalPlan.notes.join(" | ")}` };
   }
-  if (checks.tests === "pass" && checks.behavior !== "pass") {
+  const normal = separateRegression && taskId && readTaskEvidence(repoRoot, "verify", { taskId });
+  if (normal?.ok && (!sameTarget || !task || !matchesRegression(repoRoot, task, afterFp, normal, probe, selection.targets))) {
+    return stopEvidence("regression_without_matching_verification");
+  }
+  const partialReplay = normal?.ok && checks.behavior === "unverified" && proof.quality?.missing.length && !proof.quality.incomplete.length && !proof.quality.missing.includes(probe.file);
+  if (checks.tests === "pass" && checks.behavior !== "pass" && !partialReplay) {
     if (config.testStrategy.requireBehaviorAssertions && (!selection || selection.targets.length)) testCommands.length = 0;
     if (isolated || options.mutationReport || requiredMutation || proof.quality?.findings.some((f) => f.rule === "production-test-branch")) {
       return stopEvidence(proof.quality?.findings[0]?.rule ?? "missing_behavior_assertions", checks.behavior);
@@ -6885,7 +6973,7 @@ ${detail}`,
     commandHash: recovered[0].failure.commandHash,
     caseIds: recovered[0].failure.caseIds
   } : void 0;
-  saveOutcome(repoRoot, {
+  const saved = saveOutcome(repoRoot, {
     at: nowIso2,
     ok: true,
     exitCode: 0,
@@ -6902,6 +6990,7 @@ ${detail}`,
     retirement,
     ctxUseId: checks.behavior === "pass" ? options.ctxUseId : void 0
   }, taskId);
+  if (!saved) return invalid("task plan changed during verification");
   const summary = summarizePassCount(combinedRaw, commands.length);
   const passBase = formatVerifyPass(summary, totalDurationMs);
   const passParts = [passBase, ...incrementalPlan.notes, ...envNotes];

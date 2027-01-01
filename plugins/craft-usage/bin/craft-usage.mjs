@@ -54,16 +54,16 @@ var STREAM_CHUNK_BYTES = 65536;
 function read(file, limit) {
   if (!path.isAbsolute(file))
     throw new Error("Absolute path required");
-  const stat3 = fs.lstatSync(file);
-  if (!stat3.isFile() || stat3.size > limit)
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.size > limit)
     throw new Error("Unsupported file");
   return fs.readFileSync(file, "utf8");
 }
 function forEachJsonlLine(file, onLine) {
   if (!path.isAbsolute(file))
     throw new Error("Absolute path required");
-  const stat3 = fs.lstatSync(file);
-  if (!stat3.isFile() || stat3.size > MAX_STREAM_TRACE_BYTES)
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.size > MAX_STREAM_TRACE_BYTES)
     throw new Error("Unsupported file");
   const fd = fs.openSync(file, "r");
   try {
@@ -71,8 +71,8 @@ function forEachJsonlLine(file, onLine) {
     const decoder = new StringDecoder("utf8");
     let carry = "";
     let offset = 0;
-    while (offset < stat3.size) {
-      const toRead = Math.min(STREAM_CHUNK_BYTES, stat3.size - offset);
+    while (offset < stat.size) {
+      const toRead = Math.min(STREAM_CHUNK_BYTES, stat.size - offset);
       const bytesRead = fs.readSync(fd, buf, 0, toRead, offset);
       if (bytesRead <= 0)
         break;
@@ -100,8 +100,8 @@ function tryReadDailySummary(dir, date, jsonlFile, task, now, windowMs) {
     const parsed = JSON.parse(read(summaryFile, MAX_SUMMARY_BYTES));
     if (parsed.schema !== DAILY_SUMMARY_SCHEMA || parsed.day !== date || !parsed.tasks || typeof parsed.tasks !== "object")
       return null;
-    const stat3 = fs.lstatSync(jsonlFile);
-    if (!stat3.isFile() || stat3.size !== parsed.jsonlBytes)
+    const stat = fs.lstatSync(jsonlFile);
+    if (!stat.isFile() || stat.size !== parsed.jsonlBytes)
       return null;
     if (parsed.minAtMs !== void 0 && parsed.maxAtMs !== void 0) {
       if (now - parsed.maxAtMs < 0 || now - parsed.minAtMs > windowMs)
@@ -315,8 +315,8 @@ function resolveTraceDirs(options = {}) {
   const repo = path3.resolve(options.repoRoot);
   const scope = createHash3("sha256").update(repo).digest("hex").slice(0, 12);
   const fallbackDir = path3.resolve(os.tmpdir(), "craft-data", "runtime", "trace", scope);
-  const relative = path3.relative(repo, fallbackDir);
-  const outside = path3.isAbsolute(relative) || relative.split(path3.sep)[0] === "..";
+  const relative2 = path3.relative(repo, fallbackDir);
+  const outside = path3.isAbsolute(relative2) || relative2.split(path3.sep)[0] === "..";
   return { primaryDir, fallbackDir: outside ? fallbackDir : null };
 }
 function resolveTraceReadDirs(options) {
@@ -470,26 +470,46 @@ function project(e) {
     stage: tag(m.stage, [...stages, "configuration", "migration", "merge", "push"]),
     target: hex(m.target_ref),
     result: tag(m.result, ["pass", "fail", "blocked", "unknown", "paused", "not-run"]),
+    fromVerify: m.from_verify === true,
     feedback: tag(m.feedback_outcome, ["hit", "fail", "misleading", "unknown"]),
     cost: typeof m.cost_usd === "number" && Number.isFinite(m.cost_usd) && m.cost_usd >= 0 ? m.cost_usd : null,
     tokens: typeof m.measured_tokens === "number" && Number.isSafeInteger(m.measured_tokens) && m.measured_tokens >= 0 ? m.measured_tokens : null
   };
 }
+function learningCounts(rows) {
+  const displayed = /* @__PURE__ */ new Set(), adopted = /* @__PURE__ */ new Set(), verified = /* @__PURE__ */ new Set();
+  const feedback = /* @__PURE__ */ new Set(), settled = /* @__PURE__ */ new Set(), misleading = /* @__PURE__ */ new Set();
+  for (const row of rows) {
+    const ok = row.outcome === "ok", context = row.plugin === "craft-context";
+    if (context && ok && (row.cmd === "hook-recall" || row.cmd === "search") && row.shown && row.recall)
+      displayed.add(row.recall);
+    if (!row.use) continue;
+    if (context && ok && row.cmd === "use" && row.recall && displayed.has(row.recall)) adopted.add(row.use);
+    if (!adopted.has(row.use)) continue;
+    if (row.plugin === "craft-super-code" && row.cmd === "verify" && ok) verified.add(row.use);
+    if (context && row.cmd === "feedback" && row.feedback && (ok || row.outcome === "stale")) {
+      feedback.add(row.use);
+      if (row.feedback === "misleading") misleading.add(row.use);
+      if (ok && row.fromVerify && row.feedback === "hit" && verified.has(row.use)) settled.add(row.use);
+    }
+  }
+  return {
+    displayed: displayed.size,
+    adopted: adopted.size,
+    verified: verified.size,
+    feedback: feedback.size,
+    settled: settled.size,
+    misleading: misleading.size
+  };
+}
 function summarize(task, run, rows) {
-  const displayed = /* @__PURE__ */ new Set(), adopted = /* @__PURE__ */ new Set(), verified = /* @__PURE__ */ new Set(), feedback = /* @__PURE__ */ new Set();
   const observed2 = /* @__PURE__ */ new Map();
   let accepted = null;
   let tested = null;
   for (const row of rows) {
     const ok = row.outcome === "ok";
-    if (row.plugin === "craft-context" && ok) {
-      if (row.cmd === "hook-recall" && row.shown && row.recall) displayed.add(row.recall);
-      if (row.cmd === "use" && row.recall && displayed.has(row.recall) && row.use) adopted.add(row.use);
-      if (row.cmd === "feedback" && row.use && adopted.has(row.use) && row.feedback) feedback.add(row.use);
-    }
     if (row.plugin !== "craft-super-code") continue;
     if (row.cmd === "verify") {
-      if (ok && row.use && adopted.has(row.use)) verified.add(row.use);
       tested = ok ? row.artifact : null;
     }
     if (["map", "retire", "classify"].includes(row.cmd)) tested = null;
@@ -505,7 +525,8 @@ function summarize(task, run, rows) {
   }
   const environments = new Set(rows.filter((r) => r.cmd !== "trace-end").map((r) => r.environment));
   const stable = Boolean(run && environments.size === 1 && !environments.has(null));
-  const funnel = run ? { displayed: displayed.size, adopted: adopted.size, verified: verified.size, feedback: feedback.size } : null;
+  const { displayed, adopted, verified, feedback } = learningCounts(rows);
+  const funnel = run ? { displayed, adopted, verified, feedback } : null;
   const metered = rows.filter((r) => r.cmd === "measure" && r.plugin === "craft-super-code");
   return {
     task,
@@ -527,6 +548,7 @@ function timeline(hours, env, nowMs = Date.now()) {
   const closed = /* @__PURE__ */ new Set();
   const intervals = /* @__PURE__ */ new Map();
   const groups = /* @__PURE__ */ new Map();
+  const work = /* @__PURE__ */ new Map();
   const uses = /* @__PURE__ */ new Set();
   const cases = /* @__PURE__ */ new Map();
   let attributed = 0, bound = 0, conflicts = 0, withRun = 0, sessionOnly = 0;
@@ -579,14 +601,25 @@ function timeline(hours, env, nowMs = Date.now()) {
       if (e.link?.session) sessionOnly++;
       continue;
     }
-    bound++;
-    if (run) withRun++;
     const key = task + (run ?? "");
     const rows = groups.get(key) ?? [];
+    if (run && rows.length && rows[0].goal !== row.goal) {
+      conflicts++;
+      continue;
+    }
+    bound++;
+    if (run) withRun++;
     rows.push(row);
     groups.set(key, rows);
-    if (row.plugin === "craft-context" && row.cmd === "use" && row.outcome === "ok" && row.use) uses.add(key + row.use);
-    const misleading = row.plugin === "craft-context" && row.cmd === "feedback" && row.feedback === "misleading" && (row.outcome === "ok" || row.outcome === "stale") && row.use && uses.has(key + row.use);
+    const identity = task + (row.goal ? "goal" + row.goal : "run" + run);
+    if (run) {
+      const item = work.get(identity) ?? { task, goal: row.goal, runs: /* @__PURE__ */ new Set(), rows: [] };
+      item.runs.add(run);
+      item.rows.push(row);
+      work.set(identity, item);
+    }
+    if (run && row.plugin === "craft-context" && row.cmd === "use" && row.outcome === "ok" && row.use) uses.add(identity + row.use);
+    const misleading = row.plugin === "craft-context" && row.cmd === "feedback" && row.feedback === "misleading" && (row.outcome === "ok" || row.outcome === "stale") && row.use && uses.has(identity + row.use);
     const delivery = row.plugin === "craft-super-code";
     const mismatch = row.browser?.readback === "mismatch" && row.outcome === "fail";
     const reason = mismatch ? "browser-mismatch" : misleading ? "misleading" : delivery && row.decision?.reason === "correction" && row.outcome === "ok" ? "correction" : delivery && ["verify", "qa", "observe"].includes(row.cmd) && row.outcome === "fail" ? row.cmd : null;
@@ -610,7 +643,15 @@ function timeline(hours, env, nowMs = Date.now()) {
     unconfirmed: observations.filter((o) => o.readback === "unconfirmed").length,
     matched: observations.filter((o) => o.readback === "matched").length
   };
+  const learning = learningCounts([]);
+  const goals = [];
+  for (const { task, goal, runs: runs2, rows } of work.values()) {
+    const counts2 = learningCounts(rows);
+    for (const key of Object.keys(counts2)) learning[key] += counts2[key];
+    if (goal) goals.push({ goal, task, runs: runs2.size, ...counts2 });
+  }
   const quality = {
+    learning,
     browser,
     runs: measured.length,
     stable: measured.filter((r) => r.stable).length,
@@ -632,6 +673,7 @@ function timeline(hours, env, nowMs = Date.now()) {
     to: nowMs,
     quality,
     runs,
+    goals,
     cases: [...cases.values()],
     events: { truncatedLog: Boolean(conflicts || diagnostics.malformed || diagnostics.unavailable) },
     advisory: true
@@ -689,6 +731,12 @@ var counts = () => ({
   progress: 0,
   answers: 0,
   errors: 0,
+  assistantApiErrors: 0,
+  systemApiErrors: 0,
+  codexErrorEvents: 0,
+  antigravityErrorMessages: 0,
+  retryDelayEvents: 0,
+  retryInMs: 0,
   correction: 0,
   scopeChange: 0,
   status: 0,
@@ -698,6 +746,14 @@ var counts = () => ({
   repeatedQuestions: 0,
   other: 0
 });
+function automatedRow(row) {
+  return row.isMeta || row.isSidechain || row.isCompactSummary || row.isVisibleInTranscriptOnly || row.sourceToolAssistantUUID != null || row.toolUseResult != null;
+}
+function claudeUserText(text2) {
+  const body = text2.replace(/^(?:<(system-reminder|task-notification)>[\s\S]*?<\/\1>\s*)+/u, "");
+  if (/^<(?:command-(?:message|name|args)|local-command-(?:caveat|stdout|stderr)|teammate-message)\b/u.test(body) || /^Base directory for this skill:|^This session is being continued from a previous conversation\b/u.test(body) || /^\[Request interrupted by user(?: for tool use)?\]$/u.test(body)) return "";
+  return body;
+}
 function intent(text2) {
   if (/我说的是|理解错了|你搞错|并没有|不是这个意思/u.test(text2)) return "correction";
   if (/再增加|再加一个|另外再|顺便加/u.test(text2)) return "scopeChange";
@@ -727,19 +783,23 @@ async function reviewSessions(hours, files, now = Date.now()) {
     }
   }
   for (const file of new Set(files)) {
-    const info = fs3.statSync(file);
+    const info = fs3.statSync(file, { bigint: true });
     const key = /\/\.system_generated\/logs\/transcript(?:_full)?\.jsonl$/u.test(file) ? path4.dirname(file) : info.dev + ":" + info.ino;
     if (seen.has(key)) continue;
     seen.add(key);
-    if (!info.isFile() || (remaining -= info.size) < 0) throw Error();
+    if (!info.isFile()) throw Error();
     if (children.has(file) || children.has(file.split("/.system_generated/logs/")[0])) {
       excludedAgents++;
       continue;
     }
+    if (!info.size) continue;
     const local = counts();
     let host;
     const questions = /* @__PURE__ */ new Set();
-    const stream = fs3.createReadStream(file, { encoding: "utf8", end: Math.max(info.size - 1, 0) });
+    const size = Number(info.size);
+    const bytes = size > remaining ? 64 * 1024 : size;
+    const stream = fs3.createReadStream(file, { encoding: "utf8", end: bytes - 1 });
+    let first = true;
     try {
       for await (const line of createInterface({ input: stream, crlfDelay: Infinity })) {
         let row;
@@ -747,17 +807,24 @@ async function reviewSessions(hours, files, now = Date.now()) {
           row = JSON.parse(line);
         } catch {
           malformed++;
-          continue;
         }
         if (row?.type === "session_meta" && row.payload?.source?.subagent) {
           excludedAgents++;
           host = void 0;
           break;
         }
-        const p = row?.payload;
-        const codex = row?.type === "response_item" && p?.type === "message";
-        const claude = ["user", "assistant"].includes(row?.type) && !row.isMeta && row.message;
-        const agy = ["USER_INPUT", "PLANNER_RESPONSE", "ERROR_MESSAGE"].includes(row?.type);
+        if (first) {
+          if ((remaining -= size) < 0) throw Error();
+          first = false;
+        }
+        if (!row || automatedRow(row)) continue;
+        const p = row.payload;
+        const codexError = row.type === "event_msg" && p?.type === "error";
+        const systemError = row.type === "system" && row.subtype === "api_error";
+        const assistantError = row.type === "assistant" && row.isApiErrorMessage === true;
+        const codex = codexError || row.type === "response_item" && p?.type === "message";
+        const claude = systemError || assistantError || ["user", "assistant"].includes(row.type) && row.message;
+        const agy = ["USER_INPUT", "PLANNER_RESPONSE", "ERROR_MESSAGE"].includes(row.type);
         if (!codex && !claude && !agy) continue;
         const at = Date.parse(row.timestamp ?? row.created_at);
         if (!Number.isFinite(at)) {
@@ -765,18 +832,29 @@ async function reviewSessions(hours, files, now = Date.now()) {
           continue;
         }
         if (at < now - hours * 36e5 || at > now) continue;
-        const role = codex ? p.role : claude ? row.type : row.type === "USER_INPUT" ? "user" : "assistant";
-        if (!["user", "assistant"].includes(role)) continue;
-        const value = codex ? p.content : claude ? row.message.content : row.content;
-        const raw = Array.isArray(value) ? value.map((i) => typeof i?.text === "string" ? i.text : "").join(" ") : value;
-        const text2 = typeof raw === "string" ? raw.split("</USER_REQUEST>")[0].replace(/^<USER_REQUEST>/u, "").trim() : "";
+        if (codex && !codexError && !["user", "assistant"].includes(p.role)) continue;
         const current = codex ? "codex" : claude ? "claude" : "antigravity";
         if (host && current !== host) throw Error();
-        if (row.type === "ERROR_MESSAGE") {
+        if (systemError || assistantError || codexError || row.type === "ERROR_MESSAGE") {
           host = current;
           local.errors++;
+          if (systemError) {
+            local.systemApiErrors++;
+            if (Number.isFinite(row.retryInMs) && row.retryInMs >= 0 && row.retryInMs <= Number.MAX_SAFE_INTEGER) {
+              local.retryDelayEvents++;
+              local.retryInMs += row.retryInMs;
+            }
+          } else if (assistantError) local.assistantApiErrors++;
+          else if (codexError) local.codexErrorEvents++;
+          else local.antigravityErrorMessages++;
           continue;
         }
+        const role = codex ? p.role : claude ? row.type : row.type === "USER_INPUT" ? "user" : "assistant";
+        const value = codex ? p.content : claude ? row.message.content : row.content;
+        const raw = Array.isArray(value) ? value.map((i) => i?.type !== "tool_result" && typeof i?.text === "string" ? i.text : "").join(" ") : value;
+        const body = typeof raw === "string" ? raw.split("</USER_REQUEST>")[0].replace(/^<USER_REQUEST>/u, "").trim() : "";
+        const text2 = claude && role === "user" ? claudeUserText(body) : body;
+        if (row.type === "USER_INPUT" && text2.startsWith("<CONTEXT_SUMMARY>")) continue;
         if (!text2 || /^# AGENTS\.md|^<(?:skill|environment_context|subagent|turn_aborted|request_user_input)/u.test(text2)) continue;
         host = current;
         if (role === "user") {
@@ -920,6 +998,16 @@ function summarizePressure(records) {
       measuredTurnRequests++;
     }
   }
+  const byRole = (rows) => Object.fromEntries([...Map.groupBy(rows, (row) => row.logRole ?? "unknown")].map(([role, group]) => {
+    const m = summarizeMetering(group);
+    return [role, {
+      requests: group.length,
+      measuredInputs: m.total_input_tokens.known,
+      largeInputs: group.filter((row) => (normalizeTokens(row).total_input_tokens ?? 0) >= largeInput).length,
+      uncached: m.uncached_input_tokens.value,
+      output: m.total_output_tokens.value
+    }];
+  }));
   const heavy = [...turns.values()].filter((n) => n >= longTurn);
   const ranked = [...sessions].map(([key, rows]) => {
     const m = summarizeMetering(rows);
@@ -942,7 +1030,11 @@ function summarizePressure(records) {
     longTurns: heavy.length,
     longTurnRequests: heavy.reduce((sum2, n) => sum2 + n, 0),
     associatedRequests: Object.fromEntries(associations),
-    hosts: Object.fromEntries([...hosts].map(([host, rows]) => [host, { requests: rows.length, metering: summarizeMetering(rows) }])),
+    hosts: Object.fromEntries([...hosts].map(([host, rows]) => [host, {
+      requests: rows.length,
+      metering: summarizeMetering(rows),
+      ...host === "claude" && { byRole: byRole(rows) }
+    }])),
     sessions: ranked.sort((a, b) => (b.input ?? -1) - (a.input ?? -1)).slice(0, 10)
   };
 }
@@ -1029,9 +1121,9 @@ function outcomes(directories) {
       }
       const file = path5.join(dir, entry.name, "outcomes.json");
       if (!fs4.existsSync(file)) continue;
-      const stat3 = fs4.lstatSync(file);
-      remainingBytes -= stat3.size;
-      if (!stat3.isFile() || --remainingFiles < 0 || remainingBytes < 0) throw Error("Unsafe or oversized history");
+      const stat = fs4.lstatSync(file);
+      remainingBytes -= stat.size;
+      if (!stat.isFile() || --remainingFiles < 0 || remainingBytes < 0) throw Error("Unsafe or oversized history");
       const plans = JSON.parse(fs4.readFileSync(file, "utf8"));
       for (const [plan, row] of Object.entries(plans)) {
         if (!Number.isSafeInteger(row?.attempts) || row.attempts < 1 || !Array.isArray(row.uses) || typeof row.passed !== "boolean" || typeof row.firstPass !== "boolean") {
@@ -1216,10 +1308,10 @@ import os2 from "node:os";
 import path6 from "node:path";
 
 // craft-usage/transcripts.ts
-import { existsSync } from "node:fs";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { createReadStream, existsSync } from "node:fs";
+import { readdir, readFile, lstat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 var CRAFT_CONTEXT = "craft-context";
 var CRAFT_CODEBASE = "craft-codebase";
 var CRAFT_SUPER_CODE = "craft-super-code";
@@ -1242,6 +1334,9 @@ function asNumber(value) {
 }
 function normalizeModel(model) {
   return model.replace(/\[[^\[\]]*\]/gu, "").trim();
+}
+function claudeRequestId(obj, message) {
+  return asString(obj.requestRef) ?? asString(message.id) ?? asString(obj.requestId) ?? asString(obj.requestID) ?? asString(obj.uuid);
 }
 function claudeUsage(raw) {
   if (!isRecord(raw)) return void 0;
@@ -1318,7 +1413,7 @@ function parseClaudeLine(line) {
     if (!model || model === "<synthetic>") return void 0;
     const usage = claudeUsage(message.usage);
     if (!usage) return void 0;
-    const id = asString(obj.requestRef) ?? asString(message.id) ?? asString(obj.uuid);
+    const id = claudeRequestId(obj, message);
     const at2 = asString(obj.timestamp);
     if (!id || !at2) return void 0;
     const plugin = asString(obj.attributionPlugin);
@@ -1403,14 +1498,14 @@ function parseClaudeLine(line) {
   }
   return void 0;
 }
-function parseClaudeLines(lines) {
+function claudeTranscript() {
   const usage = [];
   const contextCosts = [];
   const toolResults = [];
   const instructions = [];
-  for (const line of lines) {
+  function add(line) {
     const event = parseClaudeLine(line);
-    if (!event) continue;
+    if (!event) return;
     if (event.kind === "usage") usage.push(event.block);
     else if (event.kind === "context") contextCosts.push(event.event);
     else if (event.kind === "tool_results") toolResults.push(...event.results);
@@ -1419,7 +1514,12 @@ function parseClaudeLines(lines) {
       for (const extra of event.extra ?? []) instructions.push(extra);
     }
   }
-  return { usage, contextCosts, toolResults, instructions };
+  return { add, parsed: { usage, contextCosts, toolResults, instructions } };
+}
+function parseClaudeLines(lines) {
+  const { add, parsed } = claudeTranscript();
+  for (const line of lines) add(line);
+  return parsed;
 }
 function messageText(payload) {
   if (!Array.isArray(payload.content)) return "";
@@ -1650,17 +1750,34 @@ async function collectJsonlFiles(root, unavailable, host) {
   }
   return found;
 }
-async function readLines(path12, unavailable, host, fromMs) {
+async function readTranscript(path12, unavailable, host, fromMs, read2) {
   try {
-    if (fromMs !== void 0) {
-      const st = await stat(path12);
-      if (st.isFile() && st.mtimeMs < fromMs - 864e5) return [];
-    }
-    return (await readFile(path12, "utf8")).split("\n");
+    const st = await lstat(path12);
+    if (!st.isFile() || st.nlink !== 1) throw Error("Expected a single regular transcript");
+    if (fromMs !== void 0 && st.mtimeMs < fromMs - 864e5) return;
+    return await read2(st.size);
   } catch (error) {
     unavailable.push({ host, path: path12, reason: `unreadable: ${error.message}` });
     return void 0;
   }
+}
+async function readClaude(path12, size) {
+  if (size < 1024 * 1024) return parseClaudeLines((await readFile(path12, "utf8")).split("\n"));
+  const { add, parsed } = claudeTranscript();
+  const stream = createReadStream(path12, { encoding: "utf8", highWaterMark: 256 * 1024, end: size - 1 });
+  let remaining = "";
+  for await (const chunk of stream) {
+    const lines = chunk.split("\n");
+    if (lines.length === 1) {
+      remaining += chunk;
+      continue;
+    }
+    add(remaining + lines[0]);
+    for (let i = 1; i < lines.length - 1; i++) add(lines[i]);
+    remaining = lines[lines.length - 1];
+  }
+  add(remaining);
+  return parsed;
 }
 function rangeBound(value, field) {
   if (value === void 0) return void 0;
@@ -1688,13 +1805,14 @@ async function readHostLogs(roots, range) {
   const craftCodebaseToolIds = /* @__PURE__ */ new Set();
   for (const root of roots.claude) {
     for (const path12 of await collectJsonlFiles(root, unavailable, "claude")) {
-      const lines = await readLines(path12, unavailable, "claude", fromMs);
-      if (!lines) continue;
-      const parsed = parseClaudeLines(lines);
+      const parsed = await readTranscript(path12, unavailable, "claude", fromMs, (size) => readClaude(path12, size));
+      if (!parsed) continue;
+      const sessionKey = privateKey(path12);
+      const logRole = relative(root, path12).split(sep).includes("subagents") ? "subagent" : "main";
       for (const block of parsed.usage) {
         for (const callId of block.craftToolCallIds) craftToolIds.add(callId);
         for (const callId of block.craftCodebaseToolCallIds) craftCodebaseToolIds.add(callId);
-        if (inRange(block.at, fromMs, toMs)) claudeUsage2.push({ ...block, sessionKey: privateKey(path12) });
+        if (inRange(block.at, fromMs, toMs)) claudeUsage2.push({ ...block, sessionKey, logRole });
         else if (fromMs !== void 0 && Date.parse(block.at) < fromMs) earlierClaudeIds.add(block.id);
       }
       for (const event of parsed.contextCosts) if (inRange(event.at, fromMs, toMs)) claudeContext.push(event);
@@ -1723,7 +1841,7 @@ async function readHostLogs(roots, range) {
   const codexInstructions = [];
   for (const root of roots.codex) {
     for (const path12 of await collectJsonlFiles(root, unavailable, "codex")) {
-      const lines = await readLines(path12, unavailable, "codex", fromMs);
+      const lines = await readTranscript(path12, unavailable, "codex", fromMs, async () => (await readFile(path12, "utf8")).split("\n"));
       if (!lines) continue;
       let nativeId;
       for (const line of lines.slice(0, 4)) {
@@ -1922,8 +2040,8 @@ function requestCostEvidence(row, table = DEFAULT_PRICING_TABLE) {
 import { lstatSync, readFileSync } from "node:fs";
 function loadPriceHistory(file) {
   if (!file) return [];
-  const stat3 = lstatSync(file);
-  if (!stat3.isFile() || stat3.size > 1048576) throw new Error("Invalid pricing archive");
+  const stat = lstatSync(file);
+  if (!stat.isFile() || stat.size > 1048576) throw new Error("Invalid pricing archive");
   const history = JSON.parse(readFileSync(file, "utf8"));
   if (!Array.isArray(history) || !history.length || history.length > 512) throw new Error("Expected 1..512 snapshots");
   let previous = "";
@@ -1980,6 +2098,15 @@ function addUsage(totals, usage) {
   }
   return totals;
 }
+function mergeClaudeUsage(group) {
+  const usage = { ...group[0].usage };
+  if (group.length > 1) for (const key of METRIC_KEYS) {
+    const values = new Set(group.map((block) => block.usage[key]).filter((v) => v !== void 0));
+    if (values.size === 1) usage[key] = values.values().next().value;
+    else if (values.size > 1) delete usage[key];
+  }
+  return usage;
+}
 function dedupeClaude(blocks) {
   const groups = /* @__PURE__ */ new Map();
   for (const block of blocks) {
@@ -2001,9 +2128,10 @@ function dedupeClaude(blocks) {
       id,
       at: first.at,
       model: first.model,
-      usage: first.usage,
+      usage: mergeClaudeUsage(group),
       ...attributionFor(group)
     };
+    if (first.logRole && group.every((b) => b.logRole === first.logRole)) record.logRole = first.logRole;
     if (plugin) record.plugin = plugin;
     if (buckets.size > 0) record.plugins = [...buckets];
     records.push(record);
@@ -2095,63 +2223,6 @@ function aggregateCraftSuperCode(records, options) {
   for (const record of records) {
     if (!attributedTo(record, CRAFT_SUPER_CODE2)) continue;
     addToTokenRow(rows, bucketKey(record.at, options.tzOffsetMinutes, options.granularity), record.model, record.usage);
-  }
-  return rows;
-}
-function aggregateContextCost(events, options) {
-  const rows = [];
-  for (const event of events) {
-    if (event.plugin === CRAFT_CODEBASE2) continue;
-    const bucket = bucketKey(event.at, options.tzOffsetMinutes, options.granularity);
-    const tokens = Math.ceil(event.chars / options.charsPerToken);
-    const existing = rows.find(
-      (row) => row.bucket === bucket && row.kind === event.kind && row.host === event.host
-    );
-    if (existing) {
-      existing.count += 1;
-      existing.chars += event.chars;
-      existing.tokens += tokens;
-    } else {
-      rows.push({ bucket, kind: event.kind, host: event.host, count: 1, chars: event.chars, tokens });
-    }
-  }
-  return rows;
-}
-function aggregateCodebaseCost(events, options) {
-  const rows = [];
-  for (const event of events) {
-    if (event.plugin !== CRAFT_CODEBASE2) continue;
-    const bucket = bucketKey(event.at, options.tzOffsetMinutes, options.granularity);
-    const tokens = Math.ceil(event.chars / options.charsPerToken);
-    const existing = rows.find(
-      (row) => row.bucket === bucket && row.kind === event.kind && row.host === event.host
-    );
-    if (existing) {
-      existing.count += 1;
-      existing.chars += event.chars;
-      existing.tokens += tokens;
-    } else {
-      rows.push({ bucket, kind: event.kind, host: event.host, count: 1, chars: event.chars, tokens });
-    }
-  }
-  return rows;
-}
-function aggregateInstructions(instructions, options) {
-  const rows = [];
-  for (const instruction of instructions) {
-    const bucket = bucketKey(instruction.at, options.tzOffsetMinutes, options.granularity);
-    const tokens = Math.ceil(instruction.chars / options.charsPerToken);
-    const existing = rows.find(
-      (row) => row.bucket === bucket && row.path === instruction.path && row.kind === instruction.kind
-    );
-    if (existing) {
-      const mutable = existing;
-      mutable.count += 1;
-      mutable.chars += instruction.chars;
-      mutable.tokens += tokens;
-    } else {
-      rows.push({ bucket, path: instruction.path, kind: instruction.kind, count: 1, chars: instruction.chars, tokens });
-    }
   }
   return rows;
 }
@@ -2350,7 +2421,7 @@ import fs6 from "node:fs";
 import path7 from "node:path";
 
 // craft-usage/antigravity-transcripts.ts
-import { readdir as readdir2, readFile as readFile2, stat as stat2 } from "node:fs/promises";
+import { readdir as readdir2, readFile as readFile2, lstat as lstat2 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
 import { join as join2 } from "node:path";
 function resolveAntigravityLogRoots(env = process.env) {
@@ -2481,24 +2552,31 @@ async function readAntigravityLogs(roots, range) {
   for (const root of roots) {
     let entries;
     try {
-      entries = await readdir2(root);
+      entries = await readdir2(root, { withFileTypes: true });
     } catch (error) {
       unavailable.push({ host: "antigravity", path: root, reason: error instanceof Error ? error.message : String(error) });
       continue;
     }
-    for (const convId of entries) {
-      const logPath = join2(root, convId, ".system_generated", "logs", "transcript.jsonl");
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const convId = entry.name;
+      const generated = join2(root, convId, ".system_generated");
+      const logs = join2(generated, "logs");
+      const logPath = join2(logs, "transcript.jsonl");
       try {
-        const st = await stat2(logPath);
-        if (fromMs !== void 0 && Number.isFinite(fromMs)) {
-          if (st.isFile() && st.mtimeMs < fromMs - 864e5) continue;
-        }
+        if (!(await lstat2(generated)).isDirectory() || !(await lstat2(logs)).isDirectory()) throw Error("Invalid log directory");
+        const st = await lstat2(logPath);
+        if (!st.isFile() || st.nlink !== 1) throw Error("Invalid transcript");
+        if (fromMs !== void 0 && st.mtimeMs < fromMs - 864e5) continue;
         const content = await readFile2(logPath, "utf8");
         const parsed = parseAntigravityLines(content.split(/\r?\n/u), convId, new Date(st.mtimeMs).toISOString());
         allUsage.push(...parsed.usage);
         allCosts.push(...parsed.contextCosts);
         allInstructions.push(...parsed.instructions);
-      } catch {
+      } catch (error) {
+        if (error.code !== "ENOENT") {
+          unavailable.push({ host: "antigravity", path: logPath, reason: String(error) });
+        }
       }
     }
   }
@@ -2664,13 +2742,24 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
   let prevTurnHitRate = null;
   const cacheBreaks = [];
   const promptBuckets = [];
-  const subagentTypes = {};
-  let lastSubagentType = null;
-  const recordTurnUsage = (uncachedInput, cachedInput, totalTurnTokens) => {
+  const subagentTypes = /* @__PURE__ */ Object.create(null);
+  const currentPrompt = () => {
+    if (!promptBuckets.length) promptBuckets.push({ promptIndex: 1, preview: "(initial turn)", totalTokens: 0 });
+    return promptBuckets[promptBuckets.length - 1];
+  };
+  const claudeTurns = /* @__PURE__ */ new Map();
+  let completeCache = true;
+  const recordTurnUsage = (uncachedInput, cachedInput, totalTurnTokens, prompt = currentPrompt(), measured2 = true) => {
+    totalInput += uncachedInput;
+    totalCacheRead += cachedInput;
+    peakTokens = Math.max(peakTokens, totalTurnTokens);
     turnIndex += 1;
     totalAllTokens += totalTurnTokens;
     const denom = uncachedInput + cachedInput;
-    if (denom >= 2e3) {
+    if (!measured2) {
+      completeCache = false;
+      prevTurnHitRate = null;
+    } else if (denom >= 2e3) {
       const hitPct = Number((cachedInput / denom * 100).toFixed(1));
       if (prevTurnHitRate !== null && prevTurnHitRate >= 70 && hitPct < prevTurnHitRate - 25) {
         cacheBreaks.push({
@@ -2682,20 +2771,12 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
       }
       prevTurnHitRate = hitPct;
     }
-    if (promptBuckets.length === 0) {
-      promptBuckets.push({ promptIndex: 1, preview: "(initial turn)", totalTokens: 0 });
-    }
-    promptBuckets[promptBuckets.length - 1].totalTokens += totalTurnTokens;
-    if (lastSubagentType && subagentTypes[lastSubagentType]) {
-      subagentTypes[lastSubagentType].tokens += totalTurnTokens;
-      lastSubagentType = null;
-    }
+    prompt.totalTokens += totalTurnTokens;
   };
   const trackSubagentType = (rawName, extra) => {
-    const key = (extra || rawName || "subagent").slice(0, 60);
-    if (!subagentTypes[key]) subagentTypes[key] = { calls: 0, tokens: 0 };
-    subagentTypes[key].calls += 1;
-    lastSubagentType = key;
+    const name = extra || rawName;
+    const key = /^[\w.-]{1,60}$/u.test(name) ? name : "subagent";
+    subagentTypes[key] = { calls: (subagentTypes[key]?.calls ?? 0) + 1, tokens: null };
   };
   for (const line of lines) {
     let obj;
@@ -2704,6 +2785,7 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
     } catch {
       continue;
     }
+    if (!obj || typeof obj !== "object") continue;
     const injection = toStr(obj.additionalContext) || toStr(obj.hookSpecificOutput?.additionalContext);
     if (injection && repeated("injection", injection)) repeatedInjections++;
     const type = toStr(obj.type);
@@ -2714,10 +2796,12 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
       else if (type === "PLANNER_RESPONSE" || type === "USER_INPUT") host = "antigravity";
       else if (obj.message && typeof obj.message === "object") host = "claude";
     }
-    if (type === "USER_INPUT" || type === "user" && typeof obj.content === "string" || obj.message && typeof obj.message === "object" && obj.message.role === "user") {
-      const msgObj = obj.message && typeof obj.message === "object" ? obj.message : null;
-      const userText = toStr(obj.text) || toStr(obj.content) || (typeof msgObj?.content === "string" ? msgObj.content : "");
-      if (userText.trim()) {
+    const message = obj.message;
+    if ((type === "USER_INPUT" || type === "user" || message?.role === "user") && !automatedRow(obj)) {
+      const content = obj.text ?? obj.content ?? message?.content;
+      const text2 = Array.isArray(content) ? content.filter((b) => b?.type === "text").map((b) => toStr(b.text)).join(" ") : toStr(content);
+      const userText = type === "USER_INPUT" ? text2 : claudeUserText(text2.trim());
+      if (userText.trim() && !userText.startsWith("<CONTEXT_SUMMARY>")) {
         promptBuckets.push({
           promptIndex: promptBuckets.length + 1,
           preview: "[prompt " + userText.length + " chars]",
@@ -2725,7 +2809,7 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
         });
       }
     }
-    if (type === "compacted" || toStr(obj.content).includes("<CONTEXT_SUMMARY>")) {
+    if (type === "compacted" || type === "system" && obj.subtype === "compact_boundary" || toStr(obj.content).includes("<CONTEXT_SUMMARY>")) {
       compactions += 1;
     }
     if (payloadType === "token_count" && payload?.info && typeof payload.info === "object") {
@@ -2734,32 +2818,32 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
       const tot = toNum(last.total_tokens);
       const inp = toNum(last.input_tokens);
       const cached = toNum(last.cached_input_tokens);
-      if (tot > peakTokens) peakTokens = tot;
       const win = toNum(info.model_context_window);
       if (win > 0) contextWindow = win;
-      const uncached = Math.max(0, inp - cached);
-      totalInput += uncached;
-      totalCacheRead += cached;
-      recordTurnUsage(uncached, cached, tot);
+      if (info.last_token_usage) recordTurnUsage(
+        Math.max(0, inp - cached),
+        cached,
+        tot,
+        currentPrompt(),
+        Number.isSafeInteger(last.input_tokens) && Number.isSafeInteger(last.cached_input_tokens) && cached >= 0 && inp >= cached
+      );
     } else if (typeof obj.input_tokens === "number" || typeof obj.cache_read_tokens === "number") {
-      const inp = toNum(obj.input_tokens);
+      const inp = toNum(obj.input_tokens) + toNum(obj.cache_write_tokens);
       const cached = toNum(obj.cache_read_tokens);
-      const tot = inp + cached + toNum(obj.output_tokens);
-      if (tot > peakTokens) peakTokens = tot;
-      totalInput += inp;
-      totalCacheRead += cached;
-      recordTurnUsage(inp, cached, tot);
-    } else if (obj.message && typeof obj.message === "object") {
-      const msg = obj.message;
-      const usage = msg.usage && typeof msg.usage === "object" ? msg.usage : null;
+      recordTurnUsage(
+        inp,
+        cached,
+        inp + cached + toNum(obj.output_tokens),
+        currentPrompt(),
+        Number.isSafeInteger(obj.input_tokens) && Number.isSafeInteger(obj.cache_read_tokens) && cached >= 0 && inp >= 0
+      );
+    } else if (message && message.model !== "<synthetic>") {
+      const usage = claudeUsage(message.usage);
       if (usage) {
-        const inp = toNum(usage.input_tokens) + toNum(usage.cache_creation_input_tokens);
-        const cached = toNum(usage.cache_read_input_tokens);
-        const tot = inp + cached + toNum(usage.output_tokens);
-        if (tot > peakTokens) peakTokens = tot;
-        totalInput += inp;
-        totalCacheRead += cached;
-        recordTurnUsage(inp, cached, tot);
+        const key = claudeRequestId(obj, message) ?? claudeTurns.size;
+        const turn = claudeTurns.get(key);
+        if (turn) turn.blocks.push({ usage });
+        else claudeTurns.set(key, { prompt: currentPrompt(), blocks: [{ usage }] });
       }
     }
     if (payloadType === "function_call" || payloadType === "custom_tool_call") {
@@ -2812,9 +2896,21 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
       if (HOOK_SIGNAL_RE.test(rawText)) hookEvents += 1;
     }
   }
+  for (const { prompt, blocks } of claudeTurns.values()) {
+    const usage = mergeClaudeUsage(blocks);
+    const input = toNum(usage.input_tokens) + toNum(usage.cache_write_tokens);
+    const cached = toNum(usage.cache_read_tokens);
+    recordTurnUsage(
+      input,
+      cached,
+      input + cached + toNum(usage.output_tokens),
+      prompt,
+      usage.input_tokens !== void 0 && usage.cache_write_tokens !== void 0 && usage.cache_read_tokens !== void 0
+    );
+  }
   const peakUsagePct = Math.round(peakTokens / contextWindow * 100);
   const cacheDenom = totalInput + totalCacheRead;
-  const cacheHitRatePct = cacheDenom > 0 ? Number((totalCacheRead / cacheDenom * 100).toFixed(1)) : 0;
+  const cacheHitRatePct = completeCache && cacheDenom > 0 ? Number((totalCacheRead / cacheDenom * 100).toFixed(1)) : null;
   let subagentVerdict = "BALANCED";
   if (subagentCalls === 0 && (toolCalls >= 60 || compactions > 0 || peakUsagePct >= 75)) {
     subagentVerdict = "UNDERUSED";
@@ -2863,22 +2959,17 @@ function auditSessionContent(raw, fileLabel = "(memory)") {
   if (repeatedOutputs) recommendations.push(repeatedChars + " repeated output characters. Reuse the earlier evidence or expand only changed lines.");
   if (failedOutputs > 1) recommendations.push(failedOutputs + " possible failures. Compare failure signatures before retrying.");
   if (unmarked) recommendations.push(`${unmarked} truncated outputs without [craft-slim] marker. Check hook activity.`);
-  if (cacheDenom > 0 && cacheHitRatePct < 20) recommendations.push("Cache hit rate below 20%. Check prompt stability.");
+  if (cacheHitRatePct !== null && cacheHitRatePct < 20) recommendations.push("Cache hit rate below 20%. Check prompt stability.");
   if (peakUsagePct >= 75 || compactions > 0) {
     recommendations.push(`Context peaked at ${peakUsagePct}% (${compactions} compactions): trigger craft-handoff.mjs rollover at 75% to avoid compaction dilution.`);
   }
-  if (cacheDenom >= 5e3 && cacheHitRatePct < 85) {
+  if (cacheDenom >= 5e3 && cacheHitRatePct !== null && cacheHitRatePct < 85) {
     recommendations.push(`Low prompt cache hit rate (${cacheHitRatePct}%, ${cacheBreaks.length} cache breaks): avoid mutating historical turns or prefix prompts mid-session.`);
   }
   if (subagentVerdict === "UNDERUSED") {
-    recommendations.push("Subagents UNDERUSED (0 calls on heavy session): delegate noisy multi-repo exploration and independent Verifier review to read-only subagents.");
+    recommendations.push("Subagents UNDERUSED signal: no calls observed in a long session. Delegate only independent work with a defined result.");
   } else if (subagentVerdict === "OVERUSED") {
-    recommendations.push("Subagents OVERUSED on a small task: keep simple single-repo work in the main loop to save 3-10x tokens.");
-  }
-  for (const [sType, stats] of Object.entries(subagentTypes)) {
-    if (stats.calls > 0 && stats.tokens / stats.calls > 1e6) {
-      recommendations.push(`Expensive subagent type "${sType}" averaged ${Math.round(stats.tokens / stats.calls)} tokens/call: narrow its prompt & file scope.`);
-    }
+    recommendations.push("Subagents OVERUSED signal: check repeated assignments and whether the results were used.");
   }
   if (truncatedOutputs >= 5) {
     recommendations.push(`${truncatedOutputs} truncated tool outputs detected: enable craft-slim and prefer craft-cb outline/read for large files.`);
@@ -2929,53 +3020,20 @@ function formatSessionAudit(report) {
     `SESSION AUDIT | host=${report.host} | lines=${report.lines} | tools=${report.toolCalls} | subagents=${report.subagentCalls} (${report.subagentVerdict})`,
     `READS | measured=${report.readEvidence.measured}/${report.readEvidence.requests} unchanged_bytes=${report.readEvidence.unchangedBytes} bytes=${report.readEvidence.bytes} rate=${report.readEvidence.rate ?? "unknown"}`,
     `RESULTS | repeated_failures=${report.repeatedFailures} unattributed_failures=${report.unattributedFailures} agents_adopted=${report.subagentResults.adopted} agents_unused=${report.subagentResults.unused} agents_unknown=${report.subagentResults.unknown}`,
-    `CONTEXT | peak=${report.peakTokens}/${report.contextWindow} (${report.peakUsagePct}%) | compactions=${report.compactions} | cache_hit=${report.cacheHitRatePct}% | cache_breaks=${report.cacheBreaks.length} | truncated=${report.truncatedOutputs} | hooks=${report.hookEvents}`
+    `CONTEXT | peak=${report.peakTokens}/${report.contextWindow} (${report.peakUsagePct}%) | compactions=${report.compactions} | cache_hit=${report.cacheHitRatePct === null ? "unknown" : report.cacheHitRatePct + "%"} | cache_breaks=${report.cacheBreaks.length} | truncated=${report.truncatedOutputs} | hooks=${report.hookEvents}`
   ];
   if (report.topPrompts.length > 0) {
     const top = report.topPrompts[0];
     out.push(`TOP_PROMPT | #${top.promptIndex} ${top.pctOfSession}% (${top.totalTokens} tok): ${top.preview}`);
   }
   for (const rec of report.recommendations) out.push(`  REC | ${rec}`);
-  if (report.recommendations.length === 0) out.push("  REC | healthy session; no action needed");
+  if (report.recommendations.length === 0) out.push("  REC | no warning from observed signals");
   return out.join("\n");
 }
 
 // craft-usage/report.ts
-var USAGE_REPORT_SCHEMA = "craft.usage-host.v1";
 function recordsFromLogs(logs) {
   return [...dedupeClaude(logs.claude.usage), ...dedupeCodex(logs.codex.usage)];
-}
-function coverageOf(records, tzOffsetMinutes) {
-  if (records.length === 0) return { from: null, to: null, requests: 0, days: 0 };
-  let from = records[0].at;
-  let to = records[0].at;
-  const days = /* @__PURE__ */ new Set();
-  for (const record of records) {
-    const at = Date.parse(record.at);
-    if (at < Date.parse(from)) from = record.at;
-    if (at > Date.parse(to)) to = record.at;
-    days.add(bucketKey(record.at, tzOffsetMinutes, "day"));
-  }
-  return { from, to, requests: records.length, days: days.size };
-}
-function missingMetrics(records) {
-  const counts2 = /* @__PURE__ */ new Map();
-  for (const record of records) {
-    for (const metric of METRIC_KEYS) {
-      if (record.usage[metric] === void 0) {
-        const key = `${record.host}:${metric}`;
-        counts2.set(key, (counts2.get(key) ?? 0) + 1);
-      }
-    }
-  }
-  const missing = [];
-  for (const host of ["claude", "codex"]) {
-    for (const metric of METRIC_KEYS) {
-      const count2 = counts2.get(`${host}:${metric}`);
-      if (count2 !== void 0) missing.push({ host, metric, records: count2 });
-    }
-  }
-  return missing;
 }
 function totalTokens(rows) {
   const totals = emptyTotals();
@@ -2987,78 +3045,6 @@ function totalTokens(rows) {
     }
   }
   return totals;
-}
-function buildUsageReport(input) {
-  const tz = input.tzOffsetMinutes;
-  const charsPerToken = input.charsPerToken ?? 3.5;
-  const host = input.host ?? "both";
-  const allRecords = recordsFromLogs(input.logs);
-  const records = host === "both" ? allRecords : allRecords.filter((record) => record.host === host);
-  const contextCosts = [
-    ...input.logs.claude.contextCosts,
-    // Codex injection/tool-result events ride the instructions channel with
-    // kinds "Injection"/"ToolResult"; hoist them into craft_context here.
-    ...input.logs.codex.instructions.filter((instruction) => instruction.kind === "ToolResult" || instruction.kind === "Injection").map((instruction) => ({
-      host: "codex",
-      at: instruction.at,
-      kind: instruction.kind === "ToolResult" ? "tool_result" : "injection",
-      chars: instruction.chars,
-      // The parser marks craft-codebase MCP results with a synthetic path;
-      // keep those costs out of the legacy craft-context bucket.
-      ...instruction.path === "(craft-codebase tool_result)" ? { plugin: "craft-codebase" } : {}
-    }))
-  ].filter((event) => host === "both" || event.host === host);
-  const instructions = [
-    ...input.logs.claude.instructions,
-    ...input.logs.codex.instructions.filter((instruction) => instruction.kind !== "ToolResult" && instruction.kind !== "Injection")
-  ].filter((instruction) => host === "both" || instruction.host === host);
-  const dayOptions = { tzOffsetMinutes: tz, granularity: "day", charsPerToken };
-  const hourOptions = { tzOffsetMinutes: tz, granularity: "hour", charsPerToken };
-  const unavailableSources = [...input.logs.unavailable];
-  return {
-    schema: USAGE_REPORT_SCHEMA,
-    metering: summarizeMetering(records),
-    tz_offset_minutes: tz,
-    chars_per_token: charsPerToken,
-    coverage: {
-      claude: coverageOf(allRecords.filter((record) => record.host === "claude"), tz),
-      codex: coverageOf(allRecords.filter((record) => record.host === "codex"), tz)
-    },
-    overview: {
-      daily: aggregateOverview(records, dayOptions),
-      hourly: aggregateOverview(records, hourOptions)
-    },
-    craft_context: {
-      daily: {
-        by_model: aggregateCraftContext(records, dayOptions),
-        by_cost: aggregateContextCost(contextCosts, dayOptions)
-      },
-      hourly: {
-        by_model: aggregateCraftContext(records, hourOptions),
-        by_cost: aggregateContextCost(contextCosts, hourOptions)
-      }
-    },
-    craft_codebase: {
-      daily: {
-        by_model: aggregateCraftCodebase(records, dayOptions),
-        by_cost: aggregateCodebaseCost(contextCosts, dayOptions)
-      },
-      hourly: {
-        by_model: aggregateCraftCodebase(records, hourOptions),
-        by_cost: aggregateCodebaseCost(contextCosts, hourOptions)
-      }
-    },
-    craft_super_code: {
-      daily: { by_model: aggregateCraftSuperCode(records, dayOptions), by_cost: [] },
-      hourly: { by_model: aggregateCraftSuperCode(records, hourOptions), by_cost: [] }
-    },
-    instructions: {
-      daily: aggregateInstructions(instructions, dayOptions),
-      hourly: aggregateInstructions(instructions, hourOptions)
-    },
-    unavailable_metrics: missingMetrics(records),
-    unavailable_sources: unavailableSources
-  };
 }
 
 // craft-usage/otel.ts
@@ -3210,11 +3196,28 @@ function numMetric(e, key) {
 function boolMetric(e, key) {
   return e.metrics[key] === true;
 }
+function commandHighlights(events, commands2) {
+  const result = {};
+  for (const cmd of commands2) {
+    const calls = events.filter((e) => e.cmd === cmd);
+    if (!calls.length) continue;
+    const key = cmd.replaceAll("-", "_").replace(/([a-z])([A-Z])/gu, "$1_$2").toLowerCase();
+    result[`${key}_calls`] = calls.length;
+    const timed = cmd === "verify" ? calls.filter((e) => e.outcome !== "tripped" || e.duration_ms > 0 || typeof e.metrics.compression_pct === "number") : calls;
+    if (timed.length !== calls.length) result.verify_measured_calls = timed.length;
+    if (!timed.length) continue;
+    const durations = timed.map((e) => e.duration_ms).sort((a, b) => a - b);
+    result[`${key}_sum_ms`] = durations.reduce((sum2, ms) => sum2 + ms, 0);
+    result[`${key}_p95_ms`] = percentile(durations, 95);
+  }
+  return result;
+}
 function summarizeHighlights(plugin, events) {
   if (plugin === "craft-slim") {
     const raw = events.reduce((n, e) => n + numMetric(e, "raw_chars"), 0);
     const saved = raw - events.reduce((n, e) => n + numMetric(e, "slim_chars") + numMetric(e, "expanded_chars"), 0);
     return {
+      ...commandHighlights(events, ["slim", "compress", "expand"]),
       total_raw_chars: raw,
       total_saved_chars: saved,
       expansions: events.filter((e) => e.cmd === "expand").length,
@@ -3230,6 +3233,7 @@ function summarizeHighlights(plugin, events) {
     const lspFallback = events.filter((e) => boolMetric(e, "lsp_fallback")).length;
     const totalLines = events.reduce((acc, e) => acc + numMetric(e, "output_lines"), 0);
     return {
+      ...commandHighlights(events, ["outline", "symbol", "read", "impact", "deps", "diff-impact", "hotspots"]),
       avg_output_lines: events.length ? Number((totalLines / events.length).toFixed(1)) : 0,
       truncated,
       escalated_gt5: escalated,
@@ -3245,7 +3249,17 @@ function summarizeHighlights(plugin, events) {
     const breakerTrips = verifies.filter((e) => boolMetric(e, "breaker_tripped")).length;
     const guardDenies = events.filter((e) => e.cmd === "bash-guard" && (e.outcome === "denied" || e.outcome === "asked")).length;
     const reviewFindings = events.filter((e) => e.cmd === "review" && e.outcome === "fail").length;
+    const deliveryExits = {};
+    for (const event of events) {
+      if (event.cmd !== "delivery") continue;
+      const code = event.metrics.exit_code;
+      const exit = typeof code === "number" && Number.isInteger(code) && code >= 0 && code <= 255 ? code : "unknown";
+      const key = `delivery_exit_${exit}`;
+      deliveryExits[key] = (deliveryExits[key] ?? 0) + 1;
+    }
     return {
+      ...commandHighlights(events, ["write-guard", "bash-guard", "stop-gate", "verify", "delivery"]),
+      ...deliveryExits,
       verify_calls: verifies.length,
       verify_pass_rate: verifies.length ? `${Math.round(verifyPass / verifies.length * 100)}%` : "n/a",
       avg_dehydrate_pct: `${avgComp}%`,
@@ -3266,6 +3280,7 @@ function summarizeHighlights(plugin, events) {
     const dupBlocks = upserts.filter((e) => e.outcome === "duplicate").length;
     const conflicts = upserts.reduce((acc, e) => acc + numMetric(e, "conflict_count"), 0);
     return {
+      ...commandHighlights(events, ["hook-recall", "search"]),
       recalls: recalls.length,
       automatic: hooks.length,
       measured_hooks: measured.length,
@@ -3293,9 +3308,17 @@ function summarizeHighlights(plugin, events) {
     const denied = events.filter((e) => e.outcome === "denied").length;
     const asked = events.filter((e) => e.outcome === "asked").length;
     const redacted = events.filter((e) => e.metrics.decision === "redacted").length;
-    const allowed = events.filter((e) => e.metrics.decision === "allow").length;
-    const errors = events.filter((e) => e.outcome === "error").length;
-    return { denied, asked, redacted, allowed, errors };
+    const allowed = events.filter((e) => e.outcome === "ok" && e.metrics.decision === "allow").length;
+    const errors = events.filter((e) => e.outcome === "error");
+    return {
+      ...commandHighlights(events, ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PreInvocation", "UserPromptSubmit", "SessionEnd", "Stop"]),
+      denied,
+      asked,
+      redacted,
+      allowed,
+      errors: errors.length,
+      error_allow: errors.filter((e) => e.metrics.decision === "allow").length
+    };
   }
   return {};
 }
@@ -3791,16 +3814,17 @@ async function runCraftUsage(argv, env = process.env) {
     }
     const report = { ...auditSessionFile(auditFile), ...selected ? { selectedBy: selected.source } : {} };
     if (htmlPath) {
+      const cache = report.cacheHitRatePct === null ? "unknown" : `${report.cacheHitRatePct}%`;
       const findings = report.recommendations.map((rec) => ({
         kind: rec.includes("healthy") ? "good" : "bad",
-        figure: `${report.cacheHitRatePct}%`,
+        figure: cache,
         text: rec
       }));
       writeUsageHtmlReport(
         htmlPath,
         renderUsageHtmlReport({
           title: `Craft Session Audit \u2014 ${path11.basename(report.file)}`,
-          subtitle: `host=${report.host} | peak=${report.peakUsagePct}% | cache_hit=${report.cacheHitRatePct}% | cache_breaks=${report.cacheBreaks.length}`,
+          subtitle: `host=${report.host} | peak=${report.peakUsagePct}% | cache_hit=${cache} | cache_breaks=${report.cacheBreaks.length}`,
           data: report,
           findings
         })
@@ -3880,7 +3904,8 @@ async function runCraftUsage(argv, env = process.env) {
     claude: host === "all" || host === "claude" ? roots.claude : [],
     codex: host === "all" || host === "codex" ? roots.codex : []
   }, { from, to });
-  const agy = host === "claude" || host === "codex" ? { parsed: { usage: [], contextCosts: [], instructions: [] }, unavailable: [] } : await readAntigravityLogs(resolveAntigravityLogRoots(env), { from });
+  const agyRoots = resolveAntigravityLogRoots(env);
+  const agy = host === "claude" || host === "codex" ? { parsed: { usage: [], contextCosts: [], instructions: [] }, unavailable: [] } : await readAntigravityLogs(agyRoots, { from });
   const agyUsage = agy.parsed.usage.filter((row) => Date.parse(row.at) >= fromMs && Date.parse(row.at) <= toMs);
   const allCcRecords = recordsFromLogs(logs);
   if (periodReport || otelExport) {
@@ -3969,49 +3994,48 @@ async function runCraftUsage(argv, env = process.env) {
       return { exitCode: 2, output: "Invalid, missing or conflicting request links, budget or pricing history" };
     }
   }
-  const ccReport = buildUsageReport({
-    logs,
-    host: host === "claude" || host === "codex" ? host : "both",
-    tzOffsetMinutes
-  });
-  const aggOpts = { tzOffsetMinutes, granularity: "day", charsPerToken: 3.5 };
-  const agyOverview = aggregateOverview(agyUsage, aggOpts);
-  const agyContext = aggregateCraftContext(agyUsage, aggOpts);
-  const agyCodebase = aggregateCraftCodebase(agyUsage, aggOpts);
-  const agySuperCode = aggregateCraftSuperCode(agyUsage, aggOpts);
+  const totals = (rows) => {
+    const opts = { tzOffsetMinutes, granularity: "day", charsPerToken: 3.5 };
+    return {
+      total: totalTokens(aggregateOverview(rows, opts)),
+      craft_context: totalTokens(aggregateCraftContext(rows, opts)),
+      craft_codebase: totalTokens(aggregateCraftCodebase(rows, opts)),
+      craft_super_code: totalTokens(aggregateCraftSuperCode(rows, opts))
+    };
+  };
   const records = [...allCcRecords, ...agyUsage];
   const byModel = summarizeByModel(records, pricing);
   const costTotals = sumEstimatedUsd(byModel);
   const estimateState = costTotals.total_est_usd === null ? "unknown" : byModel.every((m) => m.estimate_state === "known") ? "known" : "partial";
   const estimateLabel = costTotals.total_est_usd === null ? "unpriced" : `$${costTotals.total_est_usd.toFixed(4)}${estimateState === "partial" ? " (partial)" : ""}`;
-  const permissionDenied = [...logs.unavailable, ...agy.unavailable].filter((u) => /EPERM|EACCES|operation not permitted|permission denied/iu.test(u.reason));
+  const failures = [...logs.unavailable, ...agy.unavailable];
+  const pressure = summarizePressure(records);
+  const sources = Object.fromEntries(Object.entries({ ...roots, antigravity: agyRoots }).filter(([name]) => host === "all" || host === name).map(([name, dirs]) => {
+    const issues = failures.filter((issue) => issue.host === name);
+    const absent = issues.filter((issue) => dirs.includes(issue.path) && /\bENOENT\b/u.test(issue.reason)).length;
+    const unavailable = issues.filter((issue) => dirs.includes(issue.path)).length === dirs.length;
+    const unreadable = issues.length - (unavailable ? 0 : absent);
+    const requests = pressure.hosts[name]?.requests ?? null;
+    const state = unavailable ? "unavailable" : unreadable ? "partial" : requests ? "observed" : "no_samples";
+    return [name, { state, requests, unreadable }];
+  }));
   const gitReceipt = withGit ? collectGitReceipt(root ?? process.cwd(), { days }) : null;
   const summary = {
     days,
     host,
     metering: summarizeMetering(records),
-    pressure: summarizePressure(records),
+    pressure,
+    sources,
     estimate_state: estimateState,
     estimated_usd_total: costTotals.total_est_usd,
     unpriced_models: costTotals.unpriced_models,
     pricing_source: pricingSource,
     pricing_note: PRICING_NOTE,
     by_model: byModel,
-    claude_codex: {
-      total: totalTokens(ccReport.overview.daily),
-      craft_context: totalTokens(ccReport.craft_context.daily.by_model),
-      craft_codebase: totalTokens(ccReport.craft_codebase.daily.by_model),
-      craft_super_code: totalTokens(ccReport.craft_super_code.daily.by_model)
-    },
-    antigravity: {
-      responses: agyUsage.length,
-      total: totalTokens(agyOverview),
-      craft_context: totalTokens(agyContext),
-      craft_codebase: totalTokens(agyCodebase),
-      craft_super_code: totalTokens(agySuperCode)
-    },
+    claude_codex: totals(allCcRecords),
+    antigravity: { responses: agyUsage.length, ...totals(agyUsage) },
     ...gitReceipt ? { git_receipt: gitReceipt } : {},
-    ...permissionDenied.length > 0 ? { permission_denied_roots: permissionDenied.map((u) => u.path) } : {}
+    ...failures.some((issue) => /EACCES|EPERM|permission denied|operation not permitted/iu.test(issue.reason)) && { permission_denied: true }
   };
   if (htmlPath) {
     const csvRows = [
@@ -4049,10 +4073,12 @@ async function runCraftUsage(argv, env = process.env) {
   if (json) return { exitCode: 0, output: JSON.stringify(summary, null, 2) };
   const lines = [
     `craft-usage (${days}d, host=${host}, est_usd=${estimateLabel})`,
+    "sources | " + Object.entries(sources).map(([name, s]) => `${name}: ${s.state} (req=${fmtMetric(s.requests)}, unreadable=${s.unreadable})`).join(" | "),
+    ...Object.entries(pressure.hosts.claude?.byRole ?? {}).map(([role, row]) => `claude ${role} | req=${row.requests} uncached=${fmtMetric(row.uncached)} out=${fmtMetric(row.output)} large=${row.largeInputs}/${row.measuredInputs}`),
     `normalized input | observed=${fmtMetric(summary.metering.total_input_tokens.observed)} (${summary.metering.total_input_tokens.state}) | uncached=${fmtMetric(summary.metering.uncached_input_tokens.observed)} | cache read=${fmtMetric(summary.metering.cache_read_tokens.observed)}`,
     `pressure | large inputs \u2265150k: ${summary.pressure.largeInputs} (complete), ${summary.pressure.incompleteLargeInputs} (lower bound) | Codex turns \u226550 requests: ${summary.pressure.longTurns} (${summary.pressure.longTurnRequests} requests)`,
-    `claude+codex | total: ${fmtTokens(summary.claude_codex.total)} | ctx: in=${fmtMetric(summary.claude_codex.craft_context.input_tokens)} cb: in=${fmtMetric(summary.claude_codex.craft_codebase.input_tokens)} sc: in=${fmtMetric(summary.claude_codex.craft_super_code.input_tokens)}`,
-    `antigravity  | responses=${summary.antigravity.responses} | total: ${fmtTokens(summary.antigravity.total)} | ctx: in=${fmtMetric(summary.antigravity.craft_context.input_tokens)} cb: in=${fmtMetric(summary.antigravity.craft_codebase.input_tokens)} sc: in=${fmtMetric(summary.antigravity.craft_super_code.input_tokens)}`
+    ...allCcRecords.length ? [`claude+codex | total: ${fmtTokens(summary.claude_codex.total)} | ctx: in=${fmtMetric(summary.claude_codex.craft_context.input_tokens)} cb: in=${fmtMetric(summary.claude_codex.craft_codebase.input_tokens)} sc: in=${fmtMetric(summary.claude_codex.craft_super_code.input_tokens)}`] : [],
+    ...agyUsage.length ? [`antigravity  | responses=${summary.antigravity.responses} | total: ${fmtTokens(summary.antigravity.total)} | ctx: in=${fmtMetric(summary.antigravity.craft_context.input_tokens)} cb: in=${fmtMetric(summary.antigravity.craft_codebase.input_tokens)} sc: in=${fmtMetric(summary.antigravity.craft_super_code.input_tokens)}`] : []
   ];
   if (gitReceipt) {
     const commitDisplay = gitReceipt.gitUnavailable ? "?" : gitReceipt.commitsWithOurWork === null ? "\u2013" : String(gitReceipt.commitsWithOurWork);
@@ -4068,9 +4094,7 @@ async function runCraftUsage(argv, env = process.env) {
       lines.push(`  ${m.host} | ${m.model} (req=${m.requests}) | ${fmtTokens(m.tokens)} | est=${priceLabel}`);
     }
   }
-  if (permissionDenied.length > 0) {
-    lines.push(`note: log roots blocked by sandbox/permissions (${permissionDenied.map((u) => u.path).join(", ")})`);
-  }
+  if (summary.permission_denied) lines.push("note: log roots blocked by sandbox/permissions");
   return { exitCode: 0, output: lines.join("\n") };
 }
 var invokedDirectly = Boolean(process.argv[1]) && fs10.existsSync(process.argv[1]) && fs10.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);

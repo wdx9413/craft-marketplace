@@ -19,8 +19,9 @@ node "<plugin_root>/bin/craft-usage.mjs" audit <session.jsonl|--latest> [--html 
 ```
 
 - For cross-host comparisons use normalized `metering` and its completeness flags. Cache reads are part of total input. Missing counters and costs stay unknown. Snapshots without timings produce INTERNAL spans.
-- Summary JSON includes pressure by hashed session, large inputs, long Codex turns and overlapping plugin-associated requests. Use normalized metering for totals.
-- `audit` surfaces `cacheBreaks`, `topPrompts` (% of session tokens), `subagentTypes` (>1M tok/call alerts), and compaction warnings.
+- Check `sources` for missing logs before comparing hosts. `pressure.hosts.claude.byRole` splits main, subagent and unknown requests. Plugin-associated requests can overlap.
+- `audit` reports cache breaks, prompt shares and subagent calls. A parent log cannot price a child. `review` counts error events and scheduled retry delays, not elapsed time.
+- `trace --focus --json` reports command counts and P95 by repository name. Check `error_allow` separately from successful DataSec decisions.
 - `--with-git` cross-references local `git log` (zero network) for SHA-deduplicated `commitsWithOurWork` and distinguishes `?` (git error) from `–` (honest zero).
 - `--html` writes a self-contained single-file HTML report with embedded JSON & CSV export.
 

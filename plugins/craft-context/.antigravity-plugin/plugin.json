@@ -1,7 +1,11 @@
 {
+  "suggestedPrompts": [
+    "使用 craft-goal 接着整理上次的讲义，核对原件和份数",
+    "用 craft-context 复核上次采用的方法"
+  ],
   "name": "craft-context",
-  "version": "0.53.0",
-  "description": "Zero-LLM local memory, knowledge, experience, and notes recall/upsert CLI (craft-ctx) with 4 write redlines, consistency check, and auto-stale decay.",
+  "version": "0.55.0",
+  "description": "用 craft-goal 澄清并核对当前任务，用 craft-context 召回知识、复盘经验和验证采用。可单独使用。",
   "author": {
     "name": "wdx9413"
   },

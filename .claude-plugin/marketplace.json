@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "craft-marketplace",
-  "version": "0.53.0",
+  "version": "0.55.0",
   "description": "Craft 六个本地 CLI 插件",
   "owner": {
     "name": "wdx9413"
@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "craft-context",
-      "description": "Zero-LLM local memory, knowledge, experience, and notes recall/upsert CLI (craft-ctx) with 4 write redlines, consistency check, and auto-stale decay.",
+      "description": "用 craft-goal 澄清并核对当前任务，用 craft-context 召回知识、复盘经验和验证采用。可单独使用。",
       "source": "./plugins/craft-context",
       "category": "development"
     },

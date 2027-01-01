@@ -32,7 +32,8 @@ test('packaged CLIs preserve independent acceptance through retirement and hando
   const item = 'switch';
   const replacement = 'tests/switch.mjs';
   const data = (row) => ['--data', JSON.stringify([{ item, ...row }])];
-  const plan = ['--mode', 'auto', '--files', 'app.mjs,test-old.mjs,tests/switch.mjs', '--acceptance', item];
+  const plan = ['--mode', 'auto', '--files', 'app.mjs,test-old.mjs,tests/switch.mjs',
+    '--plan-summary', '在本地设置中启用开关', '--acceptance', item, '--constraint', '仅本地设置，无外部服务'];
   assert.equal(run('classify', [...plan, '--gate', 'plan']).action, 'IMPLEMENT');
   const advance = () => run('delivery', ['advance']);
   const complete = (name, evidence) => {
